@@ -24,7 +24,8 @@ use nix::{
     sys::signal::{Signal, killpg},
     unistd::Pid,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -54,10 +55,7 @@ impl ProviderRunner {
         Self { store }
     }
     pub fn resolve(&self, role: ProviderRole, explicit: Option<&str>) -> Result<ProviderEntry> {
-        let loaded = self
-            .store
-            .load_effective()
-            .map_err(|_| CoreError::ConfigUnavailable)?;
+        let loaded = self.store.load_effective().map_err(|_| CoreError::ConfigUnavailable)?;
         self.resolve_loaded(role, explicit, &loaded)
     }
     pub fn resolve_loaded(
@@ -69,11 +67,7 @@ impl ProviderRunner {
         let (env_key, default) = role_defaults(role);
         let env = std::env::var_os(env_key);
         policy::evaluate_provider_env_override(loaded.posture(), env.is_some())?;
-        let raw = loaded
-            .effective
-            .raw()
-            .get("providers")
-            .and_then(|v| v.get(provider_name(role)));
+        let raw = loaded.effective.raw().get("providers").and_then(|v| v.get(provider_name(role)));
         let zero_config = raw.is_none() && explicit.is_none() && env.is_none();
         // `HW-PROV-010`: the skill runtime is opt-in and never resolves from `PATH` or home-bin.
         if zero_config && matches!(role, ProviderRole::SkillRuntime) {
@@ -92,16 +86,13 @@ impl ProviderRunner {
         if !entry.is_enabled() {
             return Err(CoreError::ProviderDisabled.into());
         }
-        let replacement = explicit
-            .map(str::to_owned)
+        let replacement = explicit.map(str::to_owned)
             .or_else(|| env.as_ref().and_then(|s| s.to_str()).map(str::to_owned));
         if env.as_ref().is_some_and(|s| s.to_str().is_none()) {
             return Err(WireError::InvalidProviderExecutable.into());
         }
         if let Some(executable) = replacement {
-            let locked = loaded
-                .system_locks
-                .iter()
+            let locked = loaded.system_locks.iter()
                 .any(|k| k == "providers" || k == &format!("providers.{}", provider_name(role)));
             policy::evaluate_locked_override(locked, executable == entry.executable)?;
             entry.executable = executable;
@@ -109,18 +100,15 @@ impl ProviderRunner {
         entry.validate()?;
         if loaded.posture() == haligward_core::Posture::Hardened
             && entry.env.as_ref().is_some_and(|env| {
-                env.keys()
-                    .any(|k| k == "PATH" || k.starts_with("DYLD_") || k.starts_with("LD_"))
-            })
-        {
+                env.keys().any(|k| k == "PATH" || k.starts_with("DYLD_") || k.starts_with("LD_"))
+            }) {
             return Err(WireError::InvalidKnobValue.into());
         }
         let seconds = u32::try_from(entry.effective_timeout_seconds())
             .map_err(|_| CoreError::ProviderTimeoutOutOfBounds)?;
         validate_provider_timeout(seconds)?;
         // Only zero-config defaults receive the documented home-bin lookup.
-        if zero_config && !on_path(&entry.executable, entry.env.as_ref().and_then(|e| e.get("PATH")))
-        {
+        if zero_config && !on_path(&entry.executable, entry.env.as_ref().and_then(|e| e.get("PATH"))) {
             let fallback = self.store.paths.home_dir.join(".local/bin").join(default);
             if fallback.is_file() {
                 entry.executable = fallback.to_string_lossy().into_owned();
@@ -143,13 +131,55 @@ impl ProviderRunner {
         json_ccj::parse(&bytes).map_err(|_| WireError::ProviderInvalidResponse.into())
     }
     pub fn runtime_capabilities(&self, harness: Option<Harness>) -> Result<Value> {
-        let value = self.invoke_role(
-            ProviderRole::RuntimeProvider,
-            &harness_args("capabilities", harness),
-            &[],
-        )?;
+        let value = self.invoke_role(ProviderRole::RuntimeProvider, &harness_args("capabilities", harness), &[])?;
         envelope(&value, RUNTIME_PROVIDER_PROTOCOL)?;
         Ok(value)
+    }
+    pub fn runtime_capabilities_entry(&self, entry: &ProviderEntry) -> Result<Value> {
+        let v = json_ccj::parse(&execute(entry, &["capabilities".into()], &[], false)?)
+            .map_err(|_| WireError::ProviderInvalidResponse)?;
+        envelope(&v, RUNTIME_PROVIDER_PROTOCOL)?;
+        Ok(v)
+    }
+    pub fn runtime_launch_compile_entry(&self, entry: &ProviderEntry, req: &LaunchCompileRequest)
+        -> std::result::Result<LaunchCompileResult, ProviderCallError> {
+        if let Some(s) = &req.spec { s.validate().map_err(ShellError::from)?; }
+        let bytes = serde_json::to_vec(req).map_err(ShellError::from)?;
+        let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false)?;
+        if !status.success() {
+            let body = if out.is_empty() { &err } else { &out };
+            if status.code() == Some(1) && body.len() <= 65_536 && let Ok(v) = json_ccj::parse(body)
+                && v.get("protocol").and_then(Value::as_str) == Some(RUNTIME_PROVIDER_PROTOCOL)
+                && let Ok(e) = serde_json::from_value::<ProviderDomainError>(v.get("error").unwrap_or(&v).clone())
+                && !e.code.is_empty() {
+                return Err(ProviderCallError::Domain(e));
+            }
+            return Err(ShellError::ProviderExecFailed.into());
+        }
+        Ok(LaunchCompileResult::parse(&out).map_err(ShellError::from)?)
+    }
+    pub(crate) fn fingerprint(&self, loaded: &LoadedConfig) -> Result<Option<ProviderFingerprint>> {
+        let mut entry = match self.resolve_loaded(ProviderRole::RuntimeProvider, None, loaded) {
+            Err(ShellError::Core(CoreError::ProviderDisabled)) => return Ok(None),
+            other => other?,
+        };
+        let exe = Path::new(&entry.executable);
+        let path = if entry.executable.contains('/') { exe.to_owned() } else {
+            let dirs = entry.env.as_ref().and_then(|e| e.get("PATH")).map(std::ffi::OsString::from)
+                .or_else(|| std::env::var_os("PATH")).ok_or(ShellError::ProviderNotFound)?;
+            std::env::split_paths(&dirs).map(|d| d.join(exe)).find(|p| fs::metadata(p)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)).ok_or(ShellError::ProviderNotFound)?
+        }.canonicalize()?;
+        let meta = fs::metadata(&path)?;
+        if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 { return Err(ShellError::ProviderNotFound); }
+        entry.executable = crate::config_store::path_text(&path)?.into();
+        let (mut file, mut hash, mut buf) = (fs::File::open(path)?, Sha256::new(), [0; 32768]);
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 { break; }
+            hash.update(buf.get(..n).ok_or(CoreError::EvidenceUnavailable)?);
+        }
+        Ok(Some(ProviderFingerprint { entry, digest: hex::encode(hash.finalize()), posture: loaded.posture() }))
     }
     pub fn runtime_drift(&self, harness: Option<Harness>, strict: bool) -> Result<DriftReport> {
         let mut args = harness_args("drift", harness);
@@ -158,17 +188,11 @@ impl ProviderRunner {
         }
         let value = self.invoke_role(ProviderRole::RuntimeProvider, &args, &[])?;
         envelope(&value, RUNTIME_PROVIDER_PROTOCOL)?;
-        let report = value
-            .get("report")
-            .ok_or(WireError::ProviderInvalidResponse)?;
-        json_ccj::decode(&json_ccj::canonical(report)?)
-            .map_err(|_| WireError::ProviderInvalidResponse.into())
+        let report = value.get("report").ok_or(WireError::ProviderInvalidResponse)?;
+        json_ccj::decode(&json_ccj::canonical(report)?).map_err(|_| WireError::ProviderInvalidResponse.into())
     }
     pub fn runtime_home_plan(&self, request: &HomePlanRequest) -> Result<HomePlanResult> {
-        let loaded = self
-            .store
-            .load_effective()
-            .map_err(|_| CoreError::ConfigUnavailable)?;
+        let loaded = self.store.load_effective().map_err(|_| CoreError::ConfigUnavailable)?;
         self.runtime_home_plan_loaded(request, &loaded)
     }
     pub fn runtime_home_plan_loaded(
@@ -178,17 +202,11 @@ impl ProviderRunner {
     ) -> Result<HomePlanResult> {
         Harness::parse(&request.harness)?;
         let entry = self.resolve_loaded(ProviderRole::RuntimeProvider, None, loaded)?;
-        let value = json_ccj::parse(&execute(
-            &entry,
-            &["home-plan".into()],
-            &serde_json::to_vec(request)?,
-            false,
-        )?)
+        let value = json_ccj::parse(&execute(&entry, &["home-plan".into()], &serde_json::to_vec(request)?, false)?)
         .map_err(|_| WireError::ProviderInvalidResponse)?;
         let result = HomePlanResult::parse(&json_ccj::canonical(&value)?)?;
         if Harness::parse(&result.harness)? != Harness::parse(&request.harness)?
-            || result.op != request.op
-        {
+            || result.op != request.op {
             return Err(WireError::ProviderInvalidResponse.into());
         }
         Ok(result)
@@ -330,9 +348,7 @@ fn harness_args(op: &str, harness: Option<Harness>) -> Vec<String> {
     args
 }
 fn on_path(executable: &str, configured_path: Option<&String>) -> bool {
-    let path = configured_path
-        .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"));
+    let path = configured_path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
     path.is_some_and(|path| std::env::split_paths(&path).any(|p| p.join(executable).is_file()))
 }
 fn nonblocking(pipe: &impl AsRawFd) -> Result<()> {
@@ -352,8 +368,7 @@ impl Drop for Running {
         // other provider roles (e.g. session_host).
         if self.2
             && (!self.1 || self.3)
-            && let Ok(id) = i32::try_from(self.0.id())
-        {
+            && let Ok(id) = i32::try_from(self.0.id()) {
             let _ = killpg(Pid::from_raw(id), Signal::SIGKILL);
         }
         if !self.1 {
@@ -385,11 +400,14 @@ fn execute(
     input: &[u8],
     reap_group_on_success: bool,
 ) -> Result<Vec<u8>> {
+    let (status, out, _) = execute_status(entry, args, input, reap_group_on_success)?;
+    if !status.success() { return Err(ShellError::ProviderExecFailed); }
+    Ok(out)
+}
+fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_group_on_success: bool)
+    -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut command = Command::new(&entry.executable);
-    command
-        .args(entry.args.as_deref().unwrap_or_default())
-        .args(args)
-        .env_clear();
+    command.args(entry.args.as_deref().unwrap_or_default()).args(args).env_clear();
     for key in [
         "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TERM", "TERM_PROGRAM", "COLORTERM", "LANG",
         "LC_ALL",
@@ -407,18 +425,7 @@ fn execute(
     let seconds = u64::try_from(entry.effective_timeout_seconds())
         .map_err(|_| CoreError::ProviderTimeoutOutOfBounds)?;
     let deadline = Duration::from_secs(seconds);
-    let (status, out, _) = run_bounded_inner(
-        command,
-        input,
-        deadline,
-        MAX_PROVIDER_RESPONSE_BYTES,
-        true,
-        reap_group_on_success,
-    )?;
-    if !status.success() {
-        return Err(ShellError::ProviderExecFailed);
-    }
-    Ok(out)
+    run_bounded_inner(command, input, deadline, MAX_PROVIDER_RESPONSE_BYTES, true, reap_group_on_success)
 }
 /// Runs `command`, in its own process group when `group`. Combined stdout+stderr above `cap`
 /// closes `provider_response_overflow` and the deadline `provider_timeout`, discarding all
@@ -478,15 +485,9 @@ fn run_bounded_caps(
     let mut child = Running(child, false, group, reap_on_success);
     let mut stdin = child.0.stdin.take();
     let mut stdout = child
-        .0
-        .stdout
-        .take()
-        .ok_or(CoreError::EvidenceUnavailable)?;
+        .0.stdout.take().ok_or(CoreError::EvidenceUnavailable)?;
     let mut stderr = child
-        .0
-        .stderr
-        .take()
-        .ok_or(CoreError::EvidenceUnavailable)?;
+        .0.stderr.take().ok_or(CoreError::EvidenceUnavailable)?;
     if let Some(pipe) = &stdin {
         nonblocking(pipe)?;
     }
@@ -533,6 +534,64 @@ fn run_bounded_caps(
             return Ok((status, out, err));
         }
         thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ProviderDomainError { pub code: String, pub subject: Option<String> }
+#[derive(Debug)]
+pub enum ProviderCallError { Domain(ProviderDomainError), Shell(ShellError) }
+impl From<ShellError> for ProviderCallError {
+    fn from(e: ShellError) -> Self { Self::Shell(e) }
+}
+impl From<ProviderCallError> for ShellError {
+    fn from(e: ProviderCallError) -> Self {
+        match e { ProviderCallError::Shell(e) => e, ProviderCallError::Domain(_) => WireError::InvalidKnobValue.into() }
+    }
+}
+#[derive(PartialEq)]
+pub(crate) struct ProviderFingerprint {
+    pub entry: ProviderEntry, pub(crate) digest: String, pub(crate) posture: haligward_core::Posture,
+}
+pub(crate) struct TempCatalogOracle<'a> {
+    runner: &'a ProviderRunner, entry: ProviderEntry, root: tempfile::TempDir,
+}
+impl<'a> TempCatalogOracle<'a> {
+    pub fn new(runner: &'a ProviderRunner, entry: &ProviderEntry, catalog: Option<&str>) -> Result<Self> {
+        let home = runner.store.paths.home_dir.canonicalize()?;
+        let roots = [".haligward", ".archon", ".curator"].map(|p| home.join(p));
+        let base = [std::env::temp_dir(), "/tmp".into()].into_iter().filter_map(|p| p.canonicalize().ok())
+            .find(|p| roots.iter().all(|r| !p.starts_with(r) && !r.canonicalize().is_ok_and(|r| p.starts_with(r))))
+            .ok_or(CoreError::PolicyPathUntrusted)?;
+        let root = tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o700)).tempdir_in(base)?;
+        let dir = root.path();
+        for child in [".haligward", "bin", "agent-home"] { crate::fs_safe::ensure_private_dir(&dir.join(child))?; }
+        if let Some(text) = catalog.filter(|s| !s.is_empty()) {
+            crate::fs_safe::atomic_write_file(&dir.join(".haligward/catalog.toml"), text.as_bytes(), 0o600)?;
+        }
+        for bin in ["codex", "claude", "kimi", "agy"] {
+            fs::File::create(dir.join("bin").join(bin))?.set_permissions(fs::Permissions::from_mode(0o700))?;
+        }
+        let mut entry = entry.clone();
+        for key in ["HOME", "TMPDIR"] {
+            entry.env.get_or_insert_default().insert(key.into(), crate::config_store::path_text(dir)?.into());
+        }
+        Ok(Self { runner, entry, root })
+    }
+    pub fn capabilities(&self) -> Result<Value> { self.runner.runtime_capabilities_entry(&self.entry) }
+    pub fn probe(&self, h: Harness, model: &str, effort: Option<&str>)
+        -> std::result::Result<LaunchCompileResult, ProviderCallError> {
+        let dir = crate::config_store::path_text(self.root.path())?;
+        let effort = effort.filter(|e| *e != "none");
+        let request = serde_json::from_value(json!({
+            "env_id":h.canonical(),"home":format!("{dir}/agent-home"),"work_dir":dir,"permission_mode":"native",
+            "tool_release":"1.5.16","env":[format!("HOME={dir}"),format!("PATH={dir}/bin")],"model":model,"effort":effort
+        })).map_err(ShellError::from)?;
+        let result = self.runner.runtime_launch_compile_entry(&self.entry, &request)?;
+        if haligward_wire::providers_wire::parse_provider_system(&result.system).ok() != Some(h) {
+            return Err(ShellError::from(WireError::ProviderInvalidResponse).into());
+        }
+        Ok(result)
     }
 }
 

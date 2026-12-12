@@ -11,7 +11,7 @@ haligward-configurator validate
 ```
 
 The configurator shares machine configuration and runtime operations with
-`haligward` and `curator`. Everyday host discovery remains available through
+`haligward`. Everyday host discovery remains available through
 `haligward runtime guide`; it is read-only and checks binary availability
 without running discovered programs.
 
@@ -29,32 +29,52 @@ can use `haligward q 'runtimes()'`; machine administration uses
 Config selection checks `HALIGWARD_CONFIG` / `HALIGWARD_HOME`, then
 `ARCHON_CONFIG` / `ARCHON_HOME`, then `CURATOR_CONFIG` / `CURATOR_HOME`.
 Without an override, existing `~/.haligward/config.json`, `~/.archon/config.json`,
-and `~/.curator/config.json` files are checked in that order. System config
-uses the matching `*_SYSTEM_CONFIG` order and Haligward, Archon, then Curator
-system directories. The older command symlinks remain supported.
+and `~/.curator/config.json` files are checked in that order. Only a missing file permits fallback.
+Production system policy uses the fixed Haligward, Archon and Curator
+directories in order. A `*_SYSTEM_CONFIG` override cannot replace that policy.
 
 ## Host runtime registry
 
-The machine-owned `runtimes` object records which registered harnesses are
-available on this host and which models an operator permits for routing. It
-is admitted in manager-config schemas 5, 7, and 11, cannot be locked by system
-configuration, and is omitted from effective output when empty.
+The machine-owned `runtimes` object records enabled harnesses and permitted
+models in schemas 5, 7, 11 and 12. Use `haligward runtime guide` to inspect
+availability. Registration leaves the runtime's enabled state unchanged.
 
 ```sh
-haligward runtime guide [--json] [--all]
-haligward runtime list [--json] [--enabled]
-haligward runtime set <harness> --enabled --model <id[:tiers[:reasoning]]>
-haligward runtime enable <harness>
-haligward runtime disable <harness>
-haligward runtime unset <harness>
+haligward-configurator runtime add-model claude example-model --efforts low,high --recommended high --context-window 200000 --dry-run
+haligward-configurator runtime remove-model claude example-model --confirm --dry-run
 ```
 
-`guide` and `list` do not read credential contents or launch harness binaries;
-the guide checks binary availability from the host search path. Model tiers are
-`lead`, `flagship`, `heavy`, `mid`, and `fast`. Reasoning levels are `none`,
-`minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. A runtime credential
-store supplies the machine default unless `environments.credential_store`
-already defines that harness; profile selections continue to take precedence.
+Allowed tiers are `lead`, `flagship`, `heavy`, `mid` and `fast`. Reasoning
+accepts `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `none` alone.
+Each list must contain distinct entries. A runtime credential store supplies
+the default unless the environment selects a store for that harness.
+
+## Model catalog
+
+Use an absolute, UTF-8 `HOME`. Model edits require the primary configuration
+under `$HOME/.haligward`. Explicit config paths, home selectors, a different
+`--home`, a legacy config source or an existing `~/.curator/catalog.toml`
+block these edits. Ordinary discovery still follows all three tiers.
+For launches and live doctor checks an explicit config must be the selected
+home's `.haligward/config.json`.
+
+The configurator validates new models against `runtime-provider/v1`
+capabilities and launch plans in a private temporary home. A compiled
+model keeps its provider-owned effort declaration. Set
+`providers.runtime_provider.enabled` to `false` on an intentionally standalone
+installation to validate locally without executing a provider. Keep the
+provider's executable name in the config. Local validation cannot establish
+whether a future provider accepts that model.
+
+A preview checks the existing lock and shows the proposed catalog without
+writing live files. Apply holds `config.json.lock`, checks both file versions
+and publishes in a compatible order. If exit 1 reports
+`catalog_commit_incomplete`, rerun the identical command, including any
+`--confirm`, to finish publication and sync the directory. Manual effort-only
+rows and custom comments stay in place. Removing the last generated row
+unlinks an otherwise empty default catalog.
+
+## Environment knobs
 
 Operator reference for the `environments` knobs of `manager-config`
 schema 2, including permission mode (environments §10.1/§10.2/§12.1/§12.2),
@@ -70,7 +90,7 @@ All three knobs sit under one `environments` object:
 ```json
 {
   "schema_version": 2,
-  "skills_root": "/srv/curator/skills",
+  "skills_root": "/srv/haligward/skills",
   "projects": {},
   "environments": {
     "transitive_system_modules": "drop",
@@ -89,10 +109,10 @@ All three knobs sit under one `environments` object:
 The user-owned selector uses the allocated `manager-config-v5` envelope:
 
 ```sh
-curator env config set credential_store.*.codex_cli file
-curator env config set credential_store.team.prod.codex_cli native
-curator env config show credential_store.*.codex_cli
-curator env config unset credential_store.*.codex_cli
+haligward env config set credential_store.*.codex_cli file
+haligward env config set credential_store.team.prod.codex_cli native
+haligward env config show credential_store.*.codex_cli
+haligward env config unset credential_store.*.codex_cli
 ```
 
 Values are exactly `native`, `file`, or `keychain`; absent entries mean
@@ -183,14 +203,14 @@ closed `permissions` member. A configured profile entry is emitted with
 `mode: "native"`, `source: "default"`, and `locked: false`; that native mode
 is a silence placeholder, not an explicit profile override.
 
-`curator env config show` adds a `permissions_posture` object keyed by
+`haligward env config show` adds a `permissions_posture` object keyed by
 installed profile, alongside the unchanged configured `permissions` map.
-`curator env config show permissions` prints the effective `{mode, locked,
+`haligward env config show permissions` prints the effective `{mode, locked,
 source}` object for the machine's current profile. Both forms use JSON and
 the fragment's permission resolver, without requiring a runtime adapter.
 Configuration or profile-state read failures exit non-zero with a diagnostic
 and no posture output, never an unlocked fallback; a missing current profile
-makes the single-knob form unavailable. See [CLI usage](cli.md#curator-env-config-show).
+makes the single-knob form unavailable. See [CLI usage](cli.md#haligward-env-config-show).
 
 A system configuration may lock `environments.permissions` only toward
 `native`. The system file's map replaces the machine map whole, and a
@@ -198,7 +218,7 @@ differing machine value produces the manager §1 warning naming the system
 file. While the lock is engaged, `env resolve` emits
 `mode: "native"`, `source: "global"`, and `locked: true` for the resolved
 profile, including when that profile has no entry in the system map. The
-launcher receives lock engagement in the fragment; this Curator setting
+launcher receives lock engagement in the fragment; this Haligward setting
 does not write launcher configuration.
 
 ```json
@@ -257,7 +277,7 @@ of the launch project's Git toplevel, through filesystem root. Outside Git,
 the launch directory is the project root. Nested launch directories therefore
 retain their project's own instruction files. Lexical and canonical path forms
 are covered when symlinks differ. Path glob metacharacters match literally.
-Curator inspects path metadata, never instruction contents. Broken repository
+Haligward inspects path metadata, never instruction contents. Broken repository
 metadata or an unresolved existing path refuses instead of guessing a root.
 When global composition omits the launch directory, memory discovery uses the
 process working directory without adding trust for that directory. An explicit
@@ -274,7 +294,7 @@ outside this policy.
 
 Repair preserves unrelated settings and user exclusions. A private ownership
 record under `state/claude-memory/v1/` identifies only exact entries appended
-by Curator. Changing project roots removes one previously owned occurrence
+by Haligward. Changing project roots removes one previously owned occurrence
 before adding the new required entries; a user duplicate survives. Without a
 record, all existing entries remain user-owned, including matching patterns.
 This conservative migration never guesses who originally added an entry.
@@ -300,11 +320,11 @@ Muse storage behavior, session-specific recipes, and the machine-owned
 current isolation defaults; the reference marks rc.7 and planned changes
 separately.
 
-Curator never copies, stores, or reads login tokens. A managed home gets its
+Haligward never copies, stores, or reads login tokens. A managed home gets its
 login in one of two ways, chosen per profile × environment with
-`curator env config set isolation.<profile>.<env-id> shared|isolated`:
+`haligward env config set isolation.<profile>.<env-id> shared|isolated`:
 
-- **`shared`**: the home reuses your native login through a link that Curator
+- **`shared`**: the home reuses your native login through a link that Haligward
   re-checks on every resolve. You log in once, natively.
 - **`isolated`**: the home has no link and logs in by itself. You log in once
   **per home**, that is once per profile × environment, and every later launch
@@ -321,14 +341,14 @@ login in one of two ways, chosen per profile × environment with
 
 For `codex_cli`, sharing follows the storage selected by your **native**
 `config.toml`. A managed `config.toml` that selects differently changes
-nothing, and Curator never rewrites either file to align them.
+nothing, and Haligward never rewrites either file to align them.
 
 **Claude Code on macOS needs one login per home.** A new or never-used home is
 not logged in, and a launch into it, interactive or spawned, stops with
 Claude Code's "Not logged in" message. Log in once before the first spawn:
 
 ```bash
-eval "$(curator env resolve claude_code --profile <name> --format shell)"
+eval "$(haligward env resolve --harness claude_code --profile <name> --format shell)"
 claude auth login
 ```
 
@@ -368,7 +388,7 @@ credentials remain visible without treating them as filesystem entries.
 
 Existing schema-1 markers remain byte-for-byte untouched when the only
 change would add schema-2 credential metadata. If another successful
-mutation already needs to replace a schema-1 marker, Curator publishes the
+mutation already needs to replace a schema-1 marker, Haligward publishes the
 complete schema-2 record in that same manager-home transaction. Marker
 publication runs under the manager-home lock with journaled sibling staging
 and atomic rename, so an interrupted write is recovered on the next
@@ -523,13 +543,13 @@ admitted fields.
 ```json
 {
   "schema_version": 7,
-  "skills_root": "/srv/curator/skills",
+  "skills_root": "/srv/haligward/skills",
   "projects": {},
   "extensions": {
     "proxy": {"profile": "filtered"},
     "claude_auth": {
       "type": "oauth",
-      "store": {"type": "keychain", "service": "curator-example", "account": "subscription"}
+      "store": {"type": "keychain", "service": "haligward-example", "account": "subscription"}
     }
   }
 }
@@ -551,7 +571,7 @@ configuration cannot supply or lock `extensions`; the launcher's `launcher.json`
 files are not an alternate source. `host_mode` and `delegated_trial` retain their
 existing launcher policy route. Reading, editing and exporting metadata accesses
 no selected file or Keychain entry and does not qualify a runtime or credential
-backend. `curator config launcher` exports the narrow typed projection, including
+backend. `haligward config launcher` exports the narrow typed projection, including
 the selected source path. Consumers must independently enforce the selected
 launch policy. Older binaries reject schema 7 with a newer-tool requirement;
 there is no silent downgrade or fallback to an older envelope.
@@ -564,15 +584,15 @@ there is no silent downgrade or fallback to an older envelope.
 or launcher configuration. A system configuration cannot carry or lock it.
 
 ```sh
-curator env config set claude_settings_mode.example read-only
-curator env resolve claude_code --profile example --repair
-curator env config show claude_settings_mode.example
-curator env config unset claude_settings_mode.example
+haligward env config set claude_settings_mode.example read-only
+haligward env resolve claude_code --profile example --repair
+haligward env config show claude_settings_mode.example
+haligward env config unset claude_settings_mode.example
 ```
 
 With `read-only`, repair/provisioning creates an absent `settings.json` with the
 required instruction exclusions. Existing `settings.json` retains unrelated
-values and user exclusions; Curator-owned ancestor entries are refreshed. The
+values and user exclusions; Haligward-owned ancestor entries are refreshed. The
 exclusion publisher preserves the file's existing mode. Permission repair makes
 it and present `cowork_settings.json` and legacy `.config.json` regular `0400`
 files on Unix; those optional files retain their exact bytes.
@@ -628,13 +648,13 @@ Native purge selects exact admitted directories independently of the caller's
 managed adapter overrides or `HOME`. Persist a selection with:
 
 ```sh
-curator env config set native_home.codex_cli /absolute/native/codex
-curator env config show native_home.codex_cli
-curator env config unset native_home.codex_cli
+haligward env config set native_home.codex_cli /absolute/native/codex
+haligward env config show native_home.codex_cli
+haligward env config unset native_home.codex_cli
 ```
 
 `native_home` is stored in `<selected-config>.native-home-bindings.json`, beside
-that explicitly selected machine configuration. It uses the Curator-local
+that explicitly selected machine configuration. It uses the Haligward-local
 `native-home-bindings/1` carrier, a candidate for later specification adoption:
 
 ```json
@@ -652,7 +672,7 @@ source; the whole `env config show` includes `native_home` and
 
 The binding must be an existing, owned directory at a clean absolute path,
 without symlinks at any path component. Relative paths, `.` or `..` components,
-files, missing directories, duplicate physical directories and Curator-managed
+files, missing directories, duplicate physical directories and Haligward-managed
 homes refuse as `native_home_binding_required` before marker inspection.
 Native bindings must also be pairwise disjoint: two adapters cannot name the
 same directory or have an ancestor/descendant relationship, and neither may
@@ -673,7 +693,7 @@ opening its native directory or payloads.
 wins over the persisted knob for that adapter:
 
 ```sh
-curator profile remove old-profile --purge \
+haligward profile remove old-profile --purge \
   --native-home claude_code=/absolute/native/claude \
   --native-home codex_cli=/absolute/native/codex \
   --native-home opencode=/absolute/native/opencode \
@@ -690,7 +710,7 @@ explicitly requesting such an adapter for this operation refuses.
 To purge only the profile's enumerated managed homes and keep native homes:
 
 ```sh
-curator profile remove old-profile --purge --managed-only
+haligward profile remove old-profile --purge --managed-only
 ```
 
 This mode needs no native binding and does not read the binding sidecar.
@@ -703,7 +723,7 @@ Purge checks every selected native surface, backup directory and manager-side
 removal root before the first deletion. A known blocked or unremovable target
 returns `profile_purge_preflight_refused` without changing the selected trees.
 An operating-system failure after deletion starts returns
-`profile_purge_incomplete`; earlier paths may already be gone, and Curator does
+`profile_purge_incomplete`; earlier paths may already be gone, and Haligward does
 not promise rollback or atomic deletion across native and managed homes. Inspect
 the remaining markers and paths before retrying.
 

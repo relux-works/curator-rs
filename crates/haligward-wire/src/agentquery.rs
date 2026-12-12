@@ -82,8 +82,7 @@ pub fn parse(input: &str) -> Result<Query> {
                 if key.as_deref().is_some_and(|k| {
                     ["enabled", "dry_run", "confirm", "continue", "strict", "all", "repair", "once", "no_save"]
                         .contains(&k)
-                }) && !value.is_boolean()
-                {
+                }) && !value.is_boolean() {
                     return Err(WireError::InvalidKnobValue);
                 }
                 args.push(Argument { key, value });
@@ -159,12 +158,8 @@ impl Parser<'_> {
             return Err(WireError::QuerySyntax);
         }
         let start = self.pos;
-        while self
-            .input
-            .get(self.pos..)
-            .and_then(|s| s.chars().next())
-            .is_some_and(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
-        {
+        while self.input.get(self.pos..).and_then(|s| s.chars().next())
+            .is_some_and(|c| c.is_ascii_alphanumeric() || "_-./".contains(c)) {
             self.next();
         }
         Ok(self.input.get(start..self.pos).ok_or(WireError::QuerySyntax)?.into())
@@ -259,31 +254,19 @@ pub fn render(query: &Query) -> Result<String> {
             Value::Array(items) => Ok(format!("[{}]", items.iter().map(value).collect::<Result<Vec<_>>>()?.join(", "))),
             Value::Object(m) => Ok(format!(
                 "{{{}}}",
-                m.iter()
-                    .map(|(k, v)| Ok(format!("{}: {}", value(&Value::String(k.clone()))?, value(v)?)))
-                    .collect::<Result<Vec<_>>>()?
-                    .join(", ")
+                m.iter().map(|(k, v)| Ok(format!("{}: {}", value(&Value::String(k.clone()))?, value(v)?)))
+                    .collect::<Result<Vec<_>>>()?.join(", ")
             )),
             _ => String::from_utf8(json_ccj::canonical(v)?).map_err(|_| WireError::InvalidJson),
         }
     }
-    query
-        .statements
-        .iter()
-        .map(|s| {
-            let args = s
-                .args
-                .iter()
-                .map(|a| {
+    query.statements.iter().map(|s| {
+            let args = s.args.iter().map(|a| {
                     Ok(format!("{}{}", a.key.as_ref().map(|k| format!("{k}=")).unwrap_or_default(), value(&a.value)?))
-                })
-                .collect::<Result<Vec<_>>>()?
-                .join(", ");
+                }).collect::<Result<Vec<_>>>()?.join(", ");
             let fields = if s.fields.is_empty() { String::new() } else { format!(" {{ {} }}", s.fields.join(" ")) };
             Ok(format!("{}({}){}", s.operation, args, fields))
-        })
-        .collect::<Result<Vec<_>>>()
-        .map(|v| v.join("; "))
+        }).collect::<Result<Vec<_>>>().map(|v| v.join("; "))
 }
 #[derive(Debug, Clone, Copy)]
 pub enum OutputFormat {
@@ -295,6 +278,11 @@ pub fn render_output(value: &Value, format: OutputFormat) -> Result<String> {
 }
 /// Projection order is also column order, exactly as CONF-006 FormatCompact.
 pub fn render_output_fields(value: &Value, format: OutputFormat, fields: &[String]) -> Result<String> {
+    let out = render_fields(value, format, fields)?;
+    if out.len() > json_ccj::MAX_JSON_BYTES { return Err(WireError::ProviderResponseOverflow); }
+    Ok(out)
+}
+fn render_fields(value: &Value, format: OutputFormat, fields: &[String]) -> Result<String> {
     let json = || String::from_utf8(json_ccj::canonical(value)?).map_err(|_| WireError::InvalidJson);
     if matches!(format, OutputFormat::Json) || value.get("error").is_some() {
         return json();
@@ -322,7 +310,11 @@ pub fn render_output_fields(value: &Value, format: OutputFormat, fields: &[Strin
         if !rows.iter().all(Value::is_object) {
             return json();
         }
-        let fields = keys(rows.first().and_then(Value::as_object), fields)?;
+        let mut seen = BTreeSet::new();
+        let union = rows.iter().filter_map(Value::as_object).flat_map(Map::keys)
+            .filter(|k| seen.insert(*k)).cloned().collect::<Vec<_>>();
+        if !rows.is_empty() && fields.iter().any(|k| !seen.contains(k)) { return Err(WireError::UnknownField); }
+        let fields = if fields.is_empty() { union.as_slice() } else { fields };
         let mut out = format!(
             "{}\n",
             fields.iter().map(|s| csv(s)).collect::<Vec<_>>().join(",")
@@ -331,6 +323,7 @@ pub fn render_output_fields(value: &Value, format: OutputFormat, fields: &[Strin
             let cells = fields.iter().map(|k| cell(row.get(k)).map(|s| csv(&s))).collect::<Result<Vec<_>>>()?;
             out.push_str(&cells.join(","));
             out.push('\n');
+            if out.len() > json_ccj::MAX_JSON_BYTES { return Err(WireError::ProviderResponseOverflow); }
         }
         return Ok(out);
     }

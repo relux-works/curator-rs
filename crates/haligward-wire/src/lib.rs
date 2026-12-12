@@ -1,6 +1,7 @@
 //! Strict, deterministic wire boundaries for SPEC-021 and SPEC-022.
 #![forbid(unsafe_code)]
 pub mod agentquery;
+pub mod catalog_toml;
 pub mod config;
 pub mod context;
 pub mod error;
@@ -11,4 +12,5 @@ pub mod providers_wire;
 pub mod repo_validate;
 pub mod skill;
 pub mod sshsig;
+pub mod toml;
 pub use error::{Result, WireError};

@@ -33,218 +33,71 @@ impl Default for ApiOptions {
 pub struct AgentApi {
     pub store: ConfigStore,
 }
-struct Operation {
-    name: &'static str,
-    args: &'static [&'static str],
-    mutation: bool,
+struct OpSpec {
+    name: &'static str, args: &'static [&'static str], mutation: bool, destructive: bool, catalog_mutation: bool,
 }
-const OPS: &[Operation] = &[
-    Operation {
-        name: "guide",
-        args: &["topic"],
-        mutation: false,
-    },
-    Operation {
-        name: "schema",
-        args: &[],
-        mutation: false,
-    },
-    Operation {
-        name: "status",
-        args: &[],
-        mutation: false,
-    },
-    Operation {
-        name: "config",
-        args: &[],
-        mutation: false,
-    },
-    Operation {
-        name: "env",
-        args: &["knob", "path"],
-        mutation: false,
-    },
-    Operation {
-        name: "env_configured",
-        args: &["knob", "path"],
-        mutation: false,
-    },
-    Operation {
-        name: "env_effective",
-        args: &["knob", "path"],
-        mutation: false,
-    },
-    Operation {
-        name: "source_signers",
-        args: &["source"],
-        mutation: false,
-    },
-    Operation {
-        name: "get_source_signers",
-        args: &["source"],
-        mutation: false,
-    },
-    Operation {
-        name: "runtimes",
-        args: &[],
-        mutation: false,
-    },
-    Operation {
-        name: "providers",
-        args: &[],
-        mutation: false,
-    },
-    Operation {
-        name: "attachments",
-        args: &[],
-        mutation: false,
-    },
-    Operation {
-        name: "set_env",
-        args: &["knob", "value", "path"],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_env",
-        args: &["knob", "path"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_source_signers",
-        args: &["source", "signers"],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_source_signer",
-        args: &["source"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_credential_store",
-        args: &["harness", "store", "profile"],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_credential_store",
-        args: &["harness", "profile"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_runtime",
-        args: &["harness", "enabled", "binary", "credential_store", "notes"],
-        mutation: true,
-    },
-    Operation {
-        name: "enable_runtime",
-        args: &["harness"],
-        mutation: true,
-    },
-    Operation {
-        name: "disable_runtime",
-        args: &["harness"],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_runtime",
-        args: &["harness"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_provider",
-        args: &[
-            "role",
-            "entry",
-            "executable",
-            "args",
-            "timeout_seconds",
-            "env",
-            "enabled",
-        ],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_provider",
-        args: &["role"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_attachment",
-        args: &[
-            "slot",
-            "entry",
-            "executable",
-            "args",
-            "allowed_env_keys",
-            "ingress_args",
-            "timeout_seconds",
-            "enabled",
-        ],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_attachment",
-        args: &["slot"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_top",
-        args: &["key", "value"],
-        mutation: true,
-    },
-    Operation {
-        name: "unset_top",
-        args: &["key"],
-        mutation: true,
-    },
-    Operation {
-        name: "set_startup_verification",
-        args: &["level"],
-        mutation: true,
-    },
-    Operation {
-        name: "use_profile",
-        args: &["profile"],
-        mutation: true,
-    },
+const fn op(name: &'static str, args: &'static [&'static str], mutation: bool, destructive: bool, catalog_mutation: bool) -> OpSpec {
+    OpSpec { name, args, mutation, destructive, catalog_mutation }
+}
+const OPS: &[OpSpec] = &[
+    op("guide", &["topic"], false, false, false),
+    op("schema", &[], false, false, false),
+    op("status", &[], false, false, false),
+    op("config", &[], false, false, false),
+    op("env", &["knob", "path"], false, false, false),
+    op("env_configured", &["knob", "path"], false, false, false),
+    op("env_effective", &["knob", "path"], false, false, false),
+    op("source_signers", &["source"], false, false, false),
+    op("get_source_signers", &["source"], false, false, false),
+    op("runtimes", &[], false, false, false),
+    op("providers", &[], false, false, false),
+    op("attachments", &[], false, false, false),
+    op("set_env", &["knob", "value", "path"], true, false, false),
+    op("unset_env", &["knob", "path"], true, true, false),
+    op("set_source_signers", &["source", "signers"], true, false, false),
+    op("unset_source_signer", &["source"], true, true, false),
+    op("set_credential_store", &["harness", "store", "profile"], true, false, false),
+    op("unset_credential_store", &["harness", "profile"], true, true, false),
+    op("set_runtime", &["harness", "enabled", "binary", "credential_store", "notes"], true, false, false),
+    op("enable_runtime", &["harness"], true, false, false),
+    op("disable_runtime", &["harness"], true, false, false),
+    op("unset_runtime", &["harness"], true, true, false),
+    op("set_provider", &["role", "entry", "executable", "args", "timeout_seconds", "env", "enabled"], true, false, false),
+    op("unset_provider", &["role"], true, true, false),
+    op("set_attachment", &["slot", "entry", "executable", "args", "allowed_env_keys", "ingress_args", "timeout_seconds", "enabled"], true, false, false),
+    op("unset_attachment", &["slot"], true, true, false),
+    op("set_top", &["key", "value"], true, false, false),
+    op("unset_top", &["key"], true, true, false),
+    op("set_startup_verification", &["level"], true, false, false),
+    op("use_profile", &["profile"], true, false, false),
+    op("add_runtime_model", &["harness", "id", "tiers", "efforts", "reasoning", "recommended", "context_window", "vendor", "notes"], true, false, true),
+    op("remove_runtime_model", &["harness", "id", "vendor"], true, true, true),
 ];
+pub fn is_mutation_op(name: &str) -> Result<bool> { Ok(operation(name)?.mutation) }
 type Arguments = BTreeMap<String, Value>;
-fn operation(name: &str) -> Result<&'static Operation> {
-    OPS.iter()
-        .find(|o| o.name == name)
-        .ok_or_else(|| WireError::UnknownKnob.into())
+fn operation(name: &str) -> Result<&'static OpSpec> {
+    OPS.iter().find(|o| o.name == name).ok_or_else(|| WireError::UnknownKnob.into())
 }
 fn required<'a>(args: &'a Arguments, name: &str) -> Result<&'a Value> {
-    args.get(name)
-        .ok_or_else(|| WireError::InvalidKnobValue.into())
+    args.get(name).ok_or_else(|| WireError::InvalidKnobValue.into())
 }
 fn string<'a>(args: &'a Arguments, name: &str) -> Result<&'a str> {
-    required(args, name)?
-        .as_str()
-        .ok_or_else(|| WireError::InvalidKnobValue.into())
+    required(args, name)?.as_str().ok_or_else(|| WireError::InvalidKnobValue.into())
 }
 fn optional_string(args: &Arguments, name: &str) -> Result<Option<String>> {
-    args.get(name)
-        .map(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| WireError::InvalidKnobValue.into())
-        })
-        .transpose()
+    args.get(name).map(|v| {
+        v.as_str().map(str::to_owned).ok_or_else(|| WireError::InvalidKnobValue.into())
+    }).transpose()
 }
 fn optional_bool(args: &Arguments, name: &str) -> Result<Option<bool>> {
-    args.get(name)
-        .map(|v| {
-            v.as_bool()
-                .ok_or_else(|| WireError::InvalidKnobValue.into())
-        })
-        .transpose()
+    args.get(name).map(|v| {
+        v.as_bool().ok_or_else(|| WireError::InvalidKnobValue.into())
+    }).transpose()
 }
 fn address(args: &Arguments) -> Result<Option<KnobAddress>> {
     match (args.get("knob"), args.get("path")) {
         (Some(_), Some(_)) => Err(WireError::DuplicateArgument.into()),
-        (Some(v), None) => Ok(Some(parse_knob_string(
-            v.as_str().ok_or(WireError::InvalidKnobValue)?,
-        )?)),
+        (Some(v), None) => Ok(Some(parse_knob_string(v.as_str().ok_or(WireError::InvalidKnobValue)?)?)),
         (None, Some(v)) => {
             let path: Vec<String> =
                 serde_json::from_value(v.clone()).map_err(|_| WireError::InvalidKnobValue)?;
@@ -270,9 +123,7 @@ fn normalize(statement: &Statement) -> Result<Arguments> {
 fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
     let harness = || -> Result<Harness> { Ok(Harness::parse(string(args, "harness")?)?) };
     let profile = || -> Result<ProfileSel> {
-        Ok(ProfileSel::parse(
-            optional_string(args, "profile")?.as_deref().unwrap_or("*"),
-        )?)
+        Ok(ProfileSel::parse(optional_string(args, "profile")?.as_deref().unwrap_or("*"))?)
     };
     let source = || -> Result<SourceId> { Ok(SourceId::parse(string(args, "source")?)?) };
     Ok(match name {
@@ -302,22 +153,28 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
             notes: optional_string(args, "notes")?,
         },
         "unset_runtime" => ConfigOp::UnsetRuntime(harness()?),
+        "add_runtime_model" | "remove_runtime_model" => {
+            if args.contains_key("reasoning") && args.contains_key("efforts") { return Err(WireError::DuplicateArgument.into()); }
+            let list = |k: &str| args.get(k).cloned().map(serde_json::from_value::<Vec<String>>).transpose();
+            ConfigOp::Model(crate::config_store::ModelEdit {
+                harness: harness()?, id: string(args, "id")?.into(), remove: name == "remove_runtime_model",
+                vendor: optional_string(args, "vendor")?, recommended: optional_string(args, "recommended")?,
+                tiers: list("tiers")?, notes: optional_string(args, "notes")?,
+                reasoning: list("efforts")?.or(list("reasoning")?).unwrap_or_default(),
+                window: args.get("context_window").map(|v| v.as_u64().filter(|n| *n > 0).ok_or(WireError::InvalidKnobValue)).transpose()?,
+            })
+        }
         "set_provider" => {
             let role = provider_role(string(args, "role")?)?;
             let value = if let Some(entry) = args.get("entry") {
-                if args
-                    .keys()
-                    .any(|k| !["role", "entry", "confirm", "dry_run"].contains(&k.as_str()))
-                {
+                if args.keys().any(|k| !["role", "entry", "confirm", "dry_run"].contains(&k.as_str())) {
                     return Err(WireError::DuplicateArgument.into());
                 }
                 entry.clone()
             } else {
                 Value::Object(
-                    args.iter()
-                        .filter(|(k, _)| !["role", "confirm", "dry_run"].contains(&k.as_str()))
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
+                    args.iter().filter(|(k, _)| !["role", "confirm", "dry_run"].contains(&k.as_str()))
+                        .map(|(k, v)| (k.clone(), v.clone())).collect(),
                 )
             };
             let entry: ProviderEntry = serde_json::from_value(value)?;
@@ -331,19 +188,14 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
                 return Err(WireError::InvalidKnobValue.into());
             }
             let (patch, replace) = if let Some(entry) = args.get("entry") {
-                if args
-                    .keys()
-                    .any(|k| !["slot", "entry", "confirm", "dry_run"].contains(&k.as_str()))
-                {
+                if args.keys().any(|k| !["slot", "entry", "confirm", "dry_run"].contains(&k.as_str())) {
                     return Err(WireError::DuplicateArgument.into());
                 }
                 (entry.clone(), true)
             } else {
-                let fields: serde_json::Map<String, Value> = args
-                    .iter()
+                let fields: serde_json::Map<String, Value> = args.iter()
                     .filter(|(k, _)| !["slot", "confirm", "dry_run"].contains(&k.as_str()))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
+                    .map(|(k, v)| (k.clone(), v.clone())).collect();
                 if fields.is_empty() {
                     return Err(WireError::InvalidKnobValue.into());
                 }
@@ -362,15 +214,10 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
             }
             ConfigOp::UnsetAttachment(slot.into())
         }
-        "set_top" => ConfigOp::SetTop(
-            string(args, "key")?.into(),
-            required(args, "value")?.clone(),
-        ),
+        "set_top" => ConfigOp::SetTop(string(args, "key")?.into(), required(args, "value")?.clone()),
         "unset_top" => ConfigOp::UnsetTop(string(args, "key")?.into()),
         "set_startup_verification" => ConfigOp::SetStartupVerification(
-            required(args, "level")?
-                .as_u64()
-                .and_then(|n| u8::try_from(n).ok())
+            required(args, "level")?.as_u64().and_then(|n| u8::try_from(n).ok())
                 .ok_or(WireError::InvalidKnobValue)?,
         ),
         "use_profile" => ConfigOp::UseProfile(string(args, "profile")?.into()),
@@ -382,8 +229,8 @@ impl AgentApi {
         Self { store }
     }
     pub fn schema(&self) -> Value {
-        let ops: Vec<Value> = OPS.iter().map(|op| json!({"name":op.name,"arguments":op.args,"mutation":op.mutation,"destructive":op.name.starts_with("unset_"),"idempotent":true})).collect();
-        json!({"schema":"haligward-agentapi/v1","batch_atomic":true,"batch_behavior":"All statements validate in order against a chained candidate; the final candidate commits once.","operations":ops,"top_level":TOP_KEYS,"formats":["compact","json"],"knob_address_forms":["knob string","path array"],"dry_run":"Full validation; no durable writes"})
+        let ops: Vec<Value> = OPS.iter().map(|op| json!({"name":op.name,"arguments":op.args,"mutation":op.mutation,"destructive":op.destructive,"catalog_mutation":op.catalog_mutation,"idempotent":true})).collect();
+        json!({"schema":"haligward-agentapi/v1","batch_atomic":true,"batch_behavior":"All statements validate in order against a chained candidate; catalog changes publish in verified order. Retry catalog_commit_incomplete with the same command.","operations":ops,"top_level":TOP_KEYS,"formats":["compact","json"],"knob_address_forms":["knob string","path array"],"dry_run":"Full validation; no durable writes"})
     }
     pub fn guide(&self) -> Result<Value> {
         let mut harnesses = Vec::with_capacity(4);
@@ -403,66 +250,47 @@ impl AgentApi {
     pub fn execute(&self, dsl: &str, mutations: bool, options: ApiOptions) -> Result<Value> {
         self.execute_query(&agentquery::parse(dsl)?, mutations, options)
     }
-    pub fn execute_query(
-        &self,
-        query: &Query,
-        mutations: bool,
-        options: ApiOptions,
-    ) -> Result<Value> {
-        // Roundtrip through the bounded wire parser even for programmatically built CLI ASTs.
+    pub fn execute_query(&self, query: &Query, mutations: bool, options: ApiOptions) -> Result<Value> {
+        Ok(self.execute_rendered(query, mutations, options)?.0)
+    }
+    pub fn execute_rendered(&self, query: &Query, mutations: bool, options: ApiOptions) -> Result<(Value, String)> {
         let query = agentquery::parse(&agentquery::render(query)?)?;
-        let mut prepared = Vec::new();
+        let (mut edits, mut reads) = (Vec::new(), Vec::new());
         for stmt in &query.statements {
             let op = operation(&stmt.operation)?;
-            if op.mutation != mutations {
-                return Err(WireError::UnknownKnob.into());
-            }
-            if op.mutation
-                && stmt
-                    .fields
-                    .iter()
-                    .any(|f| !["ok", "dry_run", "config", "path"].contains(&f.as_str()))
-            {
-                return Err(WireError::UnknownField.into());
-            }
+            if op.mutation != mutations { return Err(WireError::UnknownKnob.into()); }
             let args = normalize(stmt)?;
-            let dry_run = options.dry_run || optional_bool(&args, "dry_run")?.unwrap_or(false);
+            if !mutations { reads.push(project(self.read(op.name, &args)?, &stmt.fields)?); continue; }
+            let dry = options.dry_run || optional_bool(&args, "dry_run")?.unwrap_or(false);
             let confirm = options.confirm || optional_bool(&args, "confirm")?.unwrap_or(false);
-            if op.mutation && op.name.starts_with("unset_") && !confirm {
-                return Err(ShellError::ConfirmationRequired);
+            if op.destructive && !confirm { return Err(ShellError::ConfirmationRequired); }
+            if stmt.fields.iter().any(|f| !matches!(f.as_str(), "ok" | "dry_run" | "config" | "path")
+                && !(op.catalog_mutation && dry && f == "catalog_toml")) { return Err(WireError::UnknownField.into()); }
+            edits.push((mutation(op.name, &args)?, dry, confirm));
+        }
+        let finish = |mut results: Vec<Value>| -> Result<_> {
+            let value = if results.len() == 1 { results.pop().ok_or(WireError::QuerySyntax)? } else { Value::Array(results) };
+            let rendered = agentquery::render_output_fields(&value, options.format, &[])?;
+            Ok((value, rendered))
+        };
+        if !mutations { return finish(reads); }
+        if edits.iter().any(|(e, ..)| matches!(e, ConfigOp::Model(_))) && edits.iter().any(|(e, ..)| e.changes_provider()) {
+            return Err(WireError::InvalidKnobValue.into());
+        }
+        self.store.apply_edits(&edits, |outcomes, catalog| {
+            let mut results = Vec::new();
+            for ((stmt, (op, dry, _)), outcome) in query.statements.iter().zip(&edits).zip(outcomes) {
+                let mut value = json!({"ok":true,"dry_run":dry,"config":redact(outcome.effective.raw().clone()),"path":path_text(&outcome.source_path)?});
+                let fields = &stmt.fields;
+                let obj = value.as_object_mut().ok_or(WireError::UnknownField)?;
+                if *dry && matches!(op, ConfigOp::Model(_)) {
+                    obj.insert("catalog_toml".into(), json!(catalog.unwrap_or_default()));
+                }
+                if !fields.is_empty() { obj.retain(|key, _| fields.contains(key)); }
+                results.push(value);
             }
-            let edit = if op.mutation {
-                Some(mutation(op.name, &args)?)
-            } else {
-                None
-            };
-            prepared.push((stmt, args, edit, dry_run, confirm));
-        }
-        let edits = prepared
-            .iter()
-            .filter_map(|(_, _, edit, dry, confirm)| edit.clone().map(|op| (op, *dry, *confirm)))
-            .collect::<Vec<_>>();
-        let mut outcomes = if mutations {
-            self.store.apply_edits(&edits)?
-        } else {
-            Vec::new()
-        }
-        .into_iter();
-        let mut results = Vec::new();
-        for (stmt, args, edit, dry_run, _) in prepared {
-            let value = if edit.is_some() {
-                let outcome = outcomes.next().ok_or(WireError::InvalidKnobValue)?;
-                json!({"ok":true,"dry_run":dry_run,"config":redact(outcome.effective.raw().clone()),"path":path_text(&outcome.source_path)?})
-            } else {
-                self.read(&stmt.operation, &args)?
-            };
-            results.push(project(value, &stmt.fields)?);
-        }
-        if results.len() == 1 {
-            results.pop().ok_or_else(|| WireError::QuerySyntax.into())
-        } else {
-            Ok(Value::Array(results))
-        }
+            finish(results)
+        })
     }
     pub fn render(&self, value: &Value, format: OutputFormat) -> Result<String> {
         Ok(agentquery::render_output(value, format)?)
@@ -478,9 +306,7 @@ impl AgentApi {
             "env" | "env_effective" => self.store.show_env_effective(address(args)?.as_ref()),
             "env_configured" => self.store.show_env_configured(address(args)?.as_ref()),
             "source_signers" | "get_source_signers" => {
-                let source = optional_string(args, "source")?
-                    .map(|s| SourceId::parse(&s))
-                    .transpose()?;
+                let source = optional_string(args, "source")?.map(|s| SourceId::parse(&s)).transpose()?;
                 if name == "get_source_signers" && source.is_none() {
                     return Err(WireError::InvalidKnobValue.into());
                 }
@@ -501,10 +327,7 @@ fn project(value: Value, fields: &[String]) -> Result<Value> {
     let object = value.as_object().ok_or(WireError::UnknownField)?;
     let mut out = serde_json::Map::new();
     for field in fields {
-        out.insert(
-            field.clone(),
-            object.get(field).cloned().ok_or(WireError::UnknownField)?,
-        );
+        out.insert(field.clone(), object.get(field).cloned().ok_or(WireError::UnknownField)?);
     }
     Ok(Value::Object(out))
 }

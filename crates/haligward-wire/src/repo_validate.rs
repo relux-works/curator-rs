@@ -37,6 +37,9 @@ struct Findings {
     truncated: bool,
 }
 impl Findings {
+    fn add(&mut self, code: &'static str, path: &str, msg: &'static str) {
+        self.push(Finding::new(code, path, msg));
+    }
     fn push(&mut self, finding: Finding) {
         if self.items.contains(&finding) {
             return;
@@ -162,16 +165,13 @@ struct ScanRule {
 }
 
 fn portability_rules(value: Option<Value>, errors: &mut Findings) -> Vec<ScanRule> {
-    let mut rules: Vec<_> = BUILTIN_RULES
-        .into_iter()
-        .filter_map(|(code, message, pattern)| {
-            Regex::new(pattern).ok().map(|regex| ScanRule {
-                code,
-                message,
-                regex,
-            })
+    let mut rules: Vec<_> = BUILTIN_RULES.into_iter().filter_map(|(code, message, pattern)| {
+        Regex::new(pattern).ok().map(|regex| ScanRule {
+            code,
+            message,
+            regex,
         })
-        .collect();
+    }).collect();
     if let Some(value) = value {
         let parsed = (|| {
             let config = value.as_object()?;
@@ -185,38 +185,24 @@ fn portability_rules(value: Option<Value>, errors: &mut Findings) -> Vec<ScanRul
             if let Some(entries) = config.get("forbidden_patterns") {
                 for entry in entries.as_array()? {
                     entry.get("reason")?.as_str()?;
-                    let pattern = entry
-                        .get("pattern")?
-                        .as_str()
-                        .filter(|s| !s.is_empty() && s.len() <= 1024)?;
+                    let pattern = entry.get("pattern")?.as_str().filter(|s| !s.is_empty() && s.len() <= 1024)?;
                     patterns.push(pattern.to_owned());
                 }
             }
             if patterns.len() > 64 {
                 return None;
             }
-            patterns
-                .iter()
-                .map(|pattern| {
-                    RegexBuilder::new(pattern)
-                        .size_limit(1024 * 1024)
-                        .build()
-                        .ok()
-                        .map(|regex| ScanRule {
-                            code: "portability_violation",
-                            message: "Catalog portability rule matched",
-                            regex,
-                        })
+            patterns.iter().map(|pattern| {
+                RegexBuilder::new(pattern).size_limit(1024 * 1024).build().ok().map(|regex| ScanRule {
+                    code: "portability_violation",
+                    message: "Catalog portability rule matched",
+                    regex,
                 })
-                .collect::<Option<Vec<_>>>()
+            }).collect::<Option<Vec<_>>>()
         })();
         match parsed {
             Some(extra) => rules.extend(extra),
-            None => errors.push(Finding::new(
-                "invalid_portability_config",
-                CATALOG,
-                "Invalid or oversized catalog portability rules",
-            )),
+            None => errors.add("invalid_portability_config", CATALOG, "Invalid or oversized catalog portability rules"),
         }
     }
     rules
@@ -225,7 +211,7 @@ fn portability_rules(value: Option<Value>, errors: &mut Findings) -> Vec<ScanRul
 fn scan(text: &str, path: &str, rules: &[ScanRule], errors: &mut Findings) {
     for rule in rules {
         if rule.regex.is_match(text) {
-            errors.push(Finding::new(rule.code, path, rule.message));
+            errors.add(rule.code, path, rule.message);
         }
     }
 }
@@ -233,11 +219,7 @@ fn scan(text: &str, path: &str, rules: &[ScanRule], errors: &mut Findings) {
 fn scan_file(file: &SkillFile, path: &str, rules: &[ScanRule], errors: &mut Findings) {
     match std::str::from_utf8(&file.bytes) {
         Ok(text) => scan(text, path, rules, errors),
-        Err(_) => errors.push(Finding::new(
-            "invalid_scan_text",
-            path,
-            "Expected UTF-8 text",
-        )),
+        Err(_) => errors.add("invalid_scan_text", path, "Expected UTF-8 text"),
     }
 }
 
@@ -301,8 +283,7 @@ impl Budgets {
             lean: kib("lean_role_max_kb")?,
             full: kib("full_role_target_kb")?,
             hard_cap: positive("antigravity_hard_cap_bytes")?,
-        })
-        .filter(|b| b.full < b.hard_cap)
+        }).filter(|b| b.full < b.hard_cap)
     }
 }
 
@@ -333,27 +314,16 @@ fn declarations<'a>(value: &'a Value, family: &str) -> Option<&'a Map<String, Va
 }
 
 fn valid_weight(value: &Value) -> bool {
-    value
-        .as_i64()
-        .is_some_and(|n| (0..=i64::from(i32::MAX)).contains(&n))
+    value.as_i64().is_some_and(|n| (0..=i64::from(i32::MAX)).contains(&n))
 }
 
 fn invalid_weight(raw: &Value) -> bool {
-    raw.get("weight")
-        .into_iter()
-        .chain(
-            raw.get("weights")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flat_map(Map::values),
-        )
-        .chain(
-            declarations(raw, "contexts")
-                .into_iter()
-                .flat_map(Map::values)
+    raw.get("weight").into_iter().chain(
+            raw.get("weights").and_then(Value::as_object).into_iter().flat_map(Map::values),
+        ).chain(
+            declarations(raw, "contexts").into_iter().flat_map(Map::values)
                 .filter_map(|edge| edge.get("weight")),
-        )
-        .any(|value| !valid_weight(value))
+        ).any(|value| !valid_weight(value))
         || raw.get("weights").is_some_and(|value| !value.is_object())
 }
 
@@ -381,8 +351,7 @@ impl CatalogEntry {
             composes.sort_unstable();
         }
         if raw.get("purpose").is_some_and(|value| !value.is_string())
-            || raw.get("tier").is_some_and(|value| !value.is_string())
-        {
+            || raw.get("tier").is_some_and(|value| !value.is_string()) {
             return None;
         }
         Some(Self {
@@ -401,31 +370,18 @@ impl CatalogEntry {
 fn read_catalog(raw: &Value, errors: &mut Findings) -> Catalog {
     if raw.get("schema_version").and_then(Value::as_u64) != Some(1)
         || text(raw, "repository").is_none()
-        || !raw.get("taxonomy").is_some_and(Value::is_array)
-    {
-        errors.push(Finding::new(
-            "invalid_catalog",
-            CATALOG,
-            "Expected catalog schema 1, repository string and taxonomy array",
-        ));
+        || !raw.get("taxonomy").is_some_and(Value::is_array) {
+        errors.add("invalid_catalog", CATALOG, "Expected catalog schema 1, repository string and taxonomy array");
     }
     let budgets = raw.get("budgets").and_then(Budgets::parse);
     if budgets.is_none() {
-        errors.push(Finding::new(
-            "invalid_catalog_budgets",
-            CATALOG,
-            "Expected positive integer budgets and a full-role target below the hard cap",
-        ));
+        errors.add("invalid_catalog_budgets", CATALOG, "Expected positive integer budgets and a full-role target below the hard cap");
     }
     let source = match text(raw, "repository") {
         Some(raw_source) => match SourceId::parse(raw_source) {
             Ok(id) => Some(id),
             Err(_) => {
-                errors.push(Finding::new(
-                    "invalid_catalog",
-                    CATALOG,
-                    "Expected a valid catalog repository identity",
-                ));
+                errors.add("invalid_catalog", CATALOG, "Expected a valid catalog repository identity");
                 None
             }
         },
@@ -437,55 +393,30 @@ fn read_catalog(raw: &Value, errors: &mut Findings) -> Catalog {
         profiles: BTreeMap::new(),
     };
     let Some(entries) = raw.get("profiles").and_then(Value::as_array) else {
-        errors.push(Finding::new(
-            "invalid_catalog",
-            CATALOG,
-            "Expected profiles array",
-        ));
+        errors.add("invalid_catalog", CATALOG, "Expected profiles array");
         return catalog;
     };
     let mut directories = BTreeSet::new();
     for entry in entries {
         let Some(directory) =
-            text(entry, "directory").filter(|dir| RepoRelPath::parse(dir).is_ok())
-        else {
-            errors.push(Finding::new(
-                "invalid_catalog_profile",
-                CATALOG,
-                "Expected a portable profile directory",
-            ));
+            text(entry, "directory").filter(|dir| RepoRelPath::parse(dir).is_ok()) else {
+            errors.add("invalid_catalog_profile", CATALOG, "Expected a portable profile directory");
             continue;
         };
         if !directories.insert(directory) {
-            errors.push(Finding::new(
-                "duplicate_catalog_directory",
-                directory,
-                "Directory appears more than once in the catalog",
-            ));
+            errors.add("duplicate_catalog_directory", directory, "Directory appears more than once in the catalog");
             continue;
         }
         let kind = profile_kind(directory);
         if kind.is_none() || kind != text(entry, "kind") {
-            errors.push(Finding::new(
-                "catalog_kind_mismatch",
-                directory,
-                "Catalog kind must match the directory taxonomy",
-            ));
+            errors.add("catalog_kind_mismatch", directory, "Catalog kind must match the directory taxonomy");
         }
         let Some(entry) = CatalogEntry::parse(entry) else {
-            errors.push(Finding::new(
-                "invalid_catalog_profile",
-                directory,
-                "Invalid catalog profile fields",
-            ));
+            errors.add("invalid_catalog_profile", directory, "Invalid catalog profile fields");
             continue;
         };
         if kind == Some("role") && entry.tier.is_none() {
-            errors.push(Finding::new(
-                "invalid_role_tier",
-                directory,
-                "Role tier must be full or lean",
-            ));
+            errors.add("invalid_role_tier", directory, "Role tier must be full or lean");
         }
         catalog.profiles.insert(directory.to_owned(), entry);
     }
@@ -505,9 +436,7 @@ impl Package {
         text(self.manifest.raw(), "version").unwrap_or_default()
     }
     fn edges(&self) -> impl Iterator<Item = (&String, &Value)> {
-        declarations(self.manifest.raw(), "contexts")
-            .into_iter()
-            .flatten()
+        declarations(self.manifest.raw(), "contexts").into_iter().flatten()
     }
 }
 
@@ -516,9 +445,7 @@ fn dependency_dir(value: &Value) -> Option<&str> {
 }
 
 fn pinned(value: &Value) -> bool {
-    ["revision", "tag", "range"]
-        .iter()
-        .any(|key| value.get(key).is_some())
+    ["revision", "tag", "range"].iter().any(|key| value.get(key).is_some())
 }
 
 fn same_repo(value: &Value) -> bool {
@@ -532,40 +459,18 @@ fn preflight_manifest(
     errors: &mut Findings,
 ) {
     if raw.get("schema_version").and_then(Value::as_u64) != Some(2) {
-        errors.push(Finding::new(
-            "invalid_context_schema",
-            path,
-            "Context schema must be the integer 2",
-        ));
+        errors.add("invalid_context_schema", path, "Context schema must be the integer 2");
     }
     if invalid_weight(raw) {
-        errors.push(Finding::new(
-            "weight_invalid",
-            path,
-            "Weights must be integers in 0..=2147483647",
-        ));
+        errors.add("weight_invalid", path, "Weights must be integers in 0..=2147483647");
     }
-    for module in raw
-        .get("context")
-        .and_then(|v| v.get("modules"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for module in raw.get("context").and_then(|v| v.get("modules")).and_then(Value::as_array).into_iter()
+        .flatten() {
         let mut seen = BTreeSet::new();
-        if module
-            .get("environments")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        if module.get("environments").and_then(Value::as_array).into_iter().flatten()
             .filter_map(|entry| Harness::parse(entry.as_str()?).ok())
-            .any(|harness| !seen.insert(harness.canonical()))
-        {
-            errors.push(Finding::new(
-                "duplicate_module_environment",
-                path,
-                "A module selects the same harness more than once",
-            ));
+            .any(|harness| !seen.insert(harness.canonical())) {
+            errors.add("duplicate_module_environment", path, "A module selects the same harness more than once");
         }
     }
     for family in ["contexts", "skills"] {
@@ -575,18 +480,18 @@ fn preflight_manifest(
                 && (family == "contexts"
                     || source.is_some_and(|exp| text(dep, "git").and_then(|g| SourceId::parse(g).ok()).as_ref() == Some(exp)));
             if non_portable {
-                errors.push(Finding::new("non_portable_same_repo_dep", path, "Dependency must use an unpinned same-repository directory"));
+                errors.add("non_portable_same_repo_dep", path, "Dependency must use an unpinned same-repository directory");
             } else if !relative && family == "skills"
                 && !matches!(parse_declared_selector(dep), Ok((DeclaredSelector::Revision(_) | DeclaredSelector::Tag(_) | DeclaredSelector::Range(_), _)))
             {
-                errors.push(Finding::new("invalid_skill_selector", path, "External skill dependency requires a valid revision, refs/tags/* tag, or SemVer range"));
+                errors.add("invalid_skill_selector", path, "External skill dependency requires a valid revision, refs/tags/* tag, or SemVer range");
             }
             if relative && pinned(dep) {
-                errors.push(Finding::new("same_repo_pin_forbidden", path, "Same-repository dependency cannot declare a revision, tag or range"));
+                errors.add("same_repo_pin_forbidden", path, "Same-repository dependency cannot declare a revision, tag or range");
             }
             if (relative || dep.get("directory").is_some()) && dependency_dir(dep).is_none() {
                 let code = if family == "contexts" { "missing_context_dependency" } else { "invalid_skill_directory" };
-                errors.push(Finding::new(code, path, "Dependency requires a valid repository-relative directory"));
+                errors.add(code, path, "Dependency requires a valid repository-relative directory");
             }
         }
     }
@@ -626,11 +531,7 @@ fn load_skill_inventory<'a>(
         };
         bytes = bytes.saturating_add(file.bytes.len());
         if inputs.len() == 16_384 || bytes > 64 * 1024 * 1024 {
-            errors.push(Finding::new(
-                "skill_bounds_exceeded",
-                &path,
-                "Skill files exceed the filter limits",
-            ));
+            errors.add("skill_bounds_exceeded", &path, "Skill files exceed the filter limits");
             return SkillInventory {
                 inputs: BTreeMap::new(),
                 spec: None,
@@ -650,16 +551,8 @@ fn load_skill_inventory<'a>(
     let mut has_manifest_error =
         inputs.contains_key(ManifestSource::AgentSkill.id()) && preparsed_agent.is_none();
     if let Some(raw) = preparsed_agent
-        && raw
-            .pointer("/dependencies/skills")
-            .and_then(Value::as_object)
-            .is_some_and(|d| !d.is_empty())
-    {
-        errors.push(Finding::new(
-            "unsupported_skill_dependency",
-            &agent_manifest_path,
-            "Skill-to-skill dependencies are not supported",
-        ));
+        && raw.pointer("/dependencies/skills").and_then(Value::as_object).is_some_and(|d| !d.is_empty()) {
+        errors.add("unsupported_skill_dependency", &agent_manifest_path, "Skill-to-skill dependencies are not supported");
     }
     for source in [ManifestSource::LegacyCsk, ManifestSource::RuntimeJson] {
         let Some(file) = inputs.get(source.id()) else {
@@ -668,25 +561,14 @@ fn load_skill_inventory<'a>(
         let manifest_path = joined(directory, source.id());
         match json_ccj::parse(&file.bytes) {
             Ok(raw) => {
-                if raw
-                    .pointer("/dependencies/skills")
-                    .and_then(Value::as_object)
-                    .is_some_and(|d| !d.is_empty())
+                if raw.pointer("/dependencies/skills").and_then(Value::as_object).is_some_and(|d| !d.is_empty())
                 {
-                    errors.push(Finding::new(
-                        "unsupported_skill_dependency",
-                        &manifest_path,
-                        "Skill-to-skill dependencies are not supported",
-                    ));
+                    errors.add("unsupported_skill_dependency", &manifest_path, "Skill-to-skill dependencies are not supported");
                 }
             }
             Err(error) => {
                 has_manifest_error = true;
-                errors.push(Finding::new(
-                    error.code(),
-                    &manifest_path,
-                    "Invalid strict skill JSON",
-                ));
+                errors.add(error.code(), &manifest_path, "Invalid strict skill JSON");
             }
         }
     }
@@ -699,26 +581,16 @@ fn load_skill_inventory<'a>(
                 spec = Some(parsed);
             }
             Err(error) => {
-                let target_file = sources
-                    .into_iter()
-                    .find(|s| inputs.contains_key(s.id()))
+                let target_file = sources.into_iter().find(|s| inputs.contains_key(s.id()))
                     .map_or(SKILL, ManifestSource::id);
-                errors.push(Finding::new(
-                    error.code(),
-                    &joined(directory, target_file),
-                    "Skill manifest failed schema or tree-binding validation",
-                ));
+                errors.add(error.code(), &joined(directory, target_file), "Skill manifest failed schema or tree-binding validation");
             }
         }
     }
     if let Some(file) = inputs.get(SKILL) {
         scan_file(file, &path, rules, errors);
         if quick_validate_name(&file.bytes).is_none() {
-            errors.push(Finding::new(
-                "invalid_skill_frontmatter",
-                &path,
-                "SKILL.md must satisfy frontmatter name, description, and bounds checks",
-            ));
+            errors.add("invalid_skill_frontmatter", &path, "SKILL.md must satisfy frontmatter name, description, and bounds checks");
         }
     }
     SkillInventory {
@@ -745,51 +617,25 @@ fn validate_skill_for_consumer(
     match SkillRequirement::parse(dep) {
         Ok(req) => {
             if let Some(spec) = &inv.spec
-                && req
-                    .commands
-                    .iter()
-                    .any(|cmd| !spec.commands.iter().any(|s| &s.name == cmd))
-            {
-                errors.push(Finding::new(
-                    "invalid_skill_manifest",
-                    consumer_path,
-                    "Skill requirement names an undeclared command",
-                ));
+                && req.commands.iter().any(|cmd| !spec.commands.iter().any(|s| &s.name == cmd)) {
+                errors.add("invalid_skill_manifest", consumer_path, "Skill requirement names an undeclared command");
             } else if inv.spec.is_none() && !req.commands.is_empty() {
-                errors.push(Finding::new(
-                    "invalid_skill_manifest",
-                    consumer_path,
-                    "Skill requirement names commands on a skill without a manifest",
-                ));
+                errors.add("invalid_skill_manifest", consumer_path, "Skill requirement names commands on a skill without a manifest");
             }
         }
         Err(error) => {
-            errors.push(Finding::new(
-                error.code(),
-                consumer_path,
-                "Invalid skill requirement declaration",
-            ));
+            errors.add(error.code(), consumer_path, "Invalid skill requirement declaration");
         }
     }
     let consumer = match consumer_selection(dep) {
         Ok(sel) => sel,
         Err(error) => {
-            errors.push(Finding::new(
-                error.code(),
-                consumer_path,
-                "Invalid skill file selection",
-            ));
+            errors.add(error.code(), consumer_path, "Invalid skill file selection");
             FileSelection::default()
         }
     };
     let (producer, withheld) = match &inv.spec {
-        Some(spec) => (
-            spec.files.clone(),
-            spec.withheld
-                .iter()
-                .map(|p| p.as_str().to_owned())
-                .collect(),
-        ),
+        Some(spec) => (spec.files.clone(), spec.withheld.iter().map(|p| p.as_str().to_owned()).collect()),
         None => (FileSelection::default(), Vec::new()),
     };
     let filter = SkillFilter {
@@ -804,11 +650,7 @@ fn validate_skill_for_consumer(
                 selection_digest = Some(json_ccj::sha256_hex(selected.join("\0").as_bytes()));
             }
             for issue in issues {
-                let finding = Finding::new(
-                    issue.code,
-                    &joined(directory, &issue.path),
-                    "Skill filter finding",
-                );
+                let finding = Finding::new(issue.code, &joined(directory, &issue.path), "Skill filter finding");
                 match issue.severity {
                     "error" => errors.push(finding),
                     "warn" => warnings.push(finding),
@@ -816,11 +658,7 @@ fn validate_skill_for_consumer(
                 }
             }
         }
-        Err(error) => errors.push(Finding::new(
-            error.code(),
-            &skill_path,
-            "Skill file selection failed",
-        )),
+        Err(error) => errors.add(error.code(), &skill_path, "Skill file selection failed"),
     }
     let raw_name_val = inv.primary_raw_name.as_ref().map(|res| match res {
         Ok(name) => Value::String(name.clone()),
@@ -832,12 +670,9 @@ fn validate_skill_for_consumer(
                 "skill_name_mismatch",
                 "Skill requirement key differs from the declared name",
             ),
-            _ => (
-                "invalid_skill_manifest",
-                "Skill manifest name must be a string",
-            ),
+            _ => ("invalid_skill_manifest", "Skill manifest name must be a string"),
         };
-        errors.push(Finding::new(code, consumer_path, msg));
+        errors.add(code, consumer_path, msg);
     }
     selection_digest
 }
@@ -861,17 +696,12 @@ fn load_package(
         Ok(raw) => raw,
         Err(error) => {
             if matches!(error, WireError::CcjNumberOutOfBounds)
-                && let Ok(raw) = serde_json::from_slice::<Value>(&file.bytes)
-            {
+                && let Ok(raw) = serde_json::from_slice::<Value>(&file.bytes) {
                 // Only diagnose the rejected document. Admission always uses strict JSON.
                 preflight_manifest(&raw, path, source, errors);
             }
             if errors.count() == first_issue {
-                errors.push(Finding::new(
-                    error.code(),
-                    path,
-                    "Invalid strict context JSON",
-                ));
+                errors.add(error.code(), path, "Invalid strict context JSON");
             }
             return None;
         }
@@ -881,54 +711,33 @@ fn load_package(
         Ok(manifest) => manifest,
         Err(error) => {
             if errors.count() == first_issue {
-                errors.push(Finding::new(
-                    error.code(),
-                    path,
-                    "Context manifest failed schema validation",
-                ));
+                errors.add(error.code(), path, "Context manifest failed schema validation");
             }
             return None;
         }
     };
     let dir = path.strip_suffix(MANIFEST)?.trim_end_matches('/');
     let mut modules = BTreeMap::new();
-    for module in raw
-        .get("context")
-        .and_then(|value| value.get("modules"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for module in raw.get("context").and_then(|value| value.get("modules")).and_then(Value::as_array)
+        .into_iter().flatten() {
         let relative = text(module, "path")?;
         let module_path = joined(dir, &format!("context/{relative}"));
         if let Some(file) = loader.files.get(&module_path) {
             if validate_module_bytes(&file.bytes).is_err() {
-                errors.push(Finding::new(
-                    "invalid_module_bytes",
-                    &module_path,
-                    "Module must be UTF-8 with LF line endings and exactly one trailing LF",
-                ));
+                errors.add("invalid_module_bytes", &module_path, "Module must be UTF-8 with LF line endings and exactly one trailing LF");
             }
             if loader.scanned.insert(module_path.clone()) {
                 scan_file(file, &module_path, loader.rules, errors);
             }
             modules.insert(relative, &file.bytes);
         } else {
-            errors.push(Finding::new(
-                "missing_module",
-                &module_path,
-                "Declared context module is unavailable",
-            ));
+            errors.add("missing_module", &module_path, "Declared context module is unavailable");
         }
     }
     let own_bytes = modules.values().map(|bytes| bytes.len()).sum();
     let mut context = None;
     if own_bytes > MAX_MODULE_BYTES - loader.loaded_bytes {
-        errors.push(Finding::new(
-            "repo_module_limit",
-            path,
-            "Declared modules exceed the repository byte limit",
-        ));
+        errors.add("repo_module_limit", path, "Declared modules exceed the repository byte limit");
     } else if let Ok(mut package) = ContextPackage::from_manifest(&manifest, |name| {
         modules.get(name).map(|bytes| (*bytes).clone())
     }) {
@@ -957,20 +766,12 @@ fn check_catalog(
 ) {
     for dir in catalog.profiles.keys() {
         if !discovered.contains(dir.as_str()) {
-            errors.push(Finding::new(
-                "stale_catalog_entry",
-                dir,
-                "Catalog profile has no discovered manifest",
-            ));
+            errors.add("stale_catalog_entry", dir, "Catalog profile has no discovered manifest");
         }
     }
     for dir in discovered.iter().copied() {
         let Some(entry) = catalog.profiles.get(dir) else {
-            errors.push(Finding::new(
-                "missing_catalog_entry",
-                &joined(dir, MANIFEST),
-                "Discovered manifest has no catalog entry",
-            ));
+            errors.add("missing_catalog_entry", &joined(dir, MANIFEST), "Discovered manifest has no catalog entry");
             continue;
         };
         let Some(pkg) = packages.get(dir) else {
@@ -978,30 +779,15 @@ fn check_catalog(
         };
         let path = joined(dir, MANIFEST);
         if entry.name != pkg.name() {
-            errors.push(Finding::new(
-                "catalog_name_mismatch",
-                &path,
-                "Catalog name differs from the manifest",
-            ));
+            errors.add("catalog_name_mismatch", &path, "Catalog name differs from the manifest");
         }
         if entry.version != pkg.version() {
-            errors.push(Finding::new(
-                "catalog_version_mismatch",
-                &path,
-                "Catalog version differs from the manifest",
-            ));
+            errors.add("catalog_version_mismatch", &path, "Catalog version differs from the manifest");
         }
-        let mut composes: Vec<_> = pkg
-            .edges()
-            .filter_map(|(_, req)| text(req, "directory"))
-            .collect();
+        let mut composes: Vec<_> = pkg.edges().filter_map(|(_, req)| text(req, "directory")).collect();
         composes.sort_unstable();
         if entry.composes != composes {
-            errors.push(Finding::new(
-                "catalog_composes_mismatch",
-                &path,
-                "Catalog composes differs from direct context requirements",
-            ));
+            errors.add("catalog_composes_mismatch", &path, "Catalog composes differs from direct context requirements");
         }
     }
 }
@@ -1020,50 +806,27 @@ fn check_requirements<'a>(
     for (&dir, pkg) in packages {
         let path = joined(dir, MANIFEST);
         if !names.insert(pkg.name()) {
-            errors.push(Finding::new(
-                "duplicate_profile_name",
-                &path,
-                "Profile name appears in multiple manifests",
-            ));
+            errors.add("duplicate_profile_name", &path, "Profile name appears in multiple manifests");
         }
         for (key, dep) in pkg.edges().filter(|(_, dep)| same_repo(dep)) {
             let Some(target) = dependency_dir(dep) else {
                 continue;
             };
             if !files.contains_key(&joined(target, MANIFEST)) {
-                errors.push(Finding::new(
-                    "missing_context_dependency",
-                    &path,
-                    "Context dependency has no discovered manifest",
-                ));
+                errors.add("missing_context_dependency", &path, "Context dependency has no discovered manifest");
             } else if packages.get(target).is_some_and(|pkg| key != pkg.name()) {
-                errors.push(Finding::new(
-                    "dependency_name_mismatch",
-                    &path,
-                    "Context requirement key differs from the target name",
-                ));
+                errors.add("dependency_name_mismatch", &path, "Context requirement key differs from the target name");
             }
         }
-        for (key, dep) in declarations(pkg.manifest.raw(), "skills")
-            .into_iter()
-            .flatten()
-        {
+        for (key, dep) in declarations(pkg.manifest.raw(), "skills").into_iter().flatten() {
             if same_repo(dep)
-                && let Some(target) = dependency_dir(dep)
-            {
+                && let Some(target) = dependency_dir(dep) {
                 if queued_edges >= 16_384 {
-                    errors.push(Finding::new(
-                        "closure_budget_exceeded",
-                        &path,
-                        "Same-repository skill requirement edges exceed the budget",
-                    ));
+                    errors.add("closure_budget_exceeded", &path, "Same-repository skill requirement edges exceed the budget");
                     break;
                 }
                 queued_edges += 1;
-                by_target
-                    .entry(target)
-                    .or_default()
-                    .push((dir, key.as_str(), dep));
+                by_target.entry(target).or_default().push((dir, key.as_str(), dep));
             }
         }
     }
@@ -1104,14 +867,8 @@ enum SkillPinIdentity {
 fn external_skill_pin(dep: &Value) -> Option<SkillPinIdentity> {
     let (selector, _) = parse_declared_selector(dep).ok()?;
     let raw_git = dep.get("git").and_then(Value::as_str).unwrap_or("");
-    let source = SourceId::parse(raw_git)
-        .map(|id| id.to_string())
-        .unwrap_or_else(|_| raw_git.to_owned());
-    let directory = dep
-        .get("directory")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+    let source = SourceId::parse(raw_git).map(|id| id.to_string()).unwrap_or_else(|_| raw_git.to_owned());
+    let directory = dep.get("directory").and_then(Value::as_str).unwrap_or("").to_owned();
     Some(SkillPinIdentity::External { source, directory, selector })
 }
 
@@ -1141,46 +898,28 @@ impl<'a> Closure<'a> {
     ) -> Result<(), Finding> {
         let issue = |code, message| Finding::new(code, &joined(directory, MANIFEST), message);
         if self.active.contains(directory) {
-            return Err(issue(
-                "closure_cycle",
-                "Context dependencies contain a cycle",
-            ));
+            return Err(issue("closure_cycle", "Context dependencies contain a cycle"));
         }
         let pkg = packages.get(directory).ok_or_else(|| {
-            issue(
-                "closure_unavailable",
-                "Context closure contains an unavailable manifest",
-            )
+            issue("closure_unavailable", "Context closure contains an unavailable manifest")
         })?;
         if let Some(previous) = self.visited.get(pkg.name()) {
             if *previous == directory {
                 return Ok(());
             }
-            return Err(issue(
-                "duplicate_profile_name",
-                "Closure contains duplicate profile names",
-            ));
+            return Err(issue("duplicate_profile_name", "Closure contains duplicate profile names"));
         }
         let next_nodes = u32::try_from(self.total_nodes().saturating_add(1)).unwrap_or(u32::MAX);
         let cur_edges = u32::try_from(self.edge_count).unwrap_or(u32::MAX);
         if haligward_core::check_closure_budget(next_nodes, cur_edges).is_err() {
-            return Err(issue(
-                "closure_budget_exceeded",
-                "Context closure exceeds the lock member limit",
-            ));
+            return Err(issue("closure_budget_exceeded", "Context closure exceeds the lock member limit"));
         }
         if pkg.manifest.validate_root(root).is_err() {
-            return Err(issue(
-                "non_root_weights",
-                "Only the closure root can declare a weights map",
-            ));
+            return Err(issue("non_root_weights", "Only the closure root can declare a weights map"));
         }
         self.visited.insert(pkg.name(), directory);
         for family in ["skills", "mcp"] {
-            for (name, dep) in declarations(pkg.manifest.raw(), family)
-                .into_iter()
-                .flatten()
-            {
+            for (name, dep) in declarations(pkg.manifest.raw(), family).into_iter().flatten() {
                 let name = name.as_str();
                 self.auxiliary_members.insert((family, name));
                 self.auxiliary_names.insert(name);
@@ -1188,9 +927,7 @@ impl<'a> Closure<'a> {
                     let pin = if same_repo(dep) {
                         Some(SkillPinIdentity::SameRepo {
                             directory: dependency_dir(dep).unwrap_or("").to_owned(),
-                            selection_digest: skill_selections
-                                .get(&(directory, name))
-                                .cloned()
+                            selection_digest: skill_selections.get(&(directory, name)).cloned()
                                 .unwrap_or_default(),
                         })
                     } else {
@@ -1222,28 +959,16 @@ impl<'a> Closure<'a> {
         }
         self.active.insert(directory);
         for (key, edge) in pkg.edges() {
-            let target = dependency_dir(edge)
-                .filter(|_| same_repo(edge) && !pinned(edge))
-                .and_then(|dir| {
-                    packages
-                        .get(dir)
-                        .filter(|pkg| pkg.name() == key)
-                        .map(|_| dir)
-                })
-                .ok_or_else(|| {
-                    issue(
-                        "closure_unavailable",
-                        "Context closure contains an invalid dependency",
-                    )
-                })?;
+            let target = dependency_dir(edge).filter(|_| same_repo(edge) && !pinned(edge)).and_then(|dir| {
+                packages.get(dir).filter(|pkg| pkg.name() == key).map(|_| dir)
+            }).ok_or_else(|| {
+                issue("closure_unavailable", "Context closure contains an invalid dependency")
+            })?;
             self.edge_count = self.edge_count.saturating_add(1);
             let cur_nodes = u32::try_from(self.total_nodes()).unwrap_or(u32::MAX);
             let cur_edges = u32::try_from(self.edge_count).unwrap_or(u32::MAX);
             if haligward_core::check_closure_budget(cur_nodes, cur_edges).is_err() {
-                return Err(issue(
-                    "closure_budget_exceeded",
-                    "Context closure exceeds the lock edge limit",
-                ));
+                return Err(issue("closure_budget_exceeded", "Context closure exceeds the lock edge limit"));
             }
             self.parents.entry(key).or_default().insert(pkg.name());
             if let Some(weight) = edge.get("weight") {
@@ -1255,24 +980,14 @@ impl<'a> Closure<'a> {
         Ok(())
     }
 
-    fn weights(
-        &mut self,
-        root: &Package,
-        path: &str,
-    ) -> Result<BTreeMap<String, i64>, Finding> {
+    fn weights(&mut self, root: &Package, path: &str) -> Result<BTreeMap<String, i64>, Finding> {
         let issue = |code, message| Finding::new(code, path, message);
         let mut direct = BTreeMap::new();
         for (key, dep) in root.edges() {
             if let Some(weight) = dep.get("weight") {
-                let checked = weight
-                    .as_i64()
-                    .filter(|_| valid_weight(weight))
-                    .ok_or_else(|| {
-                        issue(
-                            "weight_invalid",
-                            "Weights must be integers in 0..=2147483647",
-                        )
-                    })?;
+                let checked = weight.as_i64().filter(|_| valid_weight(weight)).ok_or_else(|| {
+                    issue("weight_invalid", "Weights must be integers in 0..=2147483647")
+                })?;
                 direct.insert(key.clone(), checked);
             }
         }
@@ -1280,8 +995,7 @@ impl<'a> Closure<'a> {
             &direct,
             root.manifest.raw().get("weights").and_then(Value::as_object),
             |name| self.visited.contains_key(name) || self.auxiliary_names.contains(name),
-        )
-        .map_err(|err| match err {
+        ).map_err(|err| match err {
             RootWeightError::Duplicate(_) => {
                 issue("weights_duplicate", "Root repeats a weight target")
             }
@@ -1328,22 +1042,12 @@ fn render_role(
     let mut contents = BTreeMap::new();
     let mut members = Vec::new();
     for (&name, &dir) in &closure.visited {
-        let pkg = packages
-            .get(dir)
-            .and_then(|pkg| pkg.context.as_ref().map(|context| (pkg, context)))
+        let pkg = packages.get(dir).and_then(|pkg| pkg.context.as_ref().map(|context| (pkg, context)))
             .ok_or_else(|| {
-                Finding::new(
-                    "closure_unavailable",
-                    &path,
-                    "Context closure contains unavailable modules",
-                )
+                Finding::new("closure_unavailable", &path, "Context closure contains unavailable modules")
             })?;
-        let weight = overrides
-            .get(name)
-            .copied()
-            .or_else(|| closure.edge_weights.get(name)?.first().copied())
-            .or_else(|| pkg.0.manifest.raw().get("weight")?.as_i64())
-            .unwrap_or(0);
+        let weight = overrides.get(name).copied().or_else(|| closure.edge_weights.get(name)?.first().copied())
+            .or_else(|| pkg.0.manifest.raw().get("weight")?.as_i64()).unwrap_or(0);
         members.push(LockMember {
             kind: "context".into(),
             name: name.into(),
@@ -1353,13 +1057,7 @@ fn render_role(
             commit: "0".repeat(40),
             state_sha256: String::new(),
             weight,
-            required_by: closure
-                .parents
-                .get(name)
-                .into_iter()
-                .flatten()
-                .map(|s| (*s).into())
-                .collect(),
+            required_by: closure.parents.get(name).into_iter().flatten().map(|s| (*s).into()).collect(),
             overlay: false,
         });
         contents.insert(name.to_owned(), pkg.1.clone());
@@ -1382,8 +1080,7 @@ fn render_role(
         let result = lock.hash().and_then(|hash| {
             render_monolithic_for_harness(lock, &hash, &precedence, Harness::Antigravity, &contents)
         });
-        result
-            .map(|bytes| bytes.map_or(0, |bytes| bytes.len()))
+        result.map(|bytes| bytes.map_or(0, |bytes| bytes.len()))
             .map_err(|error| Finding::new(error.code(), &path, "Antigravity lock or render failed"))
     };
     let rendered_40_bytes = render(&lock)?;
@@ -1427,7 +1124,7 @@ fn check_role_budgets(role: &Role, errors: &mut Findings) {
         ),
     ] {
         if exceeded {
-            errors.push(Finding::new(code, &path, message));
+            errors.add(code, &path, message);
         }
     }
 }
@@ -1438,50 +1135,29 @@ pub fn validate(files: &BTreeMap<String, SkillFile>, shell_errors: Vec<Finding>)
     errors.extend(shell_errors);
     let mut warnings = Findings::default();
     let mut catalog_value =
-        files
-            .get(CATALOG)
-            .and_then(|file| match json_ccj::parse(&file.bytes) {
+        files.get(CATALOG).and_then(|file| match json_ccj::parse(&file.bytes) {
                 Ok(value) => Some(value),
                 Err(error) => {
-                    errors.push(Finding::new(
-                        error.code(),
-                        CATALOG,
-                        "Invalid strict catalog JSON",
-                    ));
+                    errors.add(error.code(), CATALOG, "Invalid strict catalog JSON");
                     None
                 }
             });
     if !files.contains_key(CATALOG) {
-        errors.push(Finding::new(
-            "missing_catalog",
-            CATALOG,
-            "Required repository catalog is missing",
-        ));
+        errors.add("missing_catalog", CATALOG, "Required repository catalog is missing");
     }
-    let portability = catalog_value
-        .as_mut()
-        .and_then(Value::as_object_mut)
+    let portability = catalog_value.as_mut().and_then(Value::as_object_mut)
         .and_then(|obj| obj.remove("portability"));
     let rules = portability_rules(portability, &mut errors);
     if let Some(raw) = &catalog_value {
-        if let Some(text) = files
-            .get(CATALOG)
-            .and_then(|file| catalog_text(&file.bytes))
-        {
+        if let Some(text) = files.get(CATALOG).and_then(|file| catalog_text(&file.bytes)) {
             scan(&text, CATALOG, &rules, &mut errors);
         }
         scan_json(raw, &rules, &mut errors);
     }
-    for (path, file) in files
-        .iter()
-        .filter(|(path, _)| path.rsplit('/').next() == Some("README.md"))
-    {
+    for (path, file) in files.iter().filter(|(path, _)| path.rsplit('/').next() == Some("README.md")) {
         scan_file(file, path, &rules, &mut errors);
     }
-    let catalog = catalog_value
-        .as_ref()
-        .map(|raw| read_catalog(raw, &mut errors))
-        .unwrap_or_default();
+    let catalog = catalog_value.as_ref().map(|raw| read_catalog(raw, &mut errors)).unwrap_or_default();
     let mut loader = ModuleLoader {
         files,
         rules: &rules,
@@ -1496,21 +1172,13 @@ pub fn validate(files: &BTreeMap<String, SkillFile>, shell_errors: Vec<Finding>)
             match json_ccj::parse(&file.bytes) {
                 Ok(raw) => {
                     if let Err(error) = SkillRuntimeSpec::from_value(ManifestSource::AgentSkill, &raw) {
-                        errors.push(Finding::new(
-                            error.code(),
-                            path,
-                            "Skill manifest failed schema validation",
-                        ));
+                        errors.add(error.code(), path, "Skill manifest failed schema validation");
                     } else {
                         parsed_skills.insert(path.as_str(), raw);
                     }
                 }
                 Err(error) => {
-                    errors.push(Finding::new(
-                        error.code(),
-                        path,
-                        "Invalid strict skill JSON",
-                    ));
+                    errors.add(error.code(), path, "Invalid strict skill JSON");
                 }
             }
             continue;
@@ -1523,13 +1191,7 @@ pub fn validate(files: &BTreeMap<String, SkillFile>, shell_errors: Vec<Finding>)
             continue;
         };
         discovered.insert(dir);
-        if let Some(pkg) = load_package(
-            path,
-            file,
-            catalog.source.as_ref(),
-            &mut loader,
-            &mut errors,
-        ) {
+        if let Some(pkg) = load_package(path, file, catalog.source.as_ref(), &mut loader, &mut errors) {
             packages.insert(dir, pkg);
         }
     }
@@ -1555,22 +1217,11 @@ pub fn validate(files: &BTreeMap<String, SkillFile>, shell_errors: Vec<Finding>)
             _ => None,
         });
         if own_limit.is_some_and(|limit| pkg.own_bytes as u64 > limit) {
-            errors.push(Finding::new(
-                "own_budget_exceeded",
-                &joined(dir, MANIFEST),
-                "Declared module bytes exceed the package budget",
-            ));
+            errors.add("own_budget_exceeded", &joined(dir, MANIFEST), "Declared module bytes exceed the package budget");
         }
         if kind == Some("role") {
             let tier = catalog.profiles.get(dir).and_then(|entry| entry.tier);
-            match render_role(
-                &packages,
-                &skill_selections,
-                dir,
-                pkg,
-                catalog.budgets,
-                tier,
-            ) {
+            match render_role(&packages, &skill_selections, dir, pkg, catalog.budgets, tier) {
                 Ok(Some(mut role)) => {
                     check_role_budgets(&role, &mut errors);
                     redact(&mut role.name, &rules);

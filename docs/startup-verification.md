@@ -3,7 +3,22 @@
 This contract covers unsigned configuration. Configuration signatures, admin
 keys and remote grant-service wire formats are outside this interface.
 
-## Policy
+## Haligward administration
+
+```sh
+haligward-configurator get startup_verification --json
+haligward-configurator startup-verification 3 --dry-run
+haligward-configurator startup-verification 3
+```
+
+The Rust configuration accepts integer levels 0 through 3. Use
+`haligward profile sync` to refresh an installed profile. Runtime model
+registration does not change startup policy.
+
+## Historical policy and file formats
+
+The following level numbering and verification centre contract describe
+legacy carriers. Their wire identifiers remain stable for existing evidence.
 
 The optional machine carrier 11 member is `"startup_verification":{"level":3}`.
 Omission selects 3 without rewriting existing configuration. The object is closed:
@@ -45,12 +60,6 @@ be at least the machine level. The strongest selected root, overlay or transitiv
 context minimum applies. Lock 6 binds that minimum, so editing a source manifest
 requires explicit profile recomposition. No per-launch environment or argv
 switch can lower the baseline.
-
-```sh
-curator config startup-verification
-curator config startup-verification --json
-curator config startup-verification --level 3
-```
 
 The editor validates the full existing configuration, preserves unrelated fields
 and file mode, and publishes one staged replacement after source and system
@@ -182,7 +191,7 @@ No new cap or executable-metadata claim is retroactively added to that legacy
 algorithm. Existing version 1 NUL refusals remain mandatory.
 
 A legacy manifestless skill has no recorded synthesized evidence. It is
-unavailable: 1/2 warn, 3/4 refuse. Explicit `curator profile update <profile>` can
+unavailable: 1/2 warn, 3/4 refuse. Explicit `haligward profile sync <profile>` can
 create lock 6 evidence transactionally. Preserved-pin migration must retain the
 exact original pins; a resolving pin change is an ordinary update. Failure
 preserves the old selection and lock. Startup never silently migrates a profile.
@@ -281,7 +290,7 @@ Dry-run preserves drift. Explicit repair restores verified home bytes at every
 level when source/store checks pass. A warning never marks drifted output current.
 Raising the machine above an explicit profile minimum retains
 `startup_verification_weakening`: edit the selected context manifests' minimum,
-then run `curator profile update`.
+then run `haligward profile sync`.
 
 Current-lock home drift is checked against its recorded surface receipt,
 independently of a new plan assembled from mismatching source bytes. With both

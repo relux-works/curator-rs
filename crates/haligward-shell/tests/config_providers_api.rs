@@ -831,3 +831,372 @@ fn host_reaps_stopped_runner_and_detached_grandchild() -> TestResult {
     }
     Ok(())
 }
+
+fn clean_model_env(cmd: &mut Command, home: &Path) {
+    for prefix in ["HALIGWARD", "ARCHON", "CURATOR"] {
+        for key in ["HOME", "CONFIG", "SYSTEM_CONFIG", "RUNTIME_PROVIDER"] { cmd.env_remove(format!("{prefix}_{key}")); }
+    }
+    cmd.env("HOME", home);
+}
+#[test]
+fn catalog_child() -> TestResult {
+    let Ok(dsl) = std::env::var("MODEL_TEST_DSL") else { return Ok(()); };
+    let home = std::env::var("HOME")?;
+    let mut paths = ConfigPaths::new(std::env::var("MODEL_TEST_HOME").unwrap_or(home.clone()), None);
+    paths.system_config_path = Path::new(&home).join("system.json");
+    let dry_run = std::env::var_os("MODEL_TEST_PREVIEW").is_some();
+    let api = AgentApi::new(ConfigStore::new(paths));
+    let result = api.mutate(&dsl, ApiOptions { dry_run, ..options() });
+    match std::env::var("MODEL_TEST_ERROR").as_deref() {
+        Ok("*") => assert!(result.is_err()),
+        Ok("catalog_commit_incomplete") => {
+            let e = result.err().ok_or("unexpected commit")?;
+            assert_eq!(e.code(), "catalog_commit_incomplete");
+            assert_eq!(e.verdict_kind(), VerdictKind::Refuse);
+            assert!(e.detail().is_some_and(|s| s.contains("re-run")));
+        }
+        Ok(code) => refusal(result, code),
+        Err(_) => { let v = result?; if std::env::var_os("MODEL_TEST_PRINT").is_some() { println!("MODEL_OUT={v}"); } }
+    }
+    Ok(())
+}
+fn model_call(home: &Path, dsl: &str, expected: &str, limited: bool) -> Boxed<Command> {
+    let mut cmd = if limited {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", "trap '' XFSZ; ulimit -f 8 || exit 8; exec \"$@\"", "limit"]).arg(std::env::current_exe()?);
+        shell
+    } else { Command::new(std::env::current_exe()?) };
+    clean_model_env(&mut cmd, home);
+    cmd.args(["--exact","catalog_child","--nocapture"]).env("MODEL_TEST_DSL", dsl);
+    if !expected.is_empty() { cmd.env("MODEL_TEST_ERROR", expected); }
+    Ok(cmd)
+}
+fn check_call(cmd: &mut Command) -> TestResult {
+    let out = cmd.output()?;
+    assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Ok(())
+}
+const ADD: &str = "add_runtime_model(codex,future,efforts=[high])";
+const REMOVE: &str = "remove_runtime_model(codex,future)";
+fn model_seed(store: &ConfigStore, exe: &str, enabled: bool) -> TestResult {
+    seed(store, &json!({"schema_version":12,"projects":{},"skills_root":"skills",
+        "providers":{"runtime_provider":{"enabled":enabled,"executable":exe}}}))
+}
+#[test]
+fn canonical_origin_lock_preview_and_standalone() -> TestResult {
+    let (temp, store) = setup()?;
+    let root = temp.path();
+    let cfg = store.paths.write_path();
+    let lock = cfg.with_file_name("config.json.lock");
+    let catalog = cfg.with_file_name("catalog.toml");
+    let preview = |expected| -> Boxed<Command> {
+        let mut cmd = model_call(root, ADD, expected, false)?;
+        cmd.env("MODEL_TEST_PREVIEW","1");
+        Ok(cmd)
+    };
+    check_call(preview("provider_env_override_refused")?.env("HALIGWARD_RUNTIME_PROVIDER", "/bin/sh"))?;
+    assert!(!root.join(".haligward").exists());
+    model_seed(&store, "absent-provider", false)?;
+    check_call(preview("policy_path_untrusted")?.env("HALIGWARD_CONFIG", &cfg))?;
+    check_call(preview("policy_path_untrusted")?.env("ARCHON_HOME", cfg.parent().ok_or("parent")?))?;
+    let other = tempfile::tempdir()?;
+    check_call(preview("policy_path_untrusted")?.env("MODEL_TEST_HOME", other.path()))?;
+    let legacy = root.join(".archon/config.json");
+    fs::create_dir(root.join(".archon"))?;
+    fs::rename(&cfg, &legacy)?;
+    check_call(&mut preview("policy_path_untrusted")?)?;
+    fs::rename(&legacy, &cfg)?;
+    fs::create_dir(root.join(".curator"))?;
+    symlink("missing", root.join(".curator/catalog.toml"))?;
+    check_call(&mut preview("policy_path_untrusted")?)?;
+    fs::remove_file(root.join(".curator/catalog.toml"))?;
+    check_call(&mut preview("")?)?;
+    assert!(!catalog.exists() && !lock.exists());
+    fs::write(&lock, b"unchanged")?;
+    for mode in [0o400,0o200,0] {
+        fs::set_permissions(&lock, fs::Permissions::from_mode(mode))?;
+        check_call(&mut preview("*")?)?;
+        assert_eq!(fs::metadata(&lock)?.permissions().mode() & 0o777, mode);
+    }
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600))?;
+    fs::hard_link(&lock, root.join("second"))?;
+    check_call(&mut preview("*")?)?;
+    fs::remove_file(root.join("second"))?;
+    let before = fs::read(&cfg)?;
+    for op in ["set_env(path=[environments,security_posture],value=hardened)", "unset_env(knob=providers.runtime_provider)",
+        "set_env(path=[providers,runtime_provider],value={executable:missing,enabled:false})", "set_top(security_posture,hardened)",
+        "set_provider(role=session_host,executable=example)", "unset_provider(runtime_provider)", "unset_top(providers)"] {
+        check_call(&mut model_call(root, &format!("{op};{ADD}"), "invalid_knob_value", false)?)?;
+    }
+    check_call(&mut model_call(root, &format!("{ADD} {{ catalog_toml }}"), "unknown_field", false)?)?;
+    assert_eq!(fs::read(&cfg)?, before);
+    check_call(&mut model_call(root, ADD, "", false)?)?;
+    assert!(fs::read_to_string(&catalog)?.contains("vendors.openai.models"));
+    let text = format!("{}aliases = [\"nickname\"]\n", fs::read_to_string(&catalog)?);
+    fs::write(&catalog, &text)?;
+    let op = format!("set_env(knob=runtimes.codex,value={{allowed_models:[{{id:nickname}}]}});{REMOVE}");
+    check_call(&mut model_call(root, &op, "invalid_knob_value", false)?)?;
+    assert_eq!(fs::read_to_string(&catalog)?, text);
+    check_call(&mut model_call(root, REMOVE, "", false)?)?;
+    assert!(!catalog.exists());
+    // Standalone incompatibility, shared-window validation, legacy mixed-none readability, and projection fidelity.
+    check_call(&mut model_call(root, "add_runtime_model(codex,future,efforts=[none,high])", "invalid_knob_value", false)?)?;
+    check_call(&mut model_call(root, "add_runtime_model(codex,future,efforts=[low])", "", false)?)?;
+    check_call(&mut model_call(root, "add_runtime_model(codex,future,efforts=[high])", "invalid_knob_value", false)?)?;
+    check_call(&mut model_call(root, "add_runtime_model(claude,future,vendor=openai,efforts=[high])", "invalid_knob_value", false)?)?;
+    let swap = "remove_runtime_model(codex,future,vendor=openai);add_runtime_model(codex,future,vendor=anthropic,efforts=[low],notes=v2)";
+    check_call(model_call(root, swap, "invalid_knob_value", false)?.env("MODEL_TEST_PREVIEW", "1"))?;
+    check_call(&mut model_call(root, swap, "invalid_knob_value", false)?)?;
+    check_call(&mut model_call(root, "add_runtime_model(claude,shared,efforts=[high],context_window=200000)", "", false)?)?;
+    check_call(&mut model_call(root, "add_runtime_model(codex,shared,vendor=anthropic,efforts=[high],context_window=42)", "invalid_knob_value", false)?)?;
+    check_call(&mut model_call(root, "remove_runtime_model(claude,shared)", "", false)?)?;
+    let mut mixed = store.load_effective()?.user_raw;
+    mixed.pointer_mut("/runtimes/codex_cli/allowed_models").and_then(Value::as_array_mut).ok_or("arr")?.push(json!({"id":"legacy","reasoning":["none","high"]}));
+    seed(&store, &mixed)?;
+    check_call(&mut model_call(root, "remove_runtime_model(codex,legacy)", "", false)?)?;
+    let proj = model_call(root, "add_runtime_model(codex,future,efforts=[low]) { ok }", "", false)?.env("MODEL_TEST_PREVIEW", "1").env("MODEL_TEST_PRINT", "1").output()?;
+    assert!(proj.status.success() && String::from_utf8_lossy(&proj.stdout).contains(r#"MODEL_OUT={"ok":true}"#));
+    check_call(&mut model_call(root, REMOVE, "", false)?)?;
+    Ok(())
+}
+#[test]
+fn recovery_retries_only_unfinished_file_and_bounds_output_before_commit() -> TestResult {
+    use std::os::unix::fs::MetadataExt;
+    let (temp, store) = setup()?;
+    let cfg = store.paths.write_path();
+    let catalog = cfg.with_file_name("catalog.toml");
+    model_seed(&store, "absent-provider", false)?;
+    // Both catalog-first and config-first replay preflights refuse batches whose recovery exceeds 1 MiB.
+    let big_add = format!("{ADD};{}set_top(preferred_locale,\"{}\")", "enable_runtime(codex);".repeat(30), "x".repeat(40000));
+    check_call(&mut model_call(temp.path(), &big_add, "*", false)?)?;
+    assert!(!catalog.exists());
+    check_call(&mut model_call(temp.path(), ADD, "", false)?)?;
+    let (pre_cfg, pre_cat) = (fs::read(&cfg)?, fs::read(&catalog)?);
+    let big_replay = format!("{REMOVE};{}set_top(preferred_locale,\"{}\")", "enable_runtime(codex);".repeat(30), "x".repeat(40000));
+    check_call(&mut model_call(temp.path(), &big_replay, "*", false)?)?;
+    assert_eq!((fs::read(&cfg)?, fs::read(&catalog)?), (pre_cfg, pre_cat));
+    check_call(&mut model_call(temp.path(), REMOVE, "", false)?)?;
+    let mut raw = store.load_effective()?.user_raw;
+    raw.as_object_mut().ok_or("object")?.insert("preferred_locale".into(), json!("x".repeat(40000)));
+    seed(&store, &raw)?;
+    let before = fs::read(&cfg)?;
+    check_call(&mut model_call(temp.path(), &format!("{ADD};{}", "enable_runtime(codex);".repeat(30)), "*", false)?)?;
+    assert_eq!(fs::read(&cfg)?, before);
+    assert!(!catalog.exists());
+    check_call(&mut model_call(temp.path(), ADD, "catalog_commit_incomplete", true)?)?;
+    let inode = fs::metadata(&catalog)?.ino();
+    assert_eq!(fs::read(&cfg)?, before);
+    for _ in 0..2 { check_call(&mut model_call(temp.path(), ADD, "", false)?)?; }
+    assert_eq!(fs::metadata(&catalog)?.ino(), inode);
+    assert_ne!(fs::read(&cfg)?, before);
+    Ok(())
+}
+
+#[test]
+fn provider_oracle_orders_both_ways_and_authenticates_graduation() -> TestResult {
+    let (temp, store) = setup()?;
+    let root = temp.path();
+    let cfg = store.paths.write_path();
+    let catalog = cfg.with_file_name("catalog.toml");
+    let exe = script(&temp, "provider", r#"exec python3 -B "$(dirname "$0")/fixture.py" "$@""#)?;
+    fs::write(root.join("fixture.py"), r#"import sys, json, os
+from pathlib import Path
+p = 'runtime-provider/v1'
+def emit(**kw): print(json.dumps(dict(protocol=p, **kw)))
+def conflict(subject):
+    fault = Path(__file__).with_name('fault')
+    mode = fault.read_text() if fault.exists() else ''
+    if mode == 'text': print('catalog_conflicting')
+    else: print(json.dumps(dict(protocol='other' if mode=='protocol' else p, padding='x'*65536 if mode=='size' else '',
+              error=dict(code='catalog_conflicting',subject='foreign' if mode=='subject' else subject))))
+    sys.exit(2 if mode=='status' else 1)
+if sys.argv[1]=='capabilities':
+    models = [dict(vendor='openai',id=i,alias_of='',systems=['codex'],context_window=w,effort_support='required',vocabulary=['low','high','max']) for i,w in [('graduate',0),('other',200000)]]
+    models.append(dict(vendor='moonshot',id='kimi-only',alias_of='',systems=['kimi'],context_window=0,effort_support='none',vocabulary=[]))
+    emit(model_catalog=dict(schema_version=1,effort_order=['low','high','max'],vendors=['openai','moonshot'],
+         compiled_models=models,runtime_declarations=[
+             dict(id='codex',system='codex',vendor='openai',models=[dict(vendor='openai',id='owned',alias_of='',systems=['codex'],effort_support='none',vocabulary=[],context_window=0)]),
+             dict(id='other-rt',system='other-rt',vendor='',models=[dict(vendor='',id='vendorless-only',alias_of='',systems=['other-rt'],effort_support='none',vocabulary=[],context_window=0)])]))
+    sys.exit(0)
+r = json.load(sys.stdin)
+home = Path(r['work_dir'])
+assert r['env']==['HOME='+str(home),'PATH='+str(home/'bin')]
+assert str(home)==os.environ['HOME'] and home.stat().st_mode & 0o777 == 0o700
+assert r['permission_mode']=='native' and r['tool_release']=='1.5.16' and Path(r['home']).is_absolute()
+assert all((home/'bin'/b).stat().st_mode & 0o777 == 0o700 for b in ['codex','claude','kimi','agy'])
+assert not any(k in home.parts for k in ['.haligward','.archon','.curator'])
+Path(__file__).with_name('oracle-path').write_text(str(home))
+f = home/'.haligward/catalog.toml'
+t = f.read_text() if f.exists() else ''
+m, effort = r['model'], r.get('effort')
+if 'models."graduate"' in t: conflict('graduate')
+if 'models."other"' in t: conflict('other')
+if 'aliases = ["other"]' in t: conflict('alias')
+bi = Path(__file__).with_name('bad-inter')
+if bi.exists() and m=='future':
+    mode, n = bi.read_text().split(':')
+    n = int(n) - 1
+    bi.write_text(f'{mode}:{n}')
+    if n == 0:
+        if mode == 'read': emit(error=dict(code='catalog_read_failed',subject='catalog.toml')); sys.exit(1)
+        print('not-json'); sys.exit(0)
+if m=='future' and effort=='max' and '"max"' not in t: sys.exit(1)
+if m=='fresh' and 'models."fresh"' not in t: sys.exit(1)
+if effort=='none': sys.exit(1)
+if m=='window':
+    emit(system='claude-code',binary='claude',argv=['--model',m],env=['CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000'])
+    sys.exit(0)
+if m=='swapped': m='another'
+sys_id = 'claude-code' if r['env_id']=='claude_code' else 'codex'
+emit(system=sys_id,binary='claude' if sys_id=='claude-code' else 'codex',argv=['--model',m] if m else [],env=[])
+"#)?;
+    model_seed(&store, &exe, true)?;
+    let initial = fs::read(&cfg)?;
+    for tier in [".haligward",".archon",".curator"] {
+        fs::create_dir_all(root.join(tier))?;
+        check_call(model_call(root, "add_runtime_model(codex,fresh,efforts=[none])", "", false)?
+            .env("MODEL_TEST_PREVIEW","1").env("TMPDIR",root.join(tier)))?;
+        assert!(!Path::new(&fs::read_to_string(root.join("oracle-path"))?).exists());
+    }
+    for dsl in ["add_runtime_model(codex,graduate,context_window=200000)", "add_runtime_model(codex,other,context_window=100000)",
+        "remove_runtime_model(codex,owned,vendor=alibaba)", "remove_runtime_model(codex,graduate,vendor=alibaba)",
+        "add_runtime_model(codex,fresh)", "add_runtime_model(codex,graduate,efforts=[none])",
+        "add_runtime_model(codex,kimi-only,efforts=[none])", "add_runtime_model(codex,vendorless-only,efforts=[high])"] {
+        check_call(&mut model_call(root,dsl,"invalid_knob_value",false)?)?;
+    }
+    for dsl in ["add_runtime_model(codex,swapped,efforts=[high])", "add_runtime_model(claude,window,vendor=anthropic,efforts=[none],context_window=200000)"] {
+        check_call(&mut model_call(root,dsl,"provider_invalid_response",false)?)?;
+    }
+    assert_eq!(fs::read(&cfg)?, initial);
+    check_call(&mut model_call(root,"add_runtime_model(codex,future,efforts=[high,max])","",false)?)?;
+    let before = fs::read(&cfg)?;
+    let text = fs::read_to_string(&catalog)?;
+    let mixed = format!("{ADD};add_runtime_model(codex,fresh,efforts=[none])");
+    check_call(&mut model_call(root,&mixed,"*",false)?)?;
+    assert_eq!(fs::read(&cfg)?, before);
+    assert_eq!(fs::read_to_string(&catalog)?, text);
+    // A large config fails before rename on narrowing. A catalog-first order would leave changed bytes.
+    let mut raw = store.load_effective()?.user_raw;
+    raw.as_object_mut().ok_or("object")?.insert("preferred_locale".into(), json!("x".repeat(40000)));
+    seed(&store, &raw)?;
+    check_call(&mut model_call(root, ADD, "evidence_unavailable", true)?)?;
+    assert_eq!(fs::read_to_string(&catalog)?, text);
+    assert_eq!(store.load_effective()?.user_raw, raw);
+    // Protocol and structured infrastructure failures during intermediate validation propagate cleanly.
+    for (spec, code) in [("json:3", "invalid_json"), ("read:3", "provider_exec_failed")] {
+        fs::write(root.join("bad-inter"), spec)?;
+        check_call(&mut model_call(root, "add_runtime_model(codex,future,efforts=[high,max],notes=n,context_window=200000)", code, false)?)?;
+    }
+    fs::remove_file(root.join("bad-inter"))?;
+    check_call(&mut model_call(root, ADD, "", false)?)?;
+    let stale = |id| format!("[vendors.openai.models.\"{id}\"]\nsystems=[\"codex\"]\neffort={{support=\"none\"}}\n");
+    let graduated = format!("schema_version=1\n{}{}", stale("graduate"), stale("other"));
+    let repair = "add_runtime_model(codex,graduate,efforts=[high]);remove_runtime_model(codex,other)";
+    let mut bad_grad = store.load_effective()?.user_raw;
+    bad_grad.pointer_mut("/runtimes/codex_cli/allowed_models").and_then(Value::as_array_mut).ok_or("arr")?.push(json!({"id":"graduate","reasoning":["minimal"]}));
+    seed(&store, &bad_grad)?;
+    fs::write(&catalog, &graduated)?;
+    check_call(&mut model_call(root, "add_runtime_model(codex,graduate,efforts=[high])", "invalid_knob_value", false)?)?;
+    assert_eq!(fs::read_to_string(&catalog)?, graduated);
+    bad_grad.pointer_mut("/runtimes/codex_cli/allowed_models").and_then(Value::as_array_mut).ok_or("arr")?.pop();
+    seed(&store, &bad_grad)?;
+    fs::remove_file(&catalog)?;
+    let fresh = "add_runtime_model(codex,fresh,efforts=[none])";
+    check_call(&mut model_call(root, fresh, "catalog_commit_incomplete", true)?)?;
+    assert!(fs::read_to_string(&catalog)?.contains("models.\"fresh\""));
+    check_call(&mut model_call(root, fresh, "", false)?)?;
+    let bad = format!("{graduated}{}aliases = [\"other\"]\n",stale("fresh"));
+    fs::write(&catalog, &bad)?;
+    check_call(&mut model_call(root,&format!("{repair};remove_runtime_model(codex,fresh)"),"*",false)?)?;
+    assert_eq!(fs::read_to_string(&catalog)?,bad);
+    fs::write(&catalog,&graduated)?;
+    let fault = root.join("fault");
+    for mode in ["text","status","protocol","size","subject"] {
+        fs::write(&fault,mode)?;
+        check_call(&mut model_call(root,repair,if mode=="subject" { "invalid_knob_value" } else { "provider_exec_failed" },false)?)?;
+        assert_eq!(fs::read_to_string(&catalog)?,graduated);
+    }
+    fs::remove_file(fault)?;
+    check_call(&mut model_call(root,repair,"",false)?)?;
+    assert!(!catalog.exists());
+    let (zero, bin) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    fs::copy(&exe, bin.path().join("haligward-pantheon"))?;
+    fs::copy(root.join("fixture.py"), bin.path().join("fixture.py"))?;
+    let path_env = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
+    check_call(model_call(zero.path(), ADD, "", false)?.env("PATH", &path_env).env("MODEL_TEST_PREVIEW", "1"))?;
+    check_call(model_call(zero.path(), ADD, "", false)?.env("PATH", &path_env))?;
+    let claude_only = script(&temp, "claude-only", r#"if [ "$1" = capabilities ]; then printf '%s' '{"protocol":"runtime-provider/v1","model_catalog":{"schema_version":1,"effort_order":["high"],"vendors":["anthropic"],"compiled_models":[],"runtime_declarations":[{"id":"claude-code","system":"claude-code","vendor":"anthropic","models":[]}]}}'; exit 0; fi
+cat | grep -q '"env_id":"claude_code"' || exit 1; printf '%s' '{"protocol":"runtime-provider/v1","system":"claude-code","binary":"claude","argv":["--model","claude-x"],"env":[]}'"#)?;
+    model_seed(&store, &claude_only, true)?;
+    check_call(model_call(root, "add_runtime_model(claude,claude-x,efforts=[high])", "", false)?.env("MODEL_TEST_PREVIEW", "1"))?;
+    Ok(())
+}
+#[test]
+fn launch_home_config_authority_and_explicit_none() -> TestResult {
+    let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir())?)?;
+    let home = temp.path().join("selected");
+    let store = ConfigStore::new(ConfigPaths::new(&home, None));
+    let cfg = store.paths.write_path();
+    let exe = script(&temp,"compile","cat > \"$(dirname \"$0\")/request\"\nprintf '%s' '{\"protocol\":\"runtime-provider/v1\",\"system\":\"codex\",\"binary\":\"/bin/sh\",\"argv\":[],\"env\":[]}'")?;
+    seed(&store, &json!({"schema_version":12,"projects":{},"skills_root":"skills","runtimes":{"codex_cli":{"enabled":true}},"providers":{"runtime_provider":{"executable":exe}}}))?;
+    let lock = haligward_wire::context::ContextLock::parse(&serde_json::to_vec(&json!({"schema_version":6,"hash_version":2,"root":"starter","members":[{"kind":"context","name":"starter","version":"1.0.0","state_sha256":"a".repeat(64),"weight":0,"overlay":false,"required_by":[]}],"precedence":{"winner":"higher-weight","placement":"winner-last"},"codex_settings":{},"codex_settings_contributions":[],"skill_integrity":[]}))?)?;
+    haligward_shell::homes::materialize_managed_homes(&home.join(".haligward/environments/starter"), "starter", &lock, b"# Context\n", &Default::default(), haligward_core::HARNESS_ALL_MASK, &Default::default())?;
+    let seat = home.join(".haligward/sanctuary/sessions/demo");
+    fs::create_dir_all(&seat)?;
+    fs::write(seat.join("launch.json"),br#"{"version":"launch-spec/v1","seat":"demo","harness":"codex_cli","effort":"high"}"#)?;
+    let cli = Path::new(env!("CARGO_BIN_EXE_haligward-skill-runtime")).with_file_name("haligward");
+    let run = |path: &Path| { let mut cmd = Command::new(&cli); clean_model_env(&mut cmd, temp.path()); cmd.arg("--home").arg(&home).arg("--config").arg(path).args(["--dry-run","--json","run","codex","--profile","starter","--seat","demo","--reasoning","none"]).output() };
+    for path in [cfg.with_file_name("alternate.json"),temp.path().join(".haligward/config.json")] {
+        fs::create_dir_all(path.parent().ok_or("path")?)?;
+        fs::copy(&cfg,&path)?;
+        assert!(!run(&path)?.status.success());
+    }
+    assert!(!temp.path().join("request").exists());
+    let out = run(&cfg)?;
+    assert!(out.status.success(), "{}",String::from_utf8_lossy(&out.stderr));
+    let req: Value = serde_json::from_slice(&fs::read(temp.path().join("request"))?)?;
+    assert!(req.pointer("/spec/effort").is_none() && req.get("effort").is_none() && req.get("env").and_then(Value::as_array).ok_or("env")?.contains(&json!(format!("HOME={}",home.display()))));
+    Ok(())
+}
+#[test]
+fn real_catalog_provider_contract_when_provisioned() -> TestResult {
+    let Ok(exe) = std::env::var("HALIGWARD_TEST_RUNTIME_PROVIDER") else { return Ok(()); };
+    let (temp,store) = setup()?;
+    let catalog = store.paths.write_path().with_file_name("catalog.toml");
+    model_seed(&store,&exe,true)?;
+    check_call(model_call(temp.path(), ADD, "", false)?.env("MODEL_TEST_PREVIEW","1"))?;
+    check_call(&mut model_call(temp.path(),"remove_runtime_model(codex,gpt-6.3-astra,vendor=alibaba)","*",false)?)?;
+    check_call(&mut model_call(temp.path(),"add_runtime_model(codex,kimi-code/k3-256k,efforts=[none])","invalid_knob_value",false)?)?;
+    check_call(&mut model_call(temp.path(),"add_runtime_model(codex,future,efforts=[high,max])","",false)?)?;
+    let (cfg_before, cat_before) = (fs::read(store.paths.write_path())?, fs::read(&catalog)?);
+    check_call(&mut model_call(temp.path(),&format!("{ADD};add_runtime_model(codex,fresh,efforts=[none])"),"invalid_knob_value",false)?)?;
+    assert_eq!((fs::read(store.paths.write_path())?, fs::read(&catalog)?), (cfg_before, cat_before.clone()));
+    let mut raw = store.load_effective()?.user_raw;
+    raw.as_object_mut().ok_or("object")?.insert("preferred_locale".into(), json!("x".repeat(40000)));
+    seed(&store, &raw)?;
+    check_call(&mut model_call(temp.path(), REMOVE, "evidence_unavailable", true)?)?;
+    assert_eq!(fs::read(&catalog)?, cat_before);
+    check_call(&mut model_call(temp.path(), REMOVE, "", false)?)?;
+    assert!(!catalog.exists());
+    let write_cat = |s: &str| -> TestResult { fs::write(&catalog, s)?; fs::set_permissions(&catalog, fs::Permissions::from_mode(0o600))?; Ok(()) };
+    let caps: Value = serde_json::from_slice(&Command::new(&exe).arg("capabilities").output()?.stdout)?;
+    if let Some(id) = caps.pointer("/model_catalog/runtime_declarations").and_then(Value::as_array).into_iter().flatten()
+        .filter(|d| d.get("vendor").and_then(Value::as_str) == Some("") && d.get("system").and_then(Value::as_str) != Some("codex"))
+        .flat_map(|d| d.get("models").and_then(Value::as_array).into_iter().flatten()).find_map(|m| m.get("id").and_then(Value::as_str)) {
+        check_call(&mut model_call(temp.path(), &format!("add_runtime_model(codex,{id},efforts=[high])"), "invalid_knob_value", false)?)?;
+        let aliased = format!("schema_version = 1\n[vendors.openai.models.future]\nsystems = [\"claude-code\"]\naliases = [\"{id}\"]\neffort = {{ support = \"required\", accepts = [\"high\"], recommended = \"high\" }}\n");
+        write_cat(&aliased)?;
+        let cfg_snap = fs::read(store.paths.write_path())?;
+        check_call(&mut model_call(temp.path(), &format!("set_env(knob=runtimes.codex,value={{allowed_models:[{{id:\"{id}\",reasoning:[high]}}]}});add_runtime_model(codex,future,efforts=[high])"), "invalid_knob_value", false)?)?;
+        assert_eq!((fs::read(store.paths.write_path())?, fs::read_to_string(&catalog)?), (cfg_snap, aliased));
+        fs::remove_file(&catalog)?;
+    }
+    write_cat("schema_version = 1\n[vendors.openai.models.astra]\neffort = { accepts = [\"minimal\"] }\n")?;
+    check_call(model_call(temp.path(), "add_runtime_model(codex,gpt-6-astra,efforts=[minimal])", "", false)?.env("MODEL_TEST_PREVIEW", "1"))?;
+    fs::remove_file(&catalog)?;
+    for dsl in ["add_runtime_model(claude,c-win,efforts=[high],context_window=200000)", "add_runtime_model(claude,c-win,efforts=[high],context_window=250000)", "remove_runtime_model(claude,c-win)"] {
+        check_call(&mut model_call(temp.path(), dsl, "", false)?)?;
+    }
+    assert!(!catalog.exists());
+    Ok(())
+}

@@ -197,8 +197,12 @@ pub fn validate_runtime(v: &Value) -> Result<()> {
                 [("tiers", "lead|flagship|heavy|mid|fast"), ("reasoning", "none|minimal|low|medium|high|xhigh|max")]
             {
                 if let Some(values) = m.get(key) {
+                    let mut unique = BTreeSet::new();
                     for x in array(values)? {
                         enumeration(x, allowed)?;
+                        if !unique.insert(string(x)?) {
+                            return Err(WireError::InvalidKnobValue);
+                        }
                     }
                 }
             }

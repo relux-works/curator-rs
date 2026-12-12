@@ -39,6 +39,7 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true).mode(0o700);
             builder.create(path)?;
+            sync_dir(parent_dir(path))?;
         }
         Err(e) => return Err(e.into()),
     }
@@ -46,9 +47,7 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
     if !meta.is_dir() || meta.file_type().is_symlink() || meta.uid() != Uid::effective().as_raw() {
         return Err(untrusted().into());
     }
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY).bits())
+    let dir = OpenOptions::new().read(true).custom_flags((OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY).bits())
         .open(path)?;
     let opened = dir.metadata()?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
@@ -70,20 +69,16 @@ pub(crate) fn check_config_parent(path: &Path, managed: bool) -> Result<()> {
     if !meta.is_dir()
         || meta.file_type().is_symlink()
         || meta.uid() != Uid::effective().as_raw()
-        || meta.mode() & 0o022 != 0
-    {
+        || meta.mode() & 0o022 != 0 {
         return Err(untrusted().into());
     }
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY).bits())
+    let dir = OpenOptions::new().read(true).custom_flags((OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY).bits())
         .open(path)?;
     let opened = dir.metadata()?;
     if opened.dev() != meta.dev()
         || opened.ino() != meta.ino()
         || opened.uid() != Uid::effective().as_raw()
-        || opened.mode() & 0o022 != 0
-    {
+        || opened.mode() & 0o022 != 0 {
         return Err(untrusted().into());
     }
     Ok(())
@@ -97,14 +92,9 @@ fn read_regular_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         return Err(untrusted());
     }
     if meta.len() > limit {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "file exceeds size limit",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds size limit"));
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+    let file = OpenOptions::new().read(true).custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
         .open(path)?;
     let opened = file.metadata()?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() || !opened.is_file() {
@@ -113,10 +103,7 @@ fn read_regular_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "file exceeds size limit",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds size limit"));
     }
     Ok(bytes)
 }
@@ -137,36 +124,66 @@ pub fn sha256_file_observation(path: &Path) -> Observation<String> {
         Observation::Unavailable(e) => Observation::Unavailable(e),
     }
 }
-pub fn acquire_lock_file(path: &Path) -> Result<Flock<File>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != Uid::effective().as_raw() || meta.nlink() != 1 {
+fn validate_lock_meta(meta: &fs::Metadata) -> Result<()> {
+    if !meta.is_file() || meta.uid() != Uid::effective().as_raw() || meta.nlink() != 1 || meta.mode() & 0o777 != 0o600 {
         return Err(untrusted().into());
     }
-    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(())
+}
+fn open_private(path: &Path, write: bool, create: bool) -> Result<Option<File>> {
+    match OpenOptions::new().read(true).write(write).create(create).truncate(false).mode(0o600)
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits()).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if !create && e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+pub fn check_lock_path_readonly(path: &Path) -> Result<()> {
+    if let Some(file) = open_private(path, true, false)? { validate_lock_meta(&file.metadata()?)?; }
+    Ok(())
+}
+pub fn acquire_lock_file(path: &Path) -> Result<Flock<File>> {
+    let file = open_private(path, true, true)?.ok_or_else(untrusted)?;
+    validate_lock_meta(&file.metadata()?)?;
     Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| io::Error::from_raw_os_error(e as i32).into())
 }
-pub fn atomic_write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    if mode != 0o600 {
-        return Err(CoreError::InvalidKnobValue.into());
+pub fn read_private_regular_file_bounded(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
+    let Some(file) = open_private(path, false, false)? else { return Ok(None); };
+    let m = file.metadata()?;
+    if !m.is_file() || m.uid() != Uid::effective().as_raw() || m.mode() & 0o077 != 0 || m.len() > max as u64 {
+        return Err(untrusted().into());
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.as_file()
-        .set_permissions(Permissions::from_mode(mode))?;
+    let mut bytes = Vec::new();
+    file.take((max as u64).saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > max { return Err(untrusted().into()); }
+    Ok(Some(bytes))
+}
+fn parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+pub fn sync_dir(parent: &Path) -> Result<()> {
+    Ok(OpenOptions::new().read(true).custom_flags(OFlag::O_DIRECTORY.bits()).open(parent)?.sync_all()?)
+}
+pub fn remove_private_file_split(path: &Path, expected_sha256: &str) -> Result<()> {
+    let bytes = read_private_regular_file_bounded(path, haligward_wire::json_ccj::MAX_JSON_BYTES)?.ok_or_else(untrusted)?;
+    if sha256_hex(&bytes) != expected_sha256 { return Err(CoreError::ConfigPreimageChanged.into()); }
+    fs::remove_file(path)?;
+    sync_dir(parent_dir(path)).map_err(|_| ShellError::CatalogCommitIncomplete)
+}
+pub fn atomic_write_file_split(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    replace(path, bytes, mode)?;
+    sync_dir(parent_dir(path)).map_err(|_| ShellError::CatalogCommitIncomplete)
+}
+pub fn atomic_write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    replace(path, bytes, mode)?;
+    sync_dir(parent_dir(path))
+}
+fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    if mode != 0o600 { return Err(CoreError::InvalidKnobValue.into()); }
+    let mut temp = tempfile::NamedTempFile::new_in(parent_dir(path))?;
+    temp.as_file().set_permissions(Permissions::from_mode(mode))?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| ShellError::Io(e.error))?;
-    File::open(parent)?.sync_all()?;
     Ok(())
 }

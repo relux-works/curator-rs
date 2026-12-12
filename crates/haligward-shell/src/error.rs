@@ -14,6 +14,8 @@ pub enum ShellError {
     Core(CoreError),
     #[error("evidence_unavailable")]
     Io(#[from] io::Error),
+    #[error("catalog_commit_incomplete")]
+    CatalogCommitIncomplete,
     #[error("confirmation_required")]
     ConfirmationRequired,
     #[error("provider_timeout")]
@@ -50,6 +52,7 @@ impl ShellError {
     }
     pub fn detail(&self) -> Option<&str> {
         match self {
+            Self::CatalogCommitIncomplete => Some("first file updated; re-run the same idempotent command to complete the second file and re-establish durability"),
             Self::Context { detail, .. } => Some(detail.as_str()),
             _ => None,
         }
@@ -64,7 +67,7 @@ impl ShellError {
         match self {
             Self::Wire(e) => e.core_error(),
             Self::Core(e) => *e,
-            Self::ConfirmationRequired => CoreError::PublicationNotAdmitted,
+            Self::CatalogCommitIncomplete | Self::ConfirmationRequired => CoreError::PublicationNotAdmitted,
             Self::Io(_)
             | Self::ProviderTimeout
             | Self::ProviderExecFailed
@@ -77,6 +80,7 @@ impl ShellError {
             Self::Wire(e) => e.code(),
             Self::Core(e) => WireError::from(*e).code(),
             Self::Io(_) => "evidence_unavailable",
+            Self::CatalogCommitIncomplete => "catalog_commit_incomplete",
             Self::ConfirmationRequired => "confirmation_required",
             Self::ProviderTimeout => "provider_timeout",
             Self::ProviderExecFailed => "provider_exec_failed",
@@ -85,9 +89,9 @@ impl ShellError {
         }
     }
     pub fn stable_code(&self) -> u16 {
-        core_error_code(self.core_error())
+        if matches!(self.root_cause(), Self::CatalogCommitIncomplete) { 0x0106 } else { core_error_code(self.core_error()) }
     }
     pub fn verdict_kind(&self) -> VerdictKind {
-        core_error_verdict_kind(self.core_error())
+        if matches!(self.root_cause(), Self::CatalogCommitIncomplete) { VerdictKind::Refuse } else { core_error_verdict_kind(self.core_error()) }
     }
 }

@@ -2,12 +2,12 @@
 #![forbid(unsafe_code)]
 use haligward_shell::{
     ShellError,
-    agentapi::{AgentApi, ApiOptions, error_value},
+    agentapi::{AgentApi, ApiOptions, error_value, is_mutation_op},
     config_store::{ConfigPaths, ConfigStore},
 };
 use haligward_wire::{
     WireError,
-    agentquery::{Argument, OutputFormat, Query, Statement},
+    agentquery::{self, Argument, OutputFormat, Query, Statement},
     json_ccj,
     knob::{KnobAddress, parse_knob_path, parse_knob_string, parse_knob_value},
 };
@@ -19,84 +19,52 @@ use std::{
     process::ExitCode,
 };
 
-struct Cli {
-    home: PathBuf,
-    config: Option<PathBuf>,
+#[derive(Default)]
+struct Flags {
     options: ApiOptions,
-    args: Vec<String>,
+    seen: std::collections::BTreeSet<String>,
 }
-fn invalid<T>() -> Result<T, ShellError> {
-    Err(WireError::InvalidKnobValue.into())
+fn invalid<T>() -> Result<T, ShellError> { Err(WireError::InvalidKnobValue.into()) }
+impl Flags {
+    fn take(&mut self, arg: &str, input: &mut std::slice::Iter<'_, String>) -> Result<bool, ShellError> {
+        let key = match arg {
+            "--format" | "--json" => "--format",
+            "--dry-run" | "--confirm" => arg,
+            _ => return Ok(false),
+        };
+        if !self.seen.insert(key.into()) { return Err(WireError::DuplicateArgument.into()); }
+        match arg {
+            "--dry-run" => self.options.dry_run = true,
+            "--confirm" => self.options.confirm = true,
+            "--json" => self.options.format = OutputFormat::Json,
+            _ => self.options.format = match input.next().map(String::as_str) {
+                Some("json") => OutputFormat::Json,
+                Some("compact") => OutputFormat::Compact,
+                _ => return invalid(),
+            },
+        }
+        Ok(true)
+    }
 }
-fn parse_cli() -> Result<Cli, ShellError> {
+fn parse_cli() -> Result<(ConfigPaths, Flags, Vec<String>), ShellError> {
     let mut home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut config = None;
-    let mut options = ApiOptions::default();
-    let mut args = Vec::new();
-    let argv = std::env::args_os()
-        .skip(1)
-        .map(|a| a.into_string().map_err(|_| WireError::ConfigUnavailable))
+    let (mut config, mut flags, mut args) = (None, Flags::default(), Vec::new());
+    let argv = std::env::args_os().skip(1).map(|a| a.into_string().map_err(|_| WireError::ConfigUnavailable))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut input = argv.into_iter();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut subcmd_flags = false;
+    let mut input = argv.iter();
     while let Some(arg) = input.next() {
-        let is_global = [
-            "--home",
-            "--config",
-            "--format",
-            "--json",
-            "--dry-run",
-            "--confirm",
-        ]
-        .contains(&arg.as_str());
-        if is_global && (!args.is_empty() && !subcmd_flags) {
-            args.push(arg);
-            args.extend(input);
-            break;
-        }
-        if is_global && !seen.insert(arg.clone()) {
-            return Err(WireError::DuplicateArgument.into());
-        }
+        if flags.take(arg, &mut input)? { continue; }
         match arg.as_str() {
-            "--home" => {
-                home = Some(PathBuf::from(
-                    input.next().ok_or(WireError::InvalidKnobValue)?,
-                ))
+            "--home" | "--config" => {
+                if !flags.seen.insert(arg.clone()) { return Err(WireError::DuplicateArgument.into()); }
+                let path = Some(PathBuf::from(input.next().ok_or(WireError::InvalidKnobValue)?));
+                if arg == "--home" { home = path; } else { config = path; }
             }
-            "--config" => {
-                config = Some(PathBuf::from(
-                    input.next().ok_or(WireError::InvalidKnobValue)?,
-                ))
-            }
-            "--format" => {
-                options.format = match input.next().as_deref() {
-                    Some("compact") => OutputFormat::Compact,
-                    Some("json") => OutputFormat::Json,
-                    _ => return invalid(),
-                }
-            }
-            "--json" => options.format = OutputFormat::Json,
-            "--dry-run" => options.dry_run = true,
-            "--confirm" => options.confirm = true,
-            "--" => {
-                args.extend(input);
-                break;
-            }
+            "--" => { args.extend(input.cloned()); break; }
             _ => {
-                if args.is_empty()
-                    && [
-                        "q", "m", "guide", "schema", "status", "config", "show", "validate",
-                    ]
-                    .contains(&arg.as_str())
-                {
-                    subcmd_flags = true;
-                    args.push(arg);
-                } else if subcmd_flags {
-                    args.push(arg);
-                } else {
-                    args.push(arg);
-                    args.extend(input);
+                args.push(arg.clone());
+                if !matches!(args.first().map(String::as_str), Some("q" | "m" | "guide" | "schema" | "status" | "config" | "show" | "validate")) {
+                    args.extend(input.cloned());
                     break;
                 }
             }
@@ -104,17 +72,10 @@ fn parse_cli() -> Result<Cli, ShellError> {
     }
     let home = home.ok_or(WireError::ConfigUnavailable)?;
     home.to_str().ok_or(WireError::ConfigUnavailable)?;
-    if let Some(path) = &config {
-        path.to_str().ok_or(WireError::ConfigUnavailable)?;
-    }
-    Ok(Cli {
-        home,
-        config,
-        options,
-        args,
-    })
+    Ok((ConfigPaths::new(home, config), flags, args))
 }
 fn text_args(
+    flags: &mut Flags,
     input: &[String],
     positional: &[&str],
     allowed: &[&str],
@@ -123,15 +84,13 @@ fn text_args(
     let mut values = input.iter();
     let mut index = 0;
     while let Some(value) = values.next() {
+        if flags.take(value, &mut values)? { continue; }
         let (key, value) = if let Some(key) = value.strip_prefix("--") {
             let key = key.replace('-', "_");
             if !allowed.contains(&key.as_str()) {
                 return Err(WireError::UnknownField.into());
             }
-            (
-                key,
-                values.next().ok_or(WireError::InvalidKnobValue)?.clone(),
-            )
+            (key, values.next().ok_or(WireError::InvalidKnobValue)?.clone())
         } else {
             let key = positional.get(index).ok_or(WireError::InvalidKnobValue)?;
             index += 1;
@@ -156,42 +115,33 @@ fn string_knob(address: &KnobAddress) -> bool {
     )
 }
 fn statement(op: &str, values: BTreeMap<String, String>) -> Result<Query, ShellError> {
+    if values.contains_key("efforts") && values.contains_key("reasoning") { return Err(WireError::DuplicateArgument.into()); }
     let mut args = BTreeMap::new();
     for (key, value) in values {
-        let typed = [
-            "path",
-            "signers",
-            "entry",
-            "args",
-            "env",
-            "timeout_seconds",
-            "enabled",
-            "level",
-        ]
-        .contains(&key.as_str());
-        args.insert(
-            key,
-            if typed {
-                json_ccj::parse(value.as_bytes())?
-            } else {
-                Value::String(value)
-            },
-        );
+        let v = match key.as_str() {
+            "path" | "signers" | "entry" | "args" | "env" | "timeout_seconds" | "enabled" | "level" => json_ccj::parse(value.as_bytes())?,
+            "tiers" | "efforts" | "reasoning" => {
+                let words: Vec<_> = value.split(',').collect();
+                if words.iter().any(|s| s.is_empty()) { return invalid(); }
+                json!(words)
+            }
+            "context_window" if value.bytes().all(|b| b.is_ascii_digit()) =>
+                Value::from(value.parse::<u64>().ok().filter(|n| *n > 0).ok_or(WireError::InvalidKnobValue)?),
+            "context_window" => return invalid(),
+            _ => Value::String(value),
+        };
+        args.insert(key, v);
     }
     if op == "set_env" {
         let address = match (args.get("knob"), args.get("path")) {
             (Some(k), None) => parse_knob_string(k.as_str().ok_or(WireError::InvalidKnobValue)?)?,
             (None, Some(p)) => parse_knob_path(
-                &serde_json::from_value::<Vec<String>>(p.clone())
-                    .map_err(|_| WireError::InvalidKnobValue)?,
+                &serde_json::from_value::<Vec<String>>(p.clone()).map_err(|_| WireError::InvalidKnobValue)?,
             )?,
             (Some(_), Some(_)) => return Err(WireError::DuplicateArgument.into()),
             _ => return invalid(),
         };
-        let value = args
-            .get("value")
-            .and_then(Value::as_str)
-            .ok_or(WireError::InvalidKnobValue)?;
+        let value = args.get("value").and_then(Value::as_str).ok_or(WireError::InvalidKnobValue)?;
         let value = if string_knob(&address) {
             Value::String(value.into())
         } else {
@@ -201,14 +151,8 @@ fn statement(op: &str, values: BTreeMap<String, String>) -> Result<Query, ShellE
         args.insert("value".into(), value);
     }
     if op == "set_top" {
-        let key = args
-            .get("key")
-            .and_then(Value::as_str)
-            .ok_or(WireError::InvalidKnobValue)?;
-        let value = args
-            .get("value")
-            .and_then(Value::as_str)
-            .ok_or(WireError::InvalidKnobValue)?;
+        let key = args.get("key").and_then(Value::as_str).ok_or(WireError::InvalidKnobValue)?;
+        let value = args.get("value").and_then(Value::as_str).ok_or(WireError::InvalidKnobValue)?;
         let value = if [
             "default_agents",
             "allowed_sources",
@@ -217,192 +161,85 @@ fn statement(op: &str, values: BTreeMap<String, String>) -> Result<Query, ShellE
             "audit_registries",
             "execution",
             "script_interpreters",
-        ]
-        .contains(&key)
-        {
+        ].contains(&key) {
             json_ccj::parse(value.as_bytes())?
         } else {
             json!(value)
         };
         args.insert("value".into(), value);
     }
-    Ok(Query {
-        statements: vec![Statement {
-            operation: op.into(),
-            args: args
-                .into_iter()
-                .map(|(key, value)| Argument {
-                    key: Some(key),
-                    value,
-                })
-                .collect(),
-            fields: vec![],
-        }],
-    })
+    let args = args.into_iter().map(|(key, value)| Argument { key: Some(key), value }).collect();
+    Ok(Query { statements: vec![Statement { operation: op.into(), args, fields: vec![] }] })
 }
-fn adapt(args: &[String]) -> Result<(Query, bool), ShellError> {
-    let (command, tail) = args.split_first().ok_or(WireError::QuerySyntax)?;
-    let mut tail = tail;
-    let (op, positional, allowed): (&str, &[&str], &[&str]) = match command.as_str() {
-        "guide" | "help" | "--help" | "-h" => ("guide", &[], &["topic"]),
-        "schema" => ("schema", &[], &[]),
-        "status" | "validate" => ("status", &[], &[]),
-        "show" | "config" => ("config", &[], &[]),
-        "get" => ("env_effective", &["knob"], &["knob", "path"]),
-        "set" => ("set_top", &["key", "value"], &["key", "value"]),
-        "unset" => ("unset_top", &["key"], &["key"]),
-        "env" => {
-            let action = tail.first().map(String::as_str).unwrap_or("show");
-            if !tail.is_empty() {
-                tail = tail.get(1..).ok_or(WireError::QuerySyntax)?;
-            }
-            match action {
-                "show" | "get" => ("env_effective", &["knob"], &["knob", "path"]),
-                "configured" => ("env_configured", &["knob"], &["knob", "path"]),
-                "set" => ("set_env", &["knob", "value"], &["knob", "path", "value"]),
-                "unset" => ("unset_env", &["knob"], &["knob", "path"]),
-                _ => return invalid(),
-            }
+fn adapt(args: &[String], flags: &mut Flags) -> Result<(Query, bool), ShellError> {
+    let (cmd, mut tail) = args.split_first().ok_or(WireError::QuerySyntax)?;
+    if let [dsl] = tail && matches!(cmd.as_str(), "q" | "m") {
+        return Ok((agentquery::parse(dsl)?, cmd == "m"));
+    }
+    let action = if matches!(cmd.as_str(), "env" | "source-signers" | "runtime" | "provider" | "credential-store") {
+        if let Some((a, rest)) = tail.split_first() { tail = rest; a.as_str() }
+        else { match cmd.as_str() { "env" => "show", "credential-store" => "get", _ => "list" } }
+    } else { "" };
+    let (op, positional, allowed) = match (cmd.as_str(), action) {
+        ("guide" | "help" | "--help" | "-h", _) | ("runtime", "guide") => ("guide", "", "topic"),
+        ("schema", _) => ("schema", "", ""),
+        ("status" | "validate", _) => ("status", "", ""),
+        ("show" | "config", _) => ("config", "", ""),
+        ("get", _) | ("env", "show" | "get") => ("env_effective", "knob", "knob path"),
+        ("set", _) => ("set_top", "key value", "key value"),
+        ("unset", _) => ("unset_top", "key", "key"),
+        ("env", "configured") => ("env_configured", "knob", "knob path"),
+        ("env", "set") => ("set_env", "knob value", "knob path value"),
+        ("env", "unset") => ("unset_env", "knob", "knob path"),
+        ("source-signers", "list") => ("source_signers", "", ""),
+        ("source-signers", "get") => ("get_source_signers", "source", "source"),
+        ("source-signers", "set") => ("set_source_signers", "source signers", "source signers"),
+        ("source-signers", "unset") => ("unset_source_signer", "source", "source"),
+        ("runtime", "list") => ("runtimes", "", ""),
+        ("runtime", "set") => ("set_runtime", "harness", "harness enabled binary credential_store notes"),
+        ("runtime", "enable") => ("enable_runtime", "harness", "harness"),
+        ("runtime", "disable") => ("disable_runtime", "harness", "harness"),
+        ("runtime", "unset") => ("unset_runtime", "harness", "harness"),
+        ("runtime", "add-model") => ("add_runtime_model", "harness id", "harness id tiers efforts reasoning recommended context_window vendor notes"),
+        ("runtime", "remove-model") => ("remove_runtime_model", "harness id", "harness id vendor"),
+        ("provider", "list") => ("providers", "", ""),
+        ("provider", "set") => ("set_provider", "role executable", "role executable entry args timeout_seconds env enabled"),
+        ("provider", "unset") => ("unset_provider", "role", "role"),
+        ("credential-store", "get") => {
+            let values = text_args(flags, tail, &["harness", "profile"], &["harness", "profile"])?;
+            let harness = values.get("harness").ok_or(WireError::InvalidKnobValue)?;
+            let profile = values.get("profile").map(String::as_str).unwrap_or("*");
+            let path = json!(["credential_store", profile, harness]).to_string();
+            return Ok((statement("env_effective", BTreeMap::from([("path".into(), path)]))?, false));
         }
-        "source-signers" => {
-            let action = tail.first().map(String::as_str).unwrap_or("list");
-            if !tail.is_empty() {
-                tail = tail.get(1..).ok_or(WireError::QuerySyntax)?;
-            }
-            match action {
-                "list" => ("source_signers", &[], &[]),
-                "get" => ("get_source_signers", &["source"], &["source"]),
-                "set" => (
-                    "set_source_signers",
-                    &["source", "signers"],
-                    &["source", "signers"],
-                ),
-                "unset" => ("unset_source_signer", &["source"], &["source"]),
-                _ => return invalid(),
-            }
-        }
-        "runtime" => {
-            let action = tail.first().map(String::as_str).unwrap_or("list");
-            if !tail.is_empty() {
-                tail = tail.get(1..).ok_or(WireError::QuerySyntax)?;
-            }
-            match action {
-                "list" => ("runtimes", &[], &[]),
-                "guide" => ("guide", &[], &[]),
-                "set" => (
-                    "set_runtime",
-                    &["harness"],
-                    &["harness", "enabled", "binary", "credential_store", "notes"],
-                ),
-                "enable" => ("enable_runtime", &["harness"], &["harness"]),
-                "disable" => ("disable_runtime", &["harness"], &["harness"]),
-                "unset" => ("unset_runtime", &["harness"], &["harness"]),
-                _ => return invalid(),
-            }
-        }
-        "provider" => {
-            let action = tail.first().map(String::as_str).unwrap_or("list");
-            if !tail.is_empty() {
-                tail = tail.get(1..).ok_or(WireError::QuerySyntax)?;
-            }
-            match action {
-                "list" => ("providers", &[], &[]),
-                "set" => (
-                    "set_provider",
-                    &["role", "executable"],
-                    &[
-                        "role",
-                        "executable",
-                        "entry",
-                        "args",
-                        "timeout_seconds",
-                        "env",
-                        "enabled",
-                    ],
-                ),
-                "unset" => ("unset_provider", &["role"], &["role"]),
-                _ => return invalid(),
-            }
-        }
-        "credential-store" => {
-            let action = tail.first().map(String::as_str).unwrap_or("get");
-            if !tail.is_empty() {
-                tail = tail.get(1..).ok_or(WireError::QuerySyntax)?;
-            }
-            if action == "get" {
-                let values = text_args(tail, &["harness", "profile"], &["harness", "profile"])?;
-                let harness = values.get("harness").ok_or(WireError::InvalidKnobValue)?;
-                let profile = values.get("profile").map(String::as_str).unwrap_or("*");
-                return Ok((
-                    statement(
-                        "env_effective",
-                        BTreeMap::from([(
-                            "path".into(),
-                            json!(["credential_store", profile, harness]).to_string(),
-                        )]),
-                    )?,
-                    false,
-                ));
-            }
-            match action {
-                "set" => (
-                    "set_credential_store",
-                    &["harness", "store", "profile"],
-                    &["harness", "store", "profile"],
-                ),
-                "unset" => (
-                    "unset_credential_store",
-                    &["harness", "profile"],
-                    &["harness", "profile"],
-                ),
-                _ => return invalid(),
-            }
-        }
-        "startup-verification" => ("set_startup_verification", &["level"], &["level"]),
-        _ => return Err(WireError::UnknownKnob.into()),
+        ("credential-store", "set") => ("set_credential_store", "harness store profile", "harness store profile"),
+        ("credential-store", "unset") => ("unset_credential_store", "harness profile", "harness profile"),
+        ("startup-verification", _) => ("set_startup_verification", "level", "level"),
+        (_, "") => return Err(WireError::UnknownKnob.into()),
+        _ => return invalid(),
     };
-    let values = text_args(tail, positional, allowed)?;
-    let mutation = op.starts_with("set_")
-        || op.starts_with("unset_")
-        || op.ends_with("_runtime") && op != "runtimes";
-    Ok((statement(op, values)?, mutation))
+    let values = text_args(flags, tail, &positional.split_whitespace().collect::<Vec<_>>(), &allowed.split_whitespace().collect::<Vec<_>>())?;
+    Ok((statement(op, values)?, is_mutation_op(op)?))
 }
 fn run() -> anyhow::Result<()> {
-    let cli = parse_cli()?;
-    if matches!(cli.args.as_slice(), [arg] if arg == "--version" || arg == "version") {
-        writeln!(
-            io::stdout().lock(),
-            "haligward-configurator {}",
-            env!("CARGO_PKG_VERSION")
-        )?;
+    let (paths, mut flags, args) = parse_cli()?;
+    if matches!(args.as_slice(), [arg] if arg == "--version" || arg == "version") {
+        writeln!(io::stdout().lock(), "haligward-configurator {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(());
     }
-    let api = AgentApi::new(ConfigStore::new(ConfigPaths::new(cli.home, cli.config)));
-    let value = match cli.args.as_slice() {
-        [command, dsl] if command == "q" || command == "m" => {
-            api.execute(dsl, command == "m", cli.options)?
-        }
-        [] => api.guide()?,
-        args => {
-            let (query, mutation) = adapt(args)?;
-            api.execute_query(&query, mutation, cli.options)?
-        }
+    let api = AgentApi::new(ConfigStore::new(paths));
+    let output = if args.is_empty() { api.render(&api.guide()?, flags.options.format)? } else {
+        let (query, mutation) = adapt(&args, &mut flags)?;
+        api.execute_rendered(&query, mutation, flags.options)?.1
     };
-    writeln!(
-        io::stdout().lock(),
-        "{}",
-        api.render(&value, cli.options.format)?
-    )?;
+    writeln!(io::stdout().lock(), "{output}")?;
     Ok(())
 }
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            if error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
-            {
+            if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) {
                 return ExitCode::SUCCESS;
             }
             if let Some(error) = error.downcast_ref::<ShellError>() {

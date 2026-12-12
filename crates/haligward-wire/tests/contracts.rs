@@ -1739,3 +1739,70 @@ fn legacy_empty_commands_array_declares_nothing() -> TestResult {
     assert_eq!(SkillRuntimeSpec::parse(ManifestSource::AgentSkill, &bytes(&declared)?)?.commands.len(), 1);
     Ok(())
 }
+
+#[test]
+fn operator_catalog_spans_roundtrip_and_empty_unlink() -> TestResult {
+    use haligward_wire::catalog_toml::*;
+    let manual = r#"# operator
+schema_version = 1
+[[effort_scale]]
+name = "custom#scale"
+[vendors.example.models."manual"]
+effort = { support = "none" } # retain
+"#;
+    let mut row = OperatorModelUpsert {
+        vendor: "example".into(), id: "future.v2".into(), description: "text #1".into(),
+        systems: vec!["codex".into(), "claude-code".into()], accepts: vec!["low".into(), "high".into()],
+        recommended: Some("high".into()), context_window: Some(200000),
+    };
+    let text = upsert_operator_model(Some(manual), &row)?;
+    assert!(text.starts_with(manual));
+    assert_eq!(upsert_operator_model(Some(&text), &row)?, text);
+    let multiline = text.replace(r#"["codex","claude-code"]"#, "[\n'codex', # first\n'claude-code' # last\n]");
+    let edited = upsert_operator_model(Some(&multiline), &row)?;
+    assert!(edited.contains("# first\n# last\n"));
+    assert_eq!(upsert_operator_model(Some(&edited), &row)?, edited);
+    assert!(parse_operator_models(&text)?.first().is_some_and(|r| r.has_effort_only && !r.has_systems));
+    assert_eq!(remove_operator_model_full(&text, "example", "manual")?.as_deref(), Some(text.as_str()));
+    let one = remove_operator_model_system(&text, "example", &row.id, "codex")?.ok_or("missing")?;
+    assert_eq!(parse_operator_models(&one)?.last().ok_or("row")?.systems, ["claude-code"]);
+    assert_eq!(remove_operator_model_full(&one, "example", &row.id)?.as_deref(), Some(manual));
+    row.systems.truncate(1);
+    row.context_window = None;
+    let updated = upsert_operator_model(Some(&text), &row)?;
+    assert!(updated.contains("context_window = 200000"));
+    let plain = upsert_operator_model(None, &row)?;
+    assert_eq!(remove_operator_model_system(&plain, "example", &row.id, "codex")?, None);
+    for bad in ["", "schema_version = 2", "schema_version = 1\n[broken", "schema_version=1\nx=[1,,2]", "schema_version=1\n[vendors.openai]\n",
+        "schema_version = 1\n[vendors.openai.models]\nfoo = { systems = [\"codex\"] }\n", "schema_version = 1\n[vendors.openai.models.\"x\".extra]\na = 1\n"] {
+        assert!(upsert_operator_model(Some(bad), &row).is_err() && parse_operator_models(bad).is_err());
+    }
+    let nested = "schema_version = 1\n[vendors.moonshot]\n[vendors.moonshot.models.\"kimi-c\"]\ndescription = \"custom\"\nsystems = [\"kimi\"]\n[vendors.moonshot.models.\"kimi-c\".effort]\nsupport = \"none\"\n# keep\n";
+    let parsed = parse_operator_models(nested)?;
+    assert_eq!(parsed[0].effort_support.as_deref(), Some("none"));
+    let updated_nested = upsert_operator_model(Some(nested), &OperatorModelUpsert {
+        vendor: "moonshot".into(), id: "kimi-c".into(), description: "kimi-c".into(),
+        systems: vec!["kimi".into()], accepts: vec!["low".into()], recommended: Some("low".into()), context_window: None,
+    })?;
+    assert!(!updated_nested.contains(".effort]") && updated_nested.contains("description = \"custom\"") && updated_nested.contains("# keep"));
+    let removed_nested = remove_operator_model_full(nested, "moonshot", "kimi-c")?.ok_or("comment")?;
+    assert!(!removed_nested.contains("vendors.moonshot") && !removed_nested.contains("kimi-c") && removed_nested.contains("# keep"));
+    assert_eq!(remove_operator_model_full(&nested.replace("# keep\n", ""), "moonshot", "kimi-c")?, None);
+    assert!(upsert_operator_model(Some(&format!("schema_version=1\n#{}", "x".repeat(1_048_540))), &row).is_err());
+    Ok(())
+}
+#[test]
+fn model_vocabulary_provider_alias_and_complete_render_budget() -> TestResult {
+    use agentquery::{OutputFormat::*, render_output_fields};
+    assert_eq!(parse_provider_system("claude-code")?, Harness::ClaudeCode);
+    assert!(Harness::parse("claude-code").is_err());
+    for m in [json!({"id":"m","tiers":["mid","mid"]}), json!({"id":"m","reasoning":["high","high"]})] {
+        assert!(haligward_wire::config::validate_runtime(&json!({"allowed_models":[m]})).is_err());
+    }
+    haligward_wire::config::validate_runtime(&json!({"allowed_models":[{"id":"m","reasoning":["none","high"]}]}))?;
+    assert_eq!(render_output_fields(&json!([{"ok":true},{"path":"p"}]), Compact, &[])?, "ok,path\ntrue,\n,p\n");
+    let large = json!([{"a":"a".repeat(530000)},{"b":"b".repeat(530000)}]);
+    for format in [Json, Compact] { assert!(render_output_fields(&large, format, &[]).is_err()); }
+    assert!(render_output_fields(&json!([{"v":"\"".repeat(530000)}]), Compact, &[]).is_err());
+    Ok(())
+}

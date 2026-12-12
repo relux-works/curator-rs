@@ -212,17 +212,13 @@ pub struct HomePlanRequest {
 #[serde(deny_unknown_fields)]
 pub struct HomePlanResult { pub protocol: String, pub harness: String, pub op: String, pub result: Value }
 pub fn valid_env_key(key: &str) -> bool {
-    key.as_bytes()
-        .first()
-        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    key.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
         && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 fn safe_launch_env(key: &str, value: &str) -> bool {
     valid_env_key(key)
         && !value.contains('\0')
-        && !["DYLD_", "LD_", "HALIGWARD_", "ARCHON_", "CURATOR_"]
-            .iter()
-            .any(|p| key.starts_with(p))
+        && !["DYLD_", "LD_", "HALIGWARD_", "ARCHON_", "CURATOR_"].iter().any(|p| key.starts_with(p))
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,8 +299,7 @@ pub fn valid_attachment_slot(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
         && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 pub fn has_ascii_control(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
@@ -325,35 +320,25 @@ impl AttachmentEntry {
             || e.trim() != e
             || e.chars().count() > 512
             || e.chars().any(|c| c.is_control() || ";&|`$<>\"'*?[]{}()!".contains(c))
-            || e.split('/').any(|s| s == "..")
-        {
+            || e.split('/').any(|s| s == "..") {
             return Err(WireError::InvalidProviderExecutable);
         }
         if !(1..=15).contains(&self.effective_timeout_seconds()) {
             return Err(WireError::ProviderTimeoutOutOfBounds);
         }
         if let Some(args) = &self.args
-            && (args.len() > 64 || args.iter().any(|a| a.contains('\0')))
-        {
+            && (args.len() > 64 || args.iter().any(|a| a.contains('\0'))) {
             return Err(WireError::InvalidKnobValue);
         }
         if self.allowed_env_keys.len() > 64
             || self.allowed_env_keys.iter().any(|k| !valid_env_key(k))
-            || self
-                .allowed_env_keys
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != self.allowed_env_keys.len()
-        {
+            || self.allowed_env_keys.iter().collect::<std::collections::BTreeSet<_>>().len()
+                != self.allowed_env_keys.len() {
             return Err(WireError::InvalidKnobValue);
         }
         let ingress = self.ingress_args_slice();
         if ingress.len() > 16
-            || ingress
-                .iter()
-                .any(|a| a.len() > 256 || has_ascii_control(a))
-        {
+            || ingress.iter().any(|a| a.len() > 256 || has_ascii_control(a)) {
             return Err(WireError::InvalidKnobValue);
         }
         Ok(())
@@ -368,21 +353,18 @@ impl ProviderEntry {
             || e.trim() != e
             || e.chars().count() > 512
             || e.chars().any(|c| c.is_control() || ";&|`$<>\"'*?[]{}()!".contains(c))
-            || e.split('/').any(|s| s == "..")
-        {
+            || e.split('/').any(|s| s == "..") {
             return Err(WireError::InvalidProviderExecutable);
         }
         let timeout_u32 = u32::try_from(self.effective_timeout_seconds())
             .map_err(|_| WireError::ProviderTimeoutOutOfBounds)?;
         haligward_core::homes_txn::validate_provider_timeout(timeout_u32)?;
         if let Some(args) = &self.args
-            && (args.len() > 64 || args.iter().any(|a| a.contains('\0')))
-        {
+            && (args.len() > 64 || args.iter().any(|a| a.contains('\0'))) {
             return Err(WireError::InvalidKnobValue);
         }
         if let Some(env) = &self.env
-            && (env.len() > 64 || env.iter().any(|(k, v)| !valid_env_key(k) || v.contains('\0')))
-        {
+            && (env.len() > 64 || env.iter().any(|(k, v)| !valid_env_key(k) || v.contains('\0'))) {
             return Err(WireError::InvalidKnobValue);
         }
         Ok(())
@@ -412,13 +394,9 @@ impl LaunchSpec {
         if self.permissions.as_deref().is_some_and(|s| !["", "native", "yolo"].contains(&s))
             || self.backend.as_deref().is_some_and(|s| !["", "native", "tmux"].contains(&s))
             || self.mode.as_deref().is_some_and(|s| !["", "interactive", "headless"].contains(&s))
-            || self
-                .interactive_delivery
-                .as_deref()
-                .is_some_and(|s| !["auto", "wait_only"].contains(&s))
+            || self.interactive_delivery.as_deref().is_some_and(|s| !["auto", "wait_only"].contains(&s))
             || (self.mode.as_deref() == Some("headless")
-                && self.backend.as_deref().is_some_and(|s| !s.is_empty()))
-        {
+                && self.backend.as_deref().is_some_and(|s| !s.is_empty())) {
             return Err(WireError::InvalidKnobValue);
         }
         for s in [&self.model, &self.effort, &self.resume, &self.mode].into_iter().flatten() {
@@ -427,8 +405,7 @@ impl LaunchSpec {
             }
         }
         if let Some(extra) = &self.extra_args
-            && extra.iter().any(|s| has_ascii_control(s))
-        {
+            && extra.iter().any(|s| has_ascii_control(s)) {
             return Err(WireError::InvalidKnobValue);
         }
         if let Some(attachments) = &self.attachments {
@@ -442,8 +419,7 @@ impl LaunchSpec {
                     || att.params.len() > 16
                     || att.params.iter().any(|(k, v)| {
                         !valid_attachment_slot(k) || v.len() > 512 || has_ascii_control(v)
-                    })
-                {
+                    }) {
                     return Err(WireError::InvalidKnobValue);
                 }
             }
@@ -461,13 +437,15 @@ impl RuntimeSnapshot {
             return Err(WireError::InvalidKnobValue);
         }
         if let Some(s) = &value.started_at
-            && !s.is_empty()
-        {
+            && !s.is_empty() {
             time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
                 .map_err(|_| WireError::InvalidKnobValue)?;
         }
         Ok(value)
     }
+}
+pub fn parse_provider_system(s: &str) -> Result<Harness> {
+    if s == "claude-code" { Ok(Harness::ClaudeCode) } else { Harness::parse(s) }
 }
 impl LaunchCompileResult {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -475,25 +453,15 @@ impl LaunchCompileResult {
         if value.protocol != RUNTIME_PROVIDER_PROTOCOL || value.binary.is_empty() {
             return Err(WireError::ProviderInvalidResponse);
         }
-        Harness::parse(&value.system)?;
+        parse_provider_system(&value.system)?;
         if value.binary.contains('\0')
-            || value
-                .argv
-                .as_ref()
-                .is_some_and(|args| args.iter().any(|a| a.contains('\0')))
+            || value.argv.as_ref().is_some_and(|args| args.iter().any(|a| a.contains('\0')))
             || value.env.as_ref().is_some_and(|env| {
-                env.iter()
-                    .any(|e| !e.split_once('=').is_some_and(|(k, v)| safe_launch_env(k, v)))
+                env.iter().any(|e| !e.split_once('=').is_some_and(|(k, v)| safe_launch_env(k, v)))
             })
-            || value
-                .env_overlay
-                .as_ref()
-                .is_some_and(|env| env.iter().any(|(k, v)| !safe_launch_env(k, v)))
-            || value
-                .home
-                .as_ref()
-                .is_some_and(|home| !std::path::Path::new(home).is_absolute() || home.contains('\0'))
-        {
+            || value.env_overlay.as_ref().is_some_and(|env| env.iter().any(|(k, v)| !safe_launch_env(k, v)))
+            || value.home.as_ref()
+                .is_some_and(|home| !std::path::Path::new(home).is_absolute() || home.contains('\0')) {
             return Err(WireError::ProviderInvalidResponse);
         }
         Ok(value)
@@ -658,8 +626,7 @@ impl SkillRuntimeExecRequest {
         self.capabilities.validate()?;
         if self.args.len() > 64
             || self.args.iter().chain(self.env.values()).any(|s| s.contains('\0'))
-            || self.env.keys().any(|k| !self.capabilities.env_read.contains(k))
-        {
+            || self.env.keys().any(|k| !self.capabilities.env_read.contains(k)) {
             return Err(WireError::InvalidKnobValue);
         }
         Ok(())
@@ -686,8 +653,7 @@ impl SkillRuntimeErrorBody {
         let refusals = [UnsupportedExecutableSkill, SkillCapabilityDenied, SkillExecBoundsExceeded];
         let refusals = refusals.into_iter().chain([PathEscapeRefused, PublicationPreimageMismatch]);
         refusals.chain([InvalidKnobValue, InvalidProviderExecutable, ProviderTimeoutOutOfBounds])
-            .find(|e| e.code() == self.code)
-            .unwrap_or(ProviderInvalidResponse)
+            .find(|e| e.code() == self.code).unwrap_or(ProviderInvalidResponse)
     }
 }
 /// Skill env keys: loader, shell-startup, interpreter-option and control variables are never
@@ -697,4 +663,27 @@ pub fn validate_skill_env_key(key: &str) -> bool {
         "PS4", "CDPATH", "GLOBIGNORE", "GCONV_PATH", "LOCPATH", "NLSPATH", "RUBYOPT", "NODE_OPTIONS"];
     const PREFIXES: [&str; 7] = ["LD_", "DYLD_", "HALIGWARD_", "ARCHON_", "CURATOR_", "PYTHON", "PERL5"];
     valid_env_key(key) && !EXACT.contains(&key) && !PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// The replaceable provider owns the compiled model vocabulary.
+#[derive(Debug, Deserialize)]
+pub struct ModelCatalogCap {
+    pub schema_version: u64, pub effort_order: Vec<String>, pub vendors: Value,
+    pub compiled_models: Vec<CompiledModel>, pub runtime_declarations: Vec<RuntimeDeclaration>,
+}
+pub type CompiledCatalog = ModelCatalogCap;
+#[derive(Debug, Deserialize)]
+pub struct CompiledModel {
+    pub vendor: String, #[serde(alias="model", alias="model_id")] pub id: String,
+    #[serde(default)] pub alias_of: String,
+    #[serde(default)] pub systems: Vec<String>, #[serde(default)] pub aliases: Vec<String>,
+    #[serde(default)] pub context_window: u64, #[serde(default)] pub effort: Value,
+    #[serde(default)] pub effort_support: Option<String>,
+    #[serde(default)] pub vocabulary: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+pub struct RuntimeDeclaration {
+    pub vendor: String, pub system: String,
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub models: Vec<CompiledModel>,
 }

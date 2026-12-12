@@ -448,3 +448,42 @@ fn skill_runtime_role_script_interpreters_and_user_locks() -> TestResult {
     f.refused(&["status"], "unknown_field")?;
     Ok(())
 }
+
+#[test]
+fn model_raw_argv_flag_positions_types_confirmation_and_redaction() -> TestResult {
+    let f = Fixture::new()?;
+    fs::create_dir_all(f.0.join(".haligward"))?;
+    fs::write(f.config(), serde_json::to_vec(&json!({"schema_version":12,"projects":{},"skills_root":"skills",
+        "providers":{"runtime_provider":{"enabled":false,"executable":"missing","env":{"KEY":"hidden-value"}}}}))?)?;
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_haligward-configurator"));
+        for prefix in ["HALIGWARD", "ARCHON", "CURATOR"] {
+            for key in ["HOME","CONFIG","SYSTEM_CONFIG","RUNTIME_PROVIDER"] { cmd.env_remove(format!("{prefix}_{key}")); }
+        }
+        cmd.env("HOME", &f.0).args(args).output()
+    };
+    let add = ["runtime","add-model","claude","future","--tiers","fast,mid","--efforts","low,high",
+        "--recommended","high","--context-window","250000","--notes","--dry-run"];
+    let out = run(&[&add[..], &["--dry-run","--format","json"]].concat())?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let data: Value = serde_json::from_slice(&out.stdout)?;
+    assert!(!data.to_string().contains("hidden-value"));
+    let m = data.pointer("/config/runtimes/claude_code/allowed_models/0").ok_or("model")?;
+    assert_eq!(m, &json!({"id":"future","tiers":["fast","mid"],"reasoning":["low","high"],"notes":"--dry-run"}));
+    assert!(data.get("catalog_toml").and_then(Value::as_str).is_some_and(|s| s.contains("context_window = 250000")));
+    assert!(!f.config().with_file_name("config.json.lock").exists());
+    for extra in [vec!["--dry-run","--dry-run"],vec!["--confirm","--confirm"],vec!["--json","--format","json"],vec!["--reasoning","high"]] {
+        assert!(!run(&[&add[..], extra.as_slice()].concat())?.status.success());
+    }
+    for (k,v) in [("--context-window","0"),("--context-window","+1"),("--tiers","mid,"),("--reasoning","low,,high")] {
+        assert!(!run(&["runtime","add-model","claude","future",k,v])?.status.success());
+    }
+    let out = run(&[&add[..], &["--json"]].concat())?;
+    assert!(out.status.success() && !String::from_utf8(out.stdout)?.contains("catalog_toml"));
+    let rm = ["runtime","remove-model","claude","future"];
+    let denied = run(&rm)?;
+    assert_eq!(serde_json::from_slice::<Value>(&denied.stderr)?.pointer("/error/code"), Some(&json!("confirmation_required")));
+    assert!(run(&[&rm[..], &["--confirm","--format","compact"]].concat())?.status.success());
+    assert!(!f.config().with_file_name("catalog.toml").exists());
+    Ok(())
+}

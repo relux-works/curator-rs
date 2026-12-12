@@ -25,6 +25,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod catalog;
+pub use catalog::ModelEdit;
 pub const SYSTEM_CONFIG_PATH: &str = "/etc/haligward/config.json";
 const SYSTEM_ENV: [&str; 3] = [
     "HALIGWARD_SYSTEM_CONFIG",
@@ -47,7 +49,7 @@ impl ConfigPaths {
             system_config_path: SYSTEM_CONFIG_PATH.into(),
         }
     }
-    fn user_override(&self) -> Option<PathBuf> {
+    pub fn user_override(&self) -> Option<PathBuf> {
         if let Some(path) = &self.config_path {
             return Some(path.clone());
         }
@@ -78,15 +80,12 @@ impl ConfigPaths {
         }
     }
     pub fn write_path(&self) -> PathBuf {
-        self.user_override()
-            .unwrap_or_else(|| self.home_dir.join(".haligward/config.json"))
+        self.user_override().unwrap_or_else(|| self.home_dir.join(".haligward/config.json"))
     }
     pub fn read_paths(&self) -> Vec<PathBuf> {
         match self.user_override() {
             Some(p) => vec![p],
-            None => [".haligward", ".archon", ".curator"]
-                .iter()
-                .map(|p| self.home_dir.join(p).join("config.json"))
+            None => [".haligward", ".archon", ".curator"].iter().map(|p| self.home_dir.join(p).join("config.json"))
                 .collect(),
         }
     }
@@ -98,10 +97,7 @@ impl ConfigPaths {
             SYSTEM_CONFIG_PATH,
             "/etc/archon/config.json",
             "/etc/curator/config.json",
-        ]
-        .iter()
-        .map(PathBuf::from)
-        .collect()
+        ].iter().map(PathBuf::from).collect()
     }
     fn env_system_override(&self) -> Option<PathBuf> {
         for key in SYSTEM_ENV {
@@ -112,9 +108,7 @@ impl ConfigPaths {
         None
     }
     fn managed_parent(&self, parent: &Path) -> bool {
-        [".haligward", ".archon", ".curator"]
-            .iter()
-            .any(|p| parent == self.home_dir.join(p))
+        [".haligward", ".archon", ".curator"].iter().any(|p| parent == self.home_dir.join(p))
     }
 }
 #[derive(Debug, Clone)]
@@ -144,19 +138,14 @@ pub struct EditOutcome {
     pub source_path: PathBuf,
 }
 impl Serialize for EditOutcome {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        let path = self
-            .source_path
-            .to_str()
-            .ok_or_else(|| serde::ser::Error::custom("config_unavailable"))?;
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let path = self.source_path.to_str().ok_or_else(|| serde::ser::Error::custom("config_unavailable"))?;
         json!({"user_raw":redact(self.user_raw.clone()),"effective":redact(self.effective.raw().clone()),"source_path":path}).serialize(serializer)
     }
 }
 #[derive(Debug, Clone)]
 pub enum ConfigOp {
+    Model(ModelEdit),
     SetEnv(KnobAddress, KnobValue),
     UnsetEnv(KnobAddress),
     SetSourceSigners(SourceId, Value),
@@ -185,23 +174,27 @@ pub enum ConfigOp {
     UseProfile(String),
 }
 
+impl ConfigOp {
+    pub(crate) fn changes_provider(&self) -> bool {
+        match self {
+            Self::SetProvider(_, _) | Self::UnsetProvider(_) => true,
+            Self::SetEnv(a, _) | Self::UnsetEnv(a) => matches!(a, KnobAddress::SecurityPosture | KnobAddress::Provider { .. }),
+            Self::SetTop(k, _) | Self::UnsetTop(k) => matches!(k.as_str(), "providers" | "security_posture"),
+            _ => false,
+        }
+    }
+}
 pub fn posture(raw: &Value) -> Posture {
     if raw.get("security_posture").and_then(Value::as_str) == Some("hardened")
         || (raw.get("security_posture").is_none()
-            && raw
-                .get("schema_version")
-                .and_then(Value::as_u64)
-                .is_some_and(|v| v >= 2))
-    {
+            && raw.get("schema_version").and_then(Value::as_u64).is_some_and(|v| v >= 2)) {
         Posture::Hardened
     } else {
         Posture::Permissive
     }
 }
 fn schema(raw: &Value) -> Result<u16> {
-    raw.get("schema_version")
-        .and_then(Value::as_u64)
-        .and_then(|n| u16::try_from(n).ok())
+    raw.get("schema_version").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok())
         .ok_or_else(|| WireError::UnsupportedSchemaVersion.into())
 }
 fn at<'a>(raw: &'a Value, path: &[String]) -> Option<&'a Value> {
@@ -276,32 +269,20 @@ pub(crate) fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<M
         put(&mut raw, &path, at(system, &path).cloned())?;
     }
     let version = schema(user)?.max(if present { schema(system)? } else { 1 });
-    put(
-        &mut raw,
-        &segments(&["schema_version"]),
-        Some(json!(version)),
-    )?;
+    put(&mut raw, &segments(&["schema_version"]), Some(json!(version)))?;
     if version >= 2 {
         let posture_str = match effective_posture {
             Posture::Hardened => "hardened",
             Posture::Permissive => "permissive",
         };
-        put(
-            &mut raw,
-            &segments(&["security_posture"]),
-            Some(json!(posture_str)),
-        )?;
+        put(&mut raw, &segments(&["security_posture"]), Some(json!(posture_str)))?;
         let explicit = raw.pointer("/environments/require_source_signers");
         let required = policy::evaluate_require_signers(
             effective_posture,
             explicit.is_some(),
             explicit.and_then(Value::as_bool).unwrap_or(false),
         )?;
-        put(
-            &mut raw,
-            &segments(&["environments", "require_source_signers"]),
-            Some(json!(required)),
-        )?;
+        put(&mut raw, &segments(&["environments", "require_source_signers"]), Some(json!(required)))?;
     }
     // Resolve old mirror disagreement without changing the lossless user document.
     for index in 0..4 {
@@ -327,22 +308,14 @@ pub(crate) struct LoadedSystemPolicy {
 }
 
 fn system_locks_from(raw: &Value) -> Vec<String> {
-    raw.get("locked")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
+    raw.get("locked").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned)
         .collect()
 }
 
 fn read_trusted_system_file(path: &Path) -> Result<(Option<(Value, String)>, SystemPolicyDecision)> {
     path_text(path)?;
-    match OpenOptions::new()
-        .read(true)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
-        .open(path)
-    {
+    match OpenOptions::new().read(true)
+        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits()).open(path) {
         Err(e) if e.raw_os_error() == Some(nix::libc::ENOENT) => {
             let decision = policy::system_policy_gate(ObservationKind::Absent, false, false)?;
             Ok((None, decision))
@@ -363,8 +336,7 @@ fn read_trusted_system_file(path: &Path) -> Result<(Option<(Value, String)>, Sys
             match decision {
                 SystemPolicyDecision::Trusted => {
                     let mut bytes = Vec::new();
-                    file.take(MAX_SYSTEM_POLICY_BYTES + 1)
-                        .read_to_end(&mut bytes)
+                    file.take(MAX_SYSTEM_POLICY_BYTES + 1).read_to_end(&mut bytes)
                         .map_err(|_| CoreError::PolicyPathUntrusted)?;
                     if bytes.len() as u64 > MAX_SYSTEM_POLICY_BYTES {
                         return Err(CoreError::PolicyPathUntrusted.into());
@@ -389,13 +361,7 @@ pub(crate) fn load_system_policy(
     fixed_paths: &[PathBuf],
     env_override: Option<PathBuf>,
 ) -> Result<LoadedSystemPolicy> {
-    load_system_policy_with_reader(
-        user_raw,
-        fixed_paths,
-        env_override,
-        cfg!(test),
-        read_trusted_system_file,
-    )
+    load_system_policy_with_reader(user_raw, fixed_paths, env_override, cfg!(test), read_trusted_system_file)
 }
 
 fn load_system_policy_with_reader<F>(
@@ -406,14 +372,10 @@ fn load_system_policy_with_reader<F>(
     mut read_policy: F,
 ) -> Result<LoadedSystemPolicy>
 where
-    F: FnMut(&Path) -> Result<(Option<(Value, String)>, SystemPolicyDecision)>,
-{
+    F: FnMut(&Path) -> Result<(Option<(Value, String)>, SystemPolicyDecision)>, {
     let mut preimages = BTreeMap::new();
     let mut system_raw = json!({});
-    let mut selected_path = fixed_paths
-        .first()
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from(SYSTEM_CONFIG_PATH));
+    let mut selected_path = fixed_paths.first().cloned().unwrap_or_else(|| PathBuf::from(SYSTEM_CONFIG_PATH));
     for path in fixed_paths {
         let (loaded, decision) = read_policy(path)?;
         match (decision, loaded) {
@@ -474,16 +436,9 @@ where
 }
 
 pub(crate) fn load_default_system_policy(user_raw: &Value) -> Result<LoadedSystemPolicy> {
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_default();
     let paths = ConfigPaths::new(home, None);
-    load_system_policy(
-        user_raw,
-        &paths.fixed_system_paths(),
-        paths.env_system_override(),
-    )
+    load_system_policy(user_raw, &paths.fixed_system_paths(), paths.env_system_override())
 }
 
 impl ConfigStore {
@@ -545,19 +500,14 @@ impl ConfigStore {
             }
         }
         // Content alone cannot detect a chmod/chown which invalidated system trust.
-        if self
-            .load_effective()
-            .map_err(|_| CoreError::ConfigPreimageChanged)?
-            .preimage_sha256
-            != loaded.preimage_sha256
-        {
+        if self.load_effective().map_err(|_| CoreError::ConfigPreimageChanged)?.preimage_sha256
+            != loaded.preimage_sha256 {
             return Err(CoreError::ConfigPreimageChanged.into());
         }
         Ok(())
     }
     pub fn apply_edit(&self, op: ConfigOp, dry_run: bool) -> Result<EditOutcome> {
-        self.apply_edits(&[(op, dry_run, true)])?
-            .pop()
+        self.apply_edits(&[(op, dry_run, true)], |out, _| Ok(out))?.pop()
             .ok_or_else(|| WireError::InvalidKnobValue.into())
     }
     fn evaluate_chain(
@@ -585,55 +535,66 @@ impl ConfigStore {
         }
         Ok(outcomes)
     }
-    /// Validate a complete chain against one snapshot, then publish its final candidate once.
-    pub(crate) fn apply_edits(&self, edits: &[(ConfigOp, bool, bool)]) -> Result<Vec<EditOutcome>> {
-        let dry_run = edits.first().is_none_or(|(_, dry, _)| *dry);
-        // A batch has one publication boundary; mixing preview and durable statements is ambiguous.
-        if edits.iter().any(|(_, dry, _)| *dry != dry_run) {
-            return Err(WireError::InvalidKnobValue.into());
-        }
-        let initial = self.load_effective()?;
-        let destination = initial
-            .source_path
-            .clone()
-            .unwrap_or_else(|| self.paths.write_path());
+    /// Prepare the exact response before taking the lock. Repeat preparation only on drift.
+    pub(crate) fn apply_edits<T>(&self, edits: &[(ConfigOp, bool, bool)],
+        render: impl Fn(Vec<EditOutcome>, Option<&str>) -> Result<T>) -> Result<T> {
+        let dry = edits.first().is_none_or(|(_, d, _)| *d);
+        if edits.iter().any(|(_, d, _)| *d != dry) { return Err(WireError::InvalidKnobValue.into()); }
+        let mut loaded = self.load_effective()?;
+        let destination = loaded.source_path.clone().unwrap_or_else(|| self.paths.write_path());
         path_text(&destination)?;
-        let parent = destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+        let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
         let managed = self.paths.managed_parent(parent);
         fs_safe::check_config_parent(parent, managed)?;
-        // Pre-validate before creating any managed directory or lock file so refused edits have zero side effects.
-        let initial_outcomes = Self::evaluate_chain(&initial, &destination, edits, dry_run)?;
-        if dry_run || initial_outcomes.is_empty() {
-            return Ok(initial_outcomes);
-        }
-        if managed {
-            fs_safe::ensure_private_dir(parent)?;
-        }
-        fs_safe::check_config_parent(parent, false)?;
-        let mut lock_path = destination.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let _lock = fs_safe::acquire_lock_file(Path::new(&lock_path))?;
-        let (loaded, outcomes) = if self.verify_preimages(&initial).is_ok() {
-            (initial, initial_outcomes)
-        } else {
-            let fresh = self.load_effective()?;
-            let fresh_dest = fresh
-                .source_path
-                .clone()
-                .unwrap_or_else(|| self.paths.write_path());
-            if fresh_dest != destination {
+        let mut lock = destination.as_os_str().to_owned();
+        lock.push(".lock");
+        fs_safe::check_lock_path_readonly(Path::new(&lock))?;
+        let prepare = |initial: &LoadedConfig| -> Result<_> {
+            if initial.source_path.clone().unwrap_or_else(|| self.paths.write_path()) != destination {
                 return Err(CoreError::ConfigPreimageChanged.into());
             }
-            let fresh_outcomes = Self::evaluate_chain(&fresh, &destination, edits, false)?;
-            (fresh, fresh_outcomes)
+            let out = Self::evaluate_chain(initial, &destination, edits, dry)?;
+            let last = out.last().ok_or(WireError::InvalidKnobValue)?.clone();
+            let plan = catalog::Plan::prepare(self, initial, &last, edits)?;
+            let response = render(out, plan.as_ref().and_then(|p| p.new.as_deref()))?;
+            if let Some(plan) = &plan {
+                let final_cfg = LoadedConfig {
+                    user_raw: last.user_raw.clone(), effective: last.effective.clone(),
+                    source_path: Some(destination.clone()), ..initial.clone()
+                };
+                let check_cfg_replay = |cfg: &LoadedConfig, cat: Option<&str>| -> Result<()> {
+                    let replay = Self::evaluate_chain(cfg, &destination, edits, dry)?;
+                    let replay_last = replay.last().ok_or(WireError::InvalidKnobValue)?;
+                    if replay_last.user_raw != last.user_raw || replay_last.effective != last.effective {
+                        return Err(WireError::InvalidKnobValue.into());
+                    }
+                    render(replay, plan.new.as_deref())?;
+                    plan.verify_replay_catalog(cat, edits)
+                };
+                check_cfg_replay(&final_cfg, plan.new.as_deref())?;
+                if initial.user_raw != last.user_raw && plan.catalog_changed() {
+                    if plan.is_catalog_first() {
+                        plan.verify_replay_catalog(plan.new.as_deref(), edits)?;
+                    } else {
+                        check_cfg_replay(&final_cfg, plan.old_catalog())?;
+                    }
+                }
+            }
+            Ok((last, plan, response))
         };
-        if let Some(outcome) = outcomes.last() {
-            self.commit_candidate_locked(&loaded, outcome)?;
+        let mut prepared = prepare(&loaded)?;
+        if dry { return Ok(prepared.2); }
+        if managed { fs_safe::ensure_private_dir(parent)?; }
+        fs_safe::check_config_parent(parent, false)?;
+        let _lock = fs_safe::acquire_lock_file(Path::new(&lock))?;
+        if self.verify_preimages(&loaded).is_err() || prepared.1.as_ref().is_some_and(|p| p.check(&loaded).is_err()) {
+            loaded = self.load_effective()?;
+            prepared = prepare(&loaded)?;
         }
-        Ok(outcomes)
+        let (last, plan, response) = prepared;
+        if let Some(plan) = plan { plan.publish(&loaded, &last)?; }
+        else { self.commit_candidate_locked(&loaded, &last)?; }
+        Ok(response)
     }
     fn commit_candidate_locked(&self, loaded: &LoadedConfig, outcome: &EditOutcome) -> Result<()> {
         let bytes = json_ccj::canonical(&outcome.user_raw)?;
@@ -659,41 +620,23 @@ impl ConfigStore {
         Ok(show_env(loaded.effective.raw(), address))
     }
     pub fn show_source_signers(&self, source: Option<SourceId>) -> Result<Value> {
-        let addr = source
-            .map(|source| KnobAddress::SourceSignersFor { source })
+        let addr = source.map(|source| KnobAddress::SourceSignersFor { source })
             .unwrap_or(KnobAddress::SourceSignersAll);
         self.show_env_effective(Some(&addr))
     }
     pub fn show_runtimes(&self) -> Result<Value> {
-        Ok(self
-            .load_effective()?
-            .effective
-            .raw()
-            .get("runtimes")
-            .cloned()
-            .unwrap_or_else(|| json!({})))
+        Ok(self.load_effective()?.effective.raw().get("runtimes").cloned().unwrap_or_else(|| json!({})))
     }
     pub fn show_providers(&self) -> Result<Value> {
-        Ok(redact(self.load_effective()?.effective.raw().clone())
-            .get("providers")
-            .cloned()
+        Ok(redact(self.load_effective()?.effective.raw().clone()).get("providers").cloned()
             .unwrap_or_else(|| json!({})))
     }
     pub fn show_attachments(&self) -> Result<Value> {
-        Ok(self
-            .load_effective()?
-            .effective
-            .raw()
-            .get("attachments")
-            .cloned()
-            .unwrap_or_else(|| json!({})))
+        Ok(self.load_effective()?.effective.raw().get("attachments").cloned().unwrap_or_else(|| json!({})))
     }
     pub fn show_status(&self) -> Result<Value> {
         let loaded = self.load_effective()?;
-        let destination = loaded
-            .source_path
-            .clone()
-            .unwrap_or_else(|| self.paths.write_path());
+        let destination = loaded.source_path.clone().unwrap_or_else(|| self.paths.write_path());
         let posture_str = match loaded.posture() {
             Posture::Hardened => "hardened",
             Posture::Permissive => "permissive",
@@ -704,8 +647,7 @@ impl ConfigStore {
     }
 }
 pub(crate) fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .ok_or_else(|| CoreError::ConfigUnavailable.into())
+    path.to_str().ok_or_else(|| CoreError::ConfigUnavailable.into())
 }
 pub(crate) fn redact(mut value: Value) -> Value {
     if let Some(map) = value.as_object_mut() {
@@ -729,9 +671,7 @@ pub(crate) fn redact(mut value: Value) -> Value {
 }
 fn show_env(raw: &Value, address: Option<&KnobAddress>) -> Value {
     let raw = redact(raw.clone());
-    let value = address
-        .map(address_path)
-        .map_or_else(|| raw.get("environments"), |p| at(&raw, &p));
+    let value = address.map(address_path).map_or_else(|| raw.get("environments"), |p| at(&raw, &p));
     match value {
         Some(value) => json!({"observation":"present","value":value}),
         None => json!({"observation":"absent"}),
@@ -739,7 +679,8 @@ fn show_env(raw: &Value, address: Option<&KnobAddress>) -> Value {
 }
 fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
     let (address, value) = match op {
-        ConfigOp::UnsetEnv(_)
+        ConfigOp::Model(ModelEdit { remove: true, .. })
+        | ConfigOp::UnsetEnv(_)
         | ConfigOp::UnsetTop(_)
         | ConfigOp::UnsetSourceSigner(_)
         | ConfigOp::UnsetCredentialStore(_, _)
@@ -764,8 +705,7 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
         KnobAddress::SourceSignersFor { .. } => {
             let new = value.as_array().ok_or(WireError::InvalidKnobValue)?;
             new.is_empty()
-                || at(loaded.effective.raw(), &address_path(&address))
-                    .and_then(Value::as_array)
+                || at(loaded.effective.raw(), &address_path(&address)).and_then(Value::as_array)
                     .is_some_and(|old| old.iter().any(|s| !new.contains(s)))
         }
         KnobAddress::Provider { .. } | KnobAddress::Attachment { .. } => {
@@ -858,6 +798,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
         _ => false,
     };
     let (address, mut value) = match op {
+        ConfigOp::Model(edit) => edit.runtime(loaded)?,
         ConfigOp::SetEnv(a, v) => (a, Some(knob_value(v)?)),
         ConfigOp::UnsetEnv(a) => (a, None),
         ConfigOp::SetSourceSigners(source, v) => {
@@ -874,9 +815,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             notes,
         } => {
             let a = KnobAddress::Runtime { harness };
-            let mut entry = at(&raw, &address_path(&a))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let mut entry = at(&raw, &address_path(&a)).cloned().unwrap_or_else(|| json!({}));
             for (k, v) in [
                 ("enabled", enabled.map(Value::Bool)),
                 ("binary", binary.map(Value::String)),
@@ -908,8 +847,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
                 patch
             } else {
                 let mut base = at(&raw, &address_path(&address))
-                    .or_else(|| at(loaded.effective.raw(), &address_path(&address)))
-                    .cloned()
+                    .or_else(|| at(loaded.effective.raw(), &address_path(&address))).cloned()
                     .unwrap_or_else(|| json!({}));
                 let patch_obj = patch.as_object().ok_or(WireError::InvalidKnobValue)?;
                 for (k, v) in patch_obj {
@@ -942,10 +880,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
         parse_knob_value(&address, v.clone())?;
     }
     let path = address_path(&address);
-    let locked = loaded
-        .system_locks
-        .iter()
-        .any(|k| overlaps(&path, &lock_path(k)));
+    let locked = loaded.system_locks.iter().any(|k| overlaps(&path, &lock_path(k)));
     if let KnobAddress::Isolation { profile, .. } = &address {
         knob::validate_isolation_profile_sel(
             if matches!(profile, ProfileSel::Default) {
@@ -958,25 +893,17 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
     }
     let validated = knob::validate_knob_edit(kind(&address), schema(&raw)?, locked, dry_run)?;
     let explicit_store = if runtime_store_written {
-        value
-            .as_ref()
-            .and_then(|v| v.get("credential_store"))
-            .cloned()
+        value.as_ref().and_then(|v| v.get("credential_store")).cloned()
     } else {
         None
     };
     if let KnobAddress::Runtime { harness } = &address
         && explicit_store.is_none()
         && let Some(entry) = value.as_mut()
-        && let Some(authority) = loaded
-            .effective
-            .raw()
-            .pointer(&format!(
+        && let Some(authority) = loaded.effective.raw().pointer(&format!(
                 "/environments/credential_store/*/{}",
                 harness.canonical()
-            ))
-            .cloned()
-    {
+            )).cloned() {
         put(entry, &segments(&["credential_store"]), Some(authority))?;
     }
     if value.is_some() && at(&raw, &path) != value.as_ref() {
@@ -985,11 +912,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
         if promoted != monotone {
             return Err(CoreError::UnsupportedSchemaVersion.into());
         }
-        put(
-            &mut raw,
-            &segments(&["schema_version"]),
-            Some(json!(promoted)),
-        )?;
+        put(&mut raw, &segments(&["schema_version"]), Some(json!(promoted)))?;
     }
     put(&mut raw, &path, value.clone())?;
     // The environment default is authoritative; synchronize its compatibility runtime mirror
@@ -1000,18 +923,12 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             value,
         )),
         KnobAddress::Runtime { harness } => explicit_store.map(|store| {
-            (
-                segments(&["environments", "credential_store", "*", harness.canonical()]),
-                Some(store),
-            )
+            (segments(&["environments", "credential_store", "*", harness.canonical()]), Some(store))
         }),
         _ => None,
     };
     if let Some((path, value)) = mirror {
-        let locked = loaded
-            .system_locks
-            .iter()
-            .any(|k| overlaps(&path, &lock_path(k)));
+        let locked = loaded.system_locks.iter().any(|k| overlaps(&path, &lock_path(k)));
         policy::evaluate_locked_override(locked, at(&loaded.system_raw, &path) == value.as_ref())?;
         put(&mut raw, &path, value)?;
     }
@@ -1045,11 +962,7 @@ fn edit_top(
         knob::validate_knob_edit(KnobKind::AllowedSources, schema(&raw)?, false, dry_run)?;
     let promoted = knob::supported_config_schema_raw(validated);
     if value.is_some() && at(&raw, std::slice::from_ref(&key)) != value.as_ref() {
-        put(
-            &mut raw,
-            &segments(&["schema_version"]),
-            Some(json!(promoted)),
-        )?;
+        put(&mut raw, &segments(&["schema_version"]), Some(json!(promoted)))?;
     }
     put(&mut raw, &[key], value)?;
     Ok(raw)

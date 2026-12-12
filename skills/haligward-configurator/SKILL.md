@@ -5,19 +5,22 @@ description: Inspect and safely manage Haligward machine configuration.
 
 # Haligward Configurator
 
-Start machine administration with `haligward-configurator guide`. The guide
-summarizes the live host, current configuration, and safe next steps.
+Start machine administration with `haligward-configurator guide`.
+Use `haligward-configurator q 'schema()'` to discover operations and arguments.
+Use `haligward-configurator q` for read-only queries and
+`haligward-configurator m` for edits. Preview with `--dry-run`.
+Destructive operations require `--confirm`, including previews.
 
-Discover the API with `haligward-configurator q 'schema()'`. The schema lists
-read operations, fields, projections, presets, mutations, and guide topics.
+Use the operator's normal home and primary config for model changes.
+Keep provider and posture changes in separate batches.
 
-Use `haligward-configurator q` for read-only queries. Queries can be batched
-with semicolons and can select compact or JSON output.
+```sh
+haligward-configurator runtime add-model codex example-model --tiers fast --efforts low,high --dry-run
+haligward-configurator runtime remove-model codex example-model --confirm --dry-run
+```
 
-Use `haligward-configurator m` for machine edits. Preview changes with
-`--dry-run`; destructive unsets require `--confirm`.
+Check the proposed configuration and `catalog_toml` before applying.
+Remove `--dry-run` to apply. If `catalog_commit_incomplete` occurs, rerun
+the same command to complete the update and sync the directory.
 
-For everyday read-only host discovery, use `haligward q 'runtimes()'` or
-`haligward guide`. Machine administration belongs to `haligward-configurator`.
-
-Legacy `archon` and `archon-configurator` symlinks remain supported.
+For everyday host discovery, use `haligward q 'runtimes()'`.
