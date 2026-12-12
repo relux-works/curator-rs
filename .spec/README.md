@@ -3,7 +3,7 @@
 > Generated directly from published Axiloom `knowledge` nodes (`accepted`, `superseded`, `deprecated`, `retired`). Do not hand-edit; refresh via `axiloom spec sync --commit`.
 
 - **Project:** `Haligward` (`proj_l55wt34i7pombcantpkdyridpy`)
-- **Board Sequence (`board_seq`):** `1192`
+- **Board Sequence (`board_seq`):** `1201`
 - **Published Nodes:** `43` (`92` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
@@ -19,7 +19,7 @@
 | [SPEC-009](./specs/SPEC-009.md) | `spec` | `accepted` | `supported` | r4 (`rev_da6n53rilaqc7xsenq44ach5lu`) | SPEC-009: Configurable Per-Harness Credential Store Policy (Keychain vs File vs Native) (HW-CRED-001..010) |
 | [SPEC-010](./specs/SPEC-010.md) | `spec` | `accepted` | `supported` | r5 (`rev_mjzhr3c2ebzrrsegtgompyz4qa`) | SPEC-010: Dynamic Global Host Harness & Model Availability Registry (haligward runtime guide) (HW-RUN-001..009) |
 | [SPEC-011](./specs/SPEC-011.md) | `spec` | `accepted` | `supported` | r3 (`rev_awrvvrj3vgfuacb7cvtvjhl2dq`) | SPEC-011: Separate Self-Describing haligward-configurator CLI, Shared Machine Config Engine & Provider Registry Admin (HW-CFG-001..009) |
-| [SPEC-012](./specs/SPEC-012.md) | `spec` | `accepted` | `supported` | r3 (`rev_7vlkamukzkdghbqvonezfboiia`) | SPEC-012: Standard Agent-Facing API (agentquery guide/schema/q/m) for haligward & haligward-configurator (HW-API-001..008) |
+| [SPEC-012](./specs/SPEC-012.md) | `spec` | `accepted` | `supported` | r5 (`rev_44fqb7763tfnlj4qboahckfbyu`) | SPEC-012: Standard Agent-Facing API (agentquery guide/schema/q/m) & Ordered Model Onboarding (HW-API-001..009) |
 | [SPEC-013](./specs/SPEC-013.md) | `spec` | `accepted` | `supported` | r3 (`rev_d2dj4ze25a73pajp6px576h3je`) | SPEC-013: Zero-Downtime Legacy Brand Compatibility & 3-Tier Fallback Resolution (HW-MIG-001..008) |
 | [SPEC-015](./specs/SPEC-015.md) | `spec` | `accepted` | `supported` | r5 (`rev_is6oe2e4lnbn2sgu7fzh4ikjw4`) | SPEC-015: Harness-Neutral Interactive Launch Flags on haligward run via RuntimeProvider Contract (HW-RUN-001..007) |
 | [SPEC-016](./specs/SPEC-016.md) | `spec` | `accepted` | `supported` | r3 (`rev_6ppmsp2qjqxociavgarqsvwkuq`) | SPEC-016: Declarative LaunchSpec, Fleet Up & Abstract SessionHost / RuntimeProvider Integration (HW-FLEET-001..007) |
@@ -39,7 +39,7 @@
 | [CONF-002](./specs/CONF-002.md) | `conformance` | `accepted` | `supported` | r4 (`rev_knxujr2jb34lkm4iklqeqme6wy`) | CONF-002: Configurable Per-Harness Credential Store Conformance Vector Suite (SPEC-009) |
 | [CONF-004](./specs/CONF-004.md) | `conformance` | `accepted` | `supported` | r4 (`rev_kondnlh7pedbxhy37kqmuwwiei`) | CONF-004: Host Harness & Model Availability Registry Conformance Suite (SPEC-010) |
 | [CONF-005](./specs/CONF-005.md) | `conformance` | `accepted` | `supported` | r3 (`rev_sqtowy33vtld3gwcp5uycerqoq`) | CONF-005: haligward-configurator & Shared Machine Config Engine Conformance Suite (SPEC-011) |
-| [CONF-006](./specs/CONF-006.md) | `conformance` | `accepted` | `supported` | r3 (`rev_sca33eui2u7kjrgvzg3lu4f5c4`) | CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012) |
+| [CONF-006](./specs/CONF-006.md) | `conformance` | `accepted` | `unsupported` | r3 (`rev_sca33eui2u7kjrgvzg3lu4f5c4`) | CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012) |
 | [CONF-007](./specs/CONF-007.md) | `conformance` | `accepted` | `supported` | r3 (`rev_pj5xnfjf6ru3ffkvgvyd3buvxm`) | CONF-007: Haligward Zero-Downtime Legacy Compatibility & 3-Tier Fallback Conformance Suite (SPEC-013) |
 | [CONF-008](./specs/CONF-008.md) | `conformance` | `accepted` | `supported` | r3 (`rev_redyjwwteancftqlzqrwh5a7we`) | CONF-008: Declarative LaunchSpec, Fleet Up & Provider Integration Conformance Suite (SPEC-015, SPEC-016) |
 | [CONF-009](./specs/CONF-009.md) | `conformance` | `accepted` | `supported` | r3 (`rev_yc6a3x63z5ytkbf26zvg2h73qq`) | CONF-009: Config-Driven Provider Registry (providers.*) & Drop-In Mock Replaceability Suite (SPEC-007) |

@@ -1,5 +1,5 @@
 {
-  "board_seq": 1192,
+  "board_seq": 1201,
   "edges": [
     {
       "kind": "supports",
@@ -564,11 +564,11 @@
       "entity_id": "ent_uya6qryivniamplphmm3u3if7y",
       "file": "specs/SPEC-012.md",
       "key": "SPEC-012",
-      "rev_id": "rev_7vlkamukzkdghbqvonezfboiia",
-      "rev_no": 3,
+      "rev_id": "rev_44fqb7763tfnlj4qboahckfbyu",
+      "rev_no": 5,
       "state": "accepted",
       "support_state": "supported",
-      "title": "SPEC-012: Standard Agent-Facing API (agentquery guide/schema/q/m) for haligward & haligward-configurator (HW-API-001..008)",
+      "title": "SPEC-012: Standard Agent-Facing API (agentquery guide/schema/q/m) & Ordered Model Onboarding (HW-API-001..009)",
       "type": "spec"
     },
     {
@@ -807,7 +807,7 @@
       "rev_id": "rev_sca33eui2u7kjrgvzg3lu4f5c4",
       "rev_no": 3,
       "state": "accepted",
-      "support_state": "supported",
+      "support_state": "unsupported",
       "title": "CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012)",
       "type": "conformance"
     },
