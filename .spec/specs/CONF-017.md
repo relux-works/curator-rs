@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-017 type=conformance state=accepted rev_no=1 rev_id=rev_5pvshokbbv2r7kwrpqeuln2uk4 -->
+<!-- axiloom-spec-sync: key=CONF-017 type=conformance state=accepted rev_no=4 rev_id=rev_lbngjdfsqdlquqxg35lf7qrnqy -->
 
-> **Key:** `CONF-017` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r1` (`rev_5pvshokbbv2r7kwrpqeuln2uk4`)
+> **Key:** `CONF-017` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_lbngjdfsqdlquqxg35lf7qrnqy`)
 > **Grounded On:** [SPEC-026](./SPEC-026.md)
 
 # CONF-017: Executable Conformance Vectors for SPEC-026 (Attachment Ingress Args & Host Resolution)

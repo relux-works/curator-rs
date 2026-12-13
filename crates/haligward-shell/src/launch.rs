@@ -7,7 +7,7 @@ use crate::{
 use haligward_core::CoreError;
 use haligward_wire::{
     config::MachineConfig,
-    ident::{HarnessExt, ProfileId},
+    ident::{HarnessExt, SeatName},
     json_ccj,
     providers_wire::{DriftReport, LaunchCompileRequest, LaunchSpec, RuntimeSnapshot},
 };
@@ -148,10 +148,7 @@ impl SeatStore {
     }
     /// Session directory under the active discovered Sanctuary tier for `seat`.
     pub fn active_session_dir(&self, seat: &str) -> Result<PathBuf, ProfileError> {
-        ProfileId::parse(seat)?;
-        if seat.len() > 64 || seat.contains("..") {
-            return Err(ProfileError::Invalid("seat name"));
-        }
+        SeatName::parse(seat)?;
         Ok(self.active_root.join("sessions").join(seat))
     }
     /// Exact tier session directory holding `sessions/<seat>/launch.json`, falling back to `active_session_dir`.
@@ -241,10 +238,7 @@ impl SeatStore {
         Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
     }
     fn path(&self, seat: &str, file: &str) -> Result<PathBuf, ProfileError> {
-        ProfileId::parse(seat)?;
-        if seat.len() > 64 || seat.contains("..") {
-            return Err(ProfileError::Invalid("seat name"));
-        }
+        SeatName::parse(seat)?;
         Ok(self.write_root.join("sessions").join(seat).join(file))
     }
     pub fn write_launch(&self, spec: &LaunchSpec) -> Result<(), ProfileError> {

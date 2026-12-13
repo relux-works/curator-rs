@@ -304,6 +304,12 @@ pub fn extract_git_tag_signed_payload_and_target(
     object: &[u8],
     selected_commit: &str,
 ) -> Result<(GitSignedPayload, String)> {
+    let parts = extract_git_tag_parts(object)?;
+    if parts.1 != selected_commit { return Err(WireError::TagCommitBindingMismatch); }
+    Ok(parts)
+}
+/// Extract the signed bytes and the claimed target without trusting either one.
+pub fn extract_git_tag_parts(object: &[u8]) -> Result<(GitSignedPayload, String)> {
     if object.len() > crate::json_ccj::MAX_JSON_BYTES {
         return Err(WireError::ProviderResponseOverflow);
     }
@@ -349,7 +355,6 @@ pub fn extract_git_tag_signed_payload_and_target(
         || !separator
         || kind != Some(b"commit".as_slice())
         || !object_id(target)
-        || target != selected_commit
     {
         return Err(WireError::TagCommitBindingMismatch);
     }
@@ -381,7 +386,7 @@ pub fn extract_git_tag_signed_payload_for_tag(
     Ok(signed)
 }
 pub fn verify_git_tag(object: &[u8], selected_commit: &str, trusted: &[PublicKey]) -> Result<()> {
-    let (signed, target) = extract_git_tag_signed_payload_and_target(object, selected_commit)?;
+    let (signed, target) = extract_git_tag_parts(object)?;
     SshSig::parse_armor(&signed.signature)?.verify(&signed.payload, "git", trusted)?;
     haligward_core::sig::check_tag_commit_binding(true, true, target == selected_commit)?;
     Ok(())

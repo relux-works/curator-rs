@@ -7,9 +7,9 @@ use haligward_core::{Harness, VerdictKind, homes_txn::harness_from_index};
 use haligward_wire::{
     WireError,
     agentquery::{self, OutputFormat, Query, Statement},
-    ident::{HarnessExt, SourceId, provider_role},
+    ident::{AttachmentSlot, HarnessExt, SourceId, provider_role},
     knob::{KnobAddress, ProfileSel, parse_knob_path, parse_knob_string, parse_knob_value},
-    providers_wire::{ProviderEntry, valid_attachment_slot},
+    providers_wire::ProviderEntry,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -184,9 +184,7 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
         "unset_provider" => ConfigOp::UnsetProvider(provider_role(string(args, "role")?)?),
         "set_attachment" => {
             let slot = string(args, "slot")?;
-            if !valid_attachment_slot(slot) {
-                return Err(WireError::InvalidKnobValue.into());
-            }
+            AttachmentSlot::parse(slot)?;
             let (patch, replace) = if let Some(entry) = args.get("entry") {
                 if args.keys().any(|k| !["slot", "entry", "confirm", "dry_run"].contains(&k.as_str())) {
                     return Err(WireError::DuplicateArgument.into());
@@ -209,9 +207,7 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
         }
         "unset_attachment" => {
             let slot = string(args, "slot")?;
-            if !valid_attachment_slot(slot) {
-                return Err(WireError::InvalidKnobValue.into());
-            }
+            AttachmentSlot::parse(slot)?;
             ConfigOp::UnsetAttachment(slot.into())
         }
         "set_top" => ConfigOp::SetTop(string(args, "key")?.into(), required(args, "value")?.clone()),

@@ -252,7 +252,7 @@ fn conf014_cargo_v1_admitted_once_advertised() -> TestResult {
     )?;
     let reply = lab
         .runner()
-        .skill_runtime_exec(&mock::skill_request("cargo-v1")?, true, None)
+        .skill_runtime_exec(&mock::bound_skill("cargo-v1")?, None)
         .map_err(|e| e.code().to_owned())?;
     assert_eq!(reply.stdout, "figaruntime-ok");
     assert_eq!(

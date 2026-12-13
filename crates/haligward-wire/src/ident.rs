@@ -41,6 +41,23 @@ macro_rules! identifier {
 identifier!(SourceId);
 identifier!(RepoRelPath);
 identifier!(ProfileId);
+identifier!(SeatName);
+identifier!(AttachmentSlot);
+impl SeatName {
+    pub fn parse(s: &str) -> Result<Self> {
+        if s.len() > 64 || s.contains("..") { return Err(WireError::InvalidKnobValue); }
+        ProfileId::parse(s).map(|id| Self(id.into()))
+    }
+}
+impl AttachmentSlot {
+    pub fn parse(s: &str) -> Result<Self> {
+        if s.len() > 32 || !s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')) {
+            return Err(WireError::InvalidKnobValue);
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
 fn portable_component(s: &str) -> bool {
     let base = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
     let len = u32::try_from(s.len()).unwrap_or(u32::MAX);

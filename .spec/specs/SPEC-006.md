@@ -2,7 +2,7 @@
 
 > **Key:** `SPEC-006` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_owx7ubojojulzfwkbwukr2m3dy`)
 > **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md)
-> **Supports:** [CONF-001](./CONF-001.md), [CONF-015](./CONF-015.md), [REG-001](./REG-001.md), [SPEC-009](./SPEC-009.md), [SPEC-017](./SPEC-017.md)
+> **Supports:** [CONF-001](./CONF-001.md), [REG-001](./REG-001.md), [SPEC-009](./SPEC-009.md), [SPEC-017](./SPEC-017.md)
 
 # SPEC-006: Managed-Home Isolation, .agent-environment Markers, Credential Passthrough, Snapshot Launch & Explicit Workspace Pre-Trust (HW-ENV-001..010)
 

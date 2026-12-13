@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-024 type=spec state=accepted rev_no=3 rev_id=rev_jlyy5anudbq4zhuejp3lelqvca -->
+<!-- axiloom-spec-sync: key=SPEC-024 type=spec state=accepted rev_no=6 rev_id=rev_komqwwx6jst3z7nb4flvo4q4va -->
 
-> **Key:** `SPEC-024` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_jlyy5anudbq4zhuejp3lelqvca`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md), [SPEC-021](./SPEC-021.md), [SPEC-023](./SPEC-023.md)
+> **Key:** `SPEC-024` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_komqwwx6jst3z7nb4flvo4q4va`)
+> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-021](./SPEC-021.md), [SPEC-023](./SPEC-023.md)
 > **Supports:** [CONF-015](./CONF-015.md), [SPEC-025](./SPEC-025.md)
 
 # SPEC-024: Curator Parity Restoration (P0-1..P0-4, P1-1..P1-10, P2), Built-In Managed-Home Seeds & MCP Native Writers, Compose E2 Byte-Identity, and Gate 4 Test-LOC Amendment (HW-PARITY-001..008)

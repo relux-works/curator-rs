@@ -1,8 +1,8 @@
 # Haligward — Unified Compiled Specification
 
 - **Project ID:** `proj_l55wt34i7pombcantpkdyridpy`
-- **Board Sequence (`board_seq`):** `1201`
-- **Published Nodes:** `43` (`92` support edges)
+- **Board Sequence (`board_seq`):** `1401`
+- **Published Nodes:** `43` (`90` support edges)
 
 ## Table of Contents
 
@@ -38,7 +38,7 @@
   - [`CONF-002` — CONF-002: Configurable Per-Harness Credential Store Conformance Vector Suite (SPEC-009)](./specs/CONF-002.md) (`accepted`)
   - [`CONF-004` — CONF-004: Host Harness & Model Availability Registry Conformance Suite (SPEC-010)](./specs/CONF-004.md) (`accepted`)
   - [`CONF-005` — CONF-005: haligward-configurator & Shared Machine Config Engine Conformance Suite (SPEC-011)](./specs/CONF-005.md) (`accepted`)
-  - [`CONF-006` — CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012)](./specs/CONF-006.md) (`accepted`)
+  - [`CONF-006` — CONF-006: Agent-Facing API (agentquery) & Ordered Model Onboarding Conformance Suite (SPEC-012)](./specs/CONF-006.md) (`accepted`)
   - [`CONF-007` — CONF-007: Haligward Zero-Downtime Legacy Compatibility & 3-Tier Fallback Conformance Suite (SPEC-013)](./specs/CONF-007.md) (`accepted`)
   - [`CONF-008` — CONF-008: Declarative LaunchSpec, Fleet Up & Provider Integration Conformance Suite (SPEC-015, SPEC-016)](./specs/CONF-008.md) (`accepted`)
   - [`CONF-009` — CONF-009: Config-Driven Provider Registry (providers.*) & Drop-In Mock Replaceability Suite (SPEC-007)](./specs/CONF-009.md) (`accepted`)
@@ -52,7 +52,7 @@
   - [`CONF-017` — CONF-017: Executable Conformance Vectors for SPEC-026 (Attachment Ingress Args & Host Resolution)](./specs/CONF-017.md) (`accepted`)
   - [`CONF-018` — CONF-018: Executable Conformance Suite for `SPEC-027` (`HW-VREPO-001..008`)](./specs/CONF-018.md) (`accepted`)
 - **8. Additional Published Knowledge**
-  - [`FSPEC-001` — FSPEC-001: Haligward Pure Verified Core Invariants (haligward-core, HW-FCORE-001..061)](./specs/FSPEC-001.md) (`accepted`)
+  - [`FSPEC-001` — FSPEC-001: Haligward Pure Verified Core Invariants (haligward-core, HW-FCORE-001..063)](./specs/FSPEC-001.md) (`accepted`)
   - [`PROOF-001` — PROOF-001: Machine-Checked Lean 4 Proof Suite for `haligward-core` (`FSPEC-001`)](./specs/PROOF-001.md) (`accepted`)
 
 ---
@@ -176,7 +176,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 - **Key:** `SPEC-006` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r5` (`rev_owx7ubojojulzfwkbwukr2m3dy`)
 - **Grounded On:** `AXIOM-261126-39atr4`
-- **Supports:** `CONF-001`, `CONF-015`, `REG-001`, `SPEC-009`, `SPEC-017`
+- **Supports:** `CONF-001`, `REG-001`, `SPEC-009`, `SPEC-017`
 
 # SPEC-006: Managed-Home Isolation, .agent-environment Markers, Credential Passthrough, Snapshot Launch & Explicit Workspace Pre-Trust (HW-ENV-001..010)
 
@@ -230,7 +230,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 - **Key:** `SPEC-007` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r3` (`rev_xuuqlb5jcqgqc36cpju7u4f6sq`)
 - **Grounded On:** `AXIOM-261126-39atr4`
-- **Supports:** `CONF-009`, `CONF-014`, `REG-001`, `SPEC-010`, `SPEC-011`, `SPEC-012`, `SPEC-015`, `SPEC-016`, `SPEC-017`, `SPEC-018`, `SPEC-019`, `SPEC-020`, `SPEC-023`, `SPEC-024`, `SPEC-025`
+- **Supports:** `CONF-009`, `CONF-014`, `REG-001`, `SPEC-010`, `SPEC-011`, `SPEC-012`, `SPEC-015`, `SPEC-016`, `SPEC-017`, `SPEC-018`, `SPEC-019`, `SPEC-020`, `SPEC-023`, `SPEC-025`
 
 # SPEC-007: Config-Driven Provider Registry (providers.*) & Closed Subprocess Boundaries (HW-PROV-001..009)
 
@@ -871,14 +871,14 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### SPEC-021: Haligward Lean 4 + no_std Rust Core Architecture, Strip Charter & Bounded Verification Contract (HW-CORE-001..010)
 
-- **Key:** `SPEC-021` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r2` (`rev_unocmod22m76u3cvjst47xmzqy`)
-- **Grounded On:** `AXIOM-261126-39atr4`
+- **Key:** `SPEC-021` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r5` (`rev_2yyc7t7ps3ttb6gzlyu4sryvaa`)
+- **Grounded On:** `AXIOM-261126-39atr4`, `FSPEC-001`
 - **Supports:** `CONF-013`, `CONF-014`, `CONF-015`, `SPEC-022`, `SPEC-023`, `SPEC-024`
 
 # SPEC-021: Haligward Lean 4 + no_std Rust Core Architecture, Strip Charter & Bounded Verification Contract (HW-CORE-001..010)
 
 ## 1. Abstract, Scope & Non-Goals
-This specification defines the target clean-room **Lean 4 + `#![no_std]` Rust Core (`haligward-core`) + Thin Rust Shell (`haligward-shell`)** architecture, the binding **171-Directory Keep/Strip Charter**, and the formal verification contract for Haligward (`relux-works/haligward`). Its purpose is to eliminate ~91% of accumulated legacy multi-ecosystem compiler/migration bloat (`242,311` Go source LOC -> `<= 20,930` owned production Rust+Lean 4 LOC) while preserving 100% of Haligward's hardened profile curation, Ed25519 source-signature verification, machine configurator, four-harness managed-home isolation, declarative provider registry, and `relux-meta-keeper` (`d617`) compatibility contracts.
+This specification defines the target clean-room **Lean 4 + `#![no_std]` Rust Core (`haligward-core`) + Thin Rust Shell (`haligward-shell`)** architecture, the binding **171-Directory Keep/Strip Charter**, and the formal verification contract for Haligward (`relux-works/haligward`). Its purpose is to eliminate ~91% of accumulated legacy multi-ecosystem compiler/migration bloat (`242,311` Go source LOC -> owned production & test LOC ceilings governed by `SPEC-027` `HW-VREPO-008` (`<= 25,000` prod, `<= 16,500` tests, `<= 41,500` grand total)) while preserving 100% of Haligward's hardened profile curation, Ed25519 source-signature verification, machine configurator, four-harness managed-home isolation, declarative provider registry, and `relux-meta-keeper` (`d617`) compatibility contracts.
 
 The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
 
@@ -890,14 +890,14 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ## 2. Terminology & Numbered Rule Inventory
 - `HW-CORE-001` (`decided`): **Pure `#![no_std]` Core & Zero Unsafe:** `haligward-core` MUST compile with `#![no_std]` (bounded `alloc` with explicit input/work ceilings) and `#![forbid(unsafe_code)]`, MUST NOT link filesystem, process, network, clock, randomness, environment-variable, or Git I/O, and MUST be 100% byte-deterministic across platforms.
-- `HW-CORE-002` (`decided`): **Owned LOC Ceiling & Strip Charter Enforcement:** Owned production source MUST NOT exceed `20,930` LOC (`<= 7,490` Rust `#![no_std]` core, `<= 3,800` Lean 4 proofs, `<= 9,640` Rust `std` shell); owned Rust test harness MUST NOT exceed `4,000` LOC (`<= 24,930` grand total). All `98` `DELETE_FOREVER` Go directories (`133,747` Go src LOC: duplicated `cmd/curator`, multi-language builders `godriver`/`rustsource`/`swiftpm*`/`npm*`/`pnpm*`/`yarn*`/`nodesource`/`artifactpolicy`/`closuregraph`/`closureexec`/`buildrepo`/`buildcache`/`scriptworker`/`install`/`runtimestore`, unqualified adapters `cursor`/`gemini`/`muse`/`opencode`/`pi`/`windsurf`, unwired `envsnapshot`, CIP-0002 `projectcontext`/`projectadapter`, `shell`/`hookapproval`/`scopes`/`gitignore`/`gitcred`, `.research/*`, and hidden pre-CLI worker modes) MUST NOT be ported.
+- `HW-CORE-002` (`decided`): **Owned LOC Ceiling & Strip Charter Enforcement:** Owned production and test LOC ceilings are governed by `SPEC-027` `HW-VREPO-008` (`core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500`, `grand_total <= 41,500`). All `98` `DELETE_FOREVER` Go directories (`133,747` Go src LOC: duplicated `cmd/curator`, multi-language builders `godriver`/`rustsource`/`swiftpm*`/`npm*`/`pnpm*`/`yarn*`/`nodesource`/`artifactpolicy`/`closuregraph`/`closureexec`/`buildrepo`/`buildcache`/`scriptworker`/`install`/`runtimestore`, unqualified adapters `cursor`/`gemini`/`muse`/`opencode`/`pi`/`windsurf`, unwired `envsnapshot`, CIP-0002 `projectcontext`/`projectadapter`, `shell`/`hookapproval`/`scopes`/`gitignore`/`gitcred`, `.research/*`, and hidden pre-CLI worker modes) MUST NOT be ported.
 - `HW-CORE-003` (`decided`): **Inert-Skills Admission Invariant:** Installing a profile or skill MUST NOT acquire implicit authority to compile, execute, or inject `PATH` shims from repository code. Any manifest declaring compiled build commands or script-worker directives MUST return `Refuse(unsupported_executable_skill)`.
 - `HW-CORE-004` (`decided`): **Three-Valued Verdict & Observation Semantics:** Every admission, resolution, policy, and verification decision in `haligward-core` MUST return `Verdict<T> ::= Admit(T) | Refuse(RefusalCode) | Close(ClosureCode)`. Shell inputs MUST be typed as `Observation<T> ::= Present(T) | Absent | Unavailable(ObservationError)`. Missing/unreadable required evidence MUST yield `Close`, NEVER `Admit` or silent fallback.
 - `HW-CORE-005` (`decided`): **Closed 4-Harness Catalog & Disabled-Harness Zero-Effect:** Haligward MUST maintain exactly ONE closed harness catalog containing strictly `{antigravity, claude_code, codex_cli, kimi_code}`. Any disabled or removed harness MUST produce zero filesystem writes, zero binary probes, zero credential reads, and zero launch effects.
 - `HW-CORE-006` (`decided`): **Same-Repo Single-Commit Closure & Weight-Primary `EmittedOrder`:** Relative `requires` edges MUST inherit the enclosing root's immutable `(SourceId, ObjectId)` commit binding. `EmittedOrder` MUST compute Kahn topological order (lexicographic tie-break) followed by a stable sort by `weight` in the direction implied by `(winner, placement)`. Differing weights intentionally reorder dependents ahead of dependencies; equal-weight members preserve dependency-first topological order. Non-root `weights` declarations MUST return `Refuse(non_root_weights)`.
-- `HW-CORE-007` (`decided`): **Native SSHSIG/Ed25519 Source Trust & Crypto-Agile Envelope:** `haligward-core::source_trust` MUST perform pure OpenSSH `SSHSIG` (`"SSHSIG" || ns || reserved || hashalg || H(msg)`) + `Ed25519` verification using a single audited `no_std` code path (eliminating divergent `git verify-commit` vs `ssh-keygen -Y verify` behavior). Tag signatures MUST verify an immutable tag object and prove its target chain equals the selected commit. Under `security_posture: hardened`, ONLY `ssh-ed25519` / `sk-ssh-ed25519` are admissible; future PQ/hybrid algorithm IDs (`ReservedPq(u16)`) MUST be carried in the versioned envelope and MUST return `Close(signer_alg_unsupported)` until explicitly activated — with zero classical fallback.
-- `HW-CORE-008` (`decided`): **Lean 4 Formal Proof Surface (27 Theorems, Zero `sorry`):** `lean/HaligwardSpec` MUST formalize and machine-check all `27` theorem obligations covering CCJ-1 codec, closure/lockfile soundness & permutation invariance, `EmittedOrder` weight/equal-weight-topo invariants, three-valued `Verdict` lattice & hardened policy dominance, SSHSIG framing injectivity & source/tag-commit authorization, canonical path confinement, skill guard preservation, typed knob roundtrip/locality, monotone schema promotion, disabled-harness zero-effect, and idempotent publication recovery — compiling under `lake build` with `0` `sorry` axioms (cryptographic collision/unforgeability of SHA-256 and Ed25519 are explicitly bounded TCB assumptions).
-- `HW-CORE-009` (`decided`): **Unforgeable `AdmittedPlan` & Physical Recheck Boundary:** `haligward-shell` MUST execute mutations ONLY from a core-produced `AdmittedPlan`, using `openat`/no-follow physical path checks (`0700` private dirs, owner match), hashed domain-separated profile cache keys (`SHA-256(SourceId)` with origin check), and durable rename-journal transactions without delete-before-rename fallback.
+- `HW-CORE-007` (`decided`): **Native SSHSIG/Ed25519 Source Trust & Crypto-Agile Envelope:** `haligward-core::sig` (pure trust & tag-binding rules, `HW-FCORE-024..026`) paired with `haligward-wire::sshsig` (OpenSSH `SSHSIG` framing + Ed25519 verification) MUST perform pure OpenSSH `SSHSIG` (`"SSHSIG" || ns || reserved || hashalg || H(msg)`) + `Ed25519` verification using a single audited `no_std` code path (eliminating divergent `git verify-commit` vs `ssh-keygen -Y verify` behavior). Tag signatures MUST verify an immutable tag object and prove its target chain equals the selected commit. Under `security_posture: hardened`, ONLY `ssh-ed25519` / `sk-ssh-ed25519` are admissible; future PQ/hybrid algorithm IDs (`ReservedPq(u16)`) MUST be carried in the versioned envelope and MUST return `Close(signer_alg_unsupported)` until explicitly activated — with zero classical fallback.
+- `HW-CORE-008` (`decided`): **Lean 4 Formal Proof Surface (Delegated to `FSPEC-001` & `PROOF-001`, Zero `sorry`):** Pure zero-I/O core invariants are governed by `FSPEC-001` (`HW-FCORE-001..063`) and certified by `PROOF-001` (`lean/HaligwardCore/{SpecModel,Refinement,Proofs,CheckAxioms}.lean`, `52` manifest-gated kernel theorems, `{propext, Classical.choice, Quot.sound}` only, verified by `rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam`). They formalize and machine-check all `63` `FSPEC-001` core invariants (`HW-FCORE-001..063`, `52` manifest-gated theorems) covering the three-valued `Verdict` lattice, hardened policy dominance & `B10` system-policy gate, monotone schema promotion & knob-edit lock precedence, source-trust & tag-commit binding, bounded closure & same-repo pin guards, `EmittedOrder` total-order & weight/topo tie-break invariants, CCJ-1 safe-integer bounds, lexical path-confinement walks & identifier byte/length rules, 4-harness `HarnessMask` & disabled-harness zero-effect, linear `StagedPublication` & idempotent `PubReachable` recovery, legacy lock/marker schema readers, and skill runtime admission/capability/inert-mode invariants — compiling under `lake build` with `0` `sorry` axioms (full JSON codec roundtrip, SSHSIG armor framing, and closure permutation tests are verified in `haligward-wire`/`haligward-shell`/`CONF-013`; SHA-256/Ed25519 remain TCB assumptions).
+- `HW-CORE-009` (`decided`): **Unforgeable `AdmittedPlan` & Physical Recheck Boundary:** `haligward-shell` MUST execute managed-home publications ONLY through shell-private `PublicationAdmission` + core linear `StagedPublication` (`HW-FCORE-046..050`, `SPEC-027` `HW-VREPO-007`), using `openat`/no-follow physical path checks (`0700` private dirs, owner match), hashed domain-separated profile cache keys (`SHA-256(SourceId)` with origin check), and durable rename-journal transactions without delete-before-rename fallback.
 - `HW-CORE-010` (`decided`): **`relux-meta-keeper` (`d617`) & Legacy Reader Compatibility Gate:** Before retiring Go readers, `haligward-core` MUST pass pinned byte/schema parity fixtures for `relux-meta-keeper` (`d617`), reading `context-lock` v1/v2/v4/v5/v6 and `.agent-environment` markers v1..v4 (writing strictly current schema) and preserving 3-tier read-only path fallback (`~/.haligward` -> `~/.archon` -> `~/.curator`; writes strictly to `~/.haligward`).
 
 ## 3. State Machine, Three-Valued Verdict Semantics & Data Model
@@ -920,31 +920,31 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - **Crate & Binary Topology:**
   - `crates/haligward-core` (`#![no_std]`, `#![forbid(unsafe_code)]`, `alloc`, deps limited to audited `ed25519-dalek`, `sha2`, `base64ct`, and strict JSON reader).
   - `crates/haligward-shell` (`std`, exports `haligward` and `haligward-configurator` binaries; optional `curator` symlink/`argv[0]` alias only — zero duplicate codebase).
-  - `lean/HaligwardSpec` (`lakefile.toml`, Lean 4 formal model & 27 machine-checked theorems).
+  - `lean/HaligwardCore` (`lakefile.toml`, Lean 4 formal model & machine-checked theorems (`PROOF-001` / `FSPEC-001`)).
 - **Strip Charter Budget (171 Go Directories Audited at `6c22da6dc3`):**
   - `DELETE_FOREVER`: `98` dirs (`133,747` Go src / `204,838` test LOC) -> `0` LOC.
   - `KEEP_GO_OR_EXTERNAL`: `10` dirs (`13,765` Go src / `5,334` test LOC: `haligward-seat`, `haligward-proxy`, `haligward-firewall`, `pkg/seatmail`, `ciartifact`) -> stays Go behind `providers.*`.
-  - `LEAN_RUST_CORE` (`26` dirs) + `THIN_RUST_SHELL` (`12` dirs) + `SIMPLIFY` (`25` dirs) -> **`<= 20,930` owned production Rust+Lean 4 LOC** (`7,490` Rust `#![no_std]` + `3,800` Lean 4 + `9,640` Rust `std` shell) + `<= 4,000` Rust test LOC (`<= 24,930` grand total).
+  - `LEAN_RUST_CORE` (`26` dirs) + `THIN_RUST_SHELL` (`12` dirs) + `SIMPLIFY` (`25` dirs) -> **owned production & test LOC ceilings governed by `SPEC-027` `HW-VREPO-008`** (`core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500`, `grand_total <= 41,500`).
 - **New Closed Refusal & Closure Codes (extending `REG-001`):**
   - `unsupported_executable_skill` (`Refuse`), `unsupported_harness` (`Refuse`), `non_root_weights` (`Refuse`), `closure_budget_exceeded` (`Close`), `signer_alg_unsupported` (`Close`), `tag_commit_binding_mismatch` (`Refuse`), `policy_path_untrusted` (`Close`), `provider_env_override_refused` (`Refuse`), `provider_response_overflow` (`Close`), `config_unavailable` (`Close`).
 
 ## 5. Honest Threat Model, Security & Access Control Invariants
-- **What Lean 4 Proves:** Deterministic JSON/CCJ-1 bijectivity, closure soundness/completeness/cycle-refusal/permutation-invariance, same-repo single-commit inheritance, weight-primary + equal-weight-topo-tiebreak emission, non-downgradeable hardened verdict & system-lock dominance, SSHSIG signed-blob injectivity, source/tag-commit authorization binding, lexical path confinement, skill guard retention, typed knob roundtrip/locality, monotone schema promotion, disabled-harness zero-effect, and idempotent publication recovery.
+- **What Lean 4 Proves (`FSPEC-001` / `PROOF-001`):** Three-valued `Verdict` lattice & error-code injectivity (`0x0106`-disjoint), non-downgradeable hardened posture & `B10` system-policy gate, monotone schema promotion & knob-edit lock precedence, source-trust & tag-commit binding, bounded closure & same-repo pin guards, `EmittedOrder` total-order & weight/topo tie-break, CCJ-1 safe-integer bounds, lexical path-confinement walks & identifier byte/length rules, 4-harness `HarnessMask` & disabled-harness zero-effect, linear `StagedPublication` & `PubReachable` recovery, legacy lock/marker schema readers, and skill admission/capability/inert-mode invariants. Full JSON codec bijectivity, SSHSIG armor parsing, and end-to-end closure permutation tests are enforced in `haligward-wire`/`haligward-shell`/`CONF-013`.
 - **Explicit TCB Boundaries (NOT proved by Lean 4):** Ed25519 unforgeability & SHA-256 collision resistance (delegated to audited `ed25519-dalek`/`sha2` crates), OS kernel/FS TOCTOU atomicity (`openat`/no-follow/owner checks enforced in `haligward-shell` + physical recheck immediately prior to rename), external Git object transport integrity, and out-of-scope Go providers (`runtime_provider`, `session_host`, `seat_provider`, `capability_proxy`, `egress_firewall`).
 - **No Hidden Execution Modes:** `haligward` and `haligward-configurator` binaries MUST NOT dispatch hidden pre-CLI internal worker modes (`scriptworker`, `rustsource`, `godriver`, SSH/HTTPS brokers).
 
 ## 6. Conformance Matrix, Vector Suites & Mutation/Race Gates
 - **Executable Conformance Suite:** `CONF-013` (`TOOL-006`) executes:
-  1. `lake build` in `lean/HaligwardSpec` with zero `sorry` axioms across all `27` theorems (`HW-CORE-008`).
+  1. `lake build` in `lean/HaligwardCore` with zero `sorry` axioms across all `PROOF-001` gated theorems (`FSPEC-001`) (`HW-CORE-008`).
   2. Differential Go-vs-Rust+Lean4 replay of `CONF-001..009` + pinned `relux-meta-keeper` (`d617`) fixtures (`HW-CORE-010`).
   3. Negative refusal/closure suite covering `HW-CORE-001..010` (inert-skill refusal, disabled-harness zero-effect, unknown PQ alg -> `Close`, tag-to-commit mismatch -> `Refuse`, non-root weights -> `Refuse`, budget overflow -> `Close`).
-  4. CI owned-LOC ceiling gate verifying `haligward-core <= 7,490`, `lean/HaligwardSpec <= 3,800`, `haligward-shell <= 9,640`, total tests `<= 4,000`, and `cargo check --no-default-features` on `haligward-core` (`#![no_std]`) + `cargo clippy -- -D warnings`.
+  4. CI owned-LOC ceiling gate (`SPEC-027` `HW-VREPO-008`) verifying `core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500`, and `grand_total <= 41,500`, and `cargo check --no-default-features` on `haligward-core` (`#![no_std]`) + `cargo clippy -- -D warnings`.
 
 ---
 
 ### SPEC-022: Typed Machine Config Knob Addressing, Transactional Edits, Non-Downgradeable Hardening & Bounded AgentQuery Subset (HW-KNOB-001..010)
 
-- **Key:** `SPEC-022` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r1` (`rev_5e3njxoymgmapayci6gyw5ok7i`)
+- **Key:** `SPEC-022` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r4` (`rev_c5qmn3ug3zftt6ueizmqaakeza`)
 - **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-011`, `SPEC-021`
 - **Supports:** `CONF-013`
 
@@ -961,8 +961,8 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - `HW-KNOB-001` (`decided`): **Typed `KnobAddress` & Elimination of `source_signers` Dot-Split (`B1/B1a/B1b/B4/B5`):** Machine config reads, writes, and unsets MUST address fields via a closed algebraic `KnobAddress` enum where `SourceId` (e.g., `github.com/org/repo`), `ProfileId` (including dotted IDs such as `team.prod`), `ProfileSel ::= Default ("*") | Named(ProfileId)`, and `Harness` are atomic typed fields — NEVER naive `strings.Split(knob, ".")`. Dedicated structured operations `set_source_signers(source, signers)` / `unset_source_signer(source)` / `get_source_signers(source)` MUST be provided, and legacy string compatibility for `source_signers.<suffix>` MUST parse the entire `<suffix>` as one canonical `SourceId`. `ShowEnv` MUST distinguish `Present(v)` from `Absent` (never silently returning `null` on a mis-split key), and `isolation.*.<harness>` MUST accept `ProfileSel::Default` on unlocked machines.
 - `HW-KNOB-002` (`decided`): **Monotone Schema Promotion & Capability Preservation (`B2/B3/B9`):** Every config edit MUST compute `schema' = max(schema, knob.min_schema())` (Lean theorem `config_schema_monotone`). Editing `credential_store.*` or `runtimes.*` on a `schema_version: 12` file MUST NEVER demote it to `5`. System policy files (`/etc/haligward/config.json`) MUST accept the full supported schema set including `schema_version: 12`, system overlay merge MUST preserve `max(user_schema, system_schema)`, and predecessor features such as waiver `hash_version` MUST remain valid on `schema_version >= 3` including `11` and `12`.
 - `HW-KNOB-003` (`decided`): **Strict Schema-Directed Value Decoding (`B6/B16`):** Every `KnobAddress` variant MUST define an exact target value schema decoded via strict JSON (`protocoljson`: rejecting duplicate object keys, NaN/Inf, depth overflow, and trailing bytes). Implementations MUST NOT JSON-sniff strings (`"2024"` -> integer, `"null"` -> nil), MUST NOT coerce unknown booleans (`"banana"` -> `false`), and MUST enforce one canonical enum spelling everywhere.
-- `HW-KNOB-004` (`decided`): **Truthful Dry-Run Validation Parity (`B7`):** `haligward-configurator m --dry-run` MUST execute the exact same pure core pipeline as apply (strict parse -> locked snapshot load -> system lock & hardened-floor check -> candidate construction -> full schema validation) and skip ONLY the durable file write. Any command that would fail on apply MUST fail identically on `--dry-run`.
-- `HW-KNOB-005` (`decided`): **Compile-Time System Policy Path & Non-Downgradeable Hardened Floor (`B10/B11`):** In `security_posture: hardened` builds, the system policy path (`/etc/haligward/config.json`) MUST be a compile-time constant NOT overridable by `HALIGWARD_SYSTEM_CONFIG` / `ARCHON_SYSTEM_CONFIG` / `CURATOR_SYSTEM_CONFIG` (dev/test overrides permitted only under non-hardened explicit test builds). System policy files MUST be verified root-owned and non-group/world-writable; any stat/read/permission error other than proven `ENOENT` MUST return `Close(policy_path_untrusted)`. System-locked keys and the `hardened` security floor MUST dominate ALL legacy carriers including `schema_version: 1` (superseding legacy schema-1 permissive exemption) and MUST reject `require_source_signers: false` under hardened posture.
+- `HW-KNOB-004` (`decided`): **Truthful Dry-Run Validation Parity (`B7`, Amended DIR-140):** `haligward-configurator m --dry-run` MUST execute the exact same pure validation pipeline as apply over shared validation observations: strict parse, read-only lock-path trust & metadata check (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`: regular file, euid owner, `nlink == 1`, mode `0o600`; symlink, non-regular, bad mode/owner, or unreadable `EACCES` fail identically with `Close(evidence_unavailable)`), snapshot load, system policy/lock & hardened-floor checks, candidate construction, and full schema validation, skipping durable writes. Apply-only I/O and drift boundaries (acquiring writable `O_RDWR | O_CREAT` + exclusive `flock` on a read-only filesystem `EROFS`, concurrent-writer drift between independent preview and apply calls, and atomic temp-file/rename I/O errors) are explicitly distinct from shared validation observations.
+- `HW-KNOB-005` (`decided`): **Compile-Time System Policy Path & Non-Downgradeable Hardened Floor (`B10/B11`):** In `security_posture: hardened` builds, the system policy path (`/etc/haligward/config.json`) MUST be a compile-time constant NOT overridable by `HALIGWARD_SYSTEM_CONFIG` / `ARCHON_SYSTEM_CONFIG` / `CURATOR_SYSTEM_CONFIG` (dev/test overrides permitted only under non-hardened explicit test builds). System policy files MUST be verified root-owned and non-group/world-writable; any stat/read/permission error other than proven `ENOENT` MUST return `Close(policy_path_untrusted)`. System-locked keys and the `hardened` security floor MUST dominate ALL legacy carriers including `schema_version: 1` (superseding legacy schema-1 permissive exemption) and MUST reject `require_source_signers: false` under hardened posture. When `security_posture` is omitted from user config and no system policy overrides it, `schema_version >= 2` MUST default implicitly to `hardened` while legacy `schema_version == 1` defaults to `permissive`.
 - `HW-KNOB-006` (`decided`): **Fail-Closed `providers.*` Hardening (`B12`):** Under `security_posture: hardened`, provider environment-variable overrides (`HALIGWARD_*_PROVIDER`) MUST be refused (`Refuse(provider_env_override_refused)`), `providers.*` entries MUST be system-lockable, config load errors MUST return `Close(config_unavailable)` (zero fallback to default binaries), child process env MUST use an explicit non-secret allowlist (never full `os.Environ()`), and stdout/stderr exceeding the configured cap (`1 MiB`) MUST return `Close(provider_response_overflow)` rather than silently truncating JSON.
 - `HW-KNOB-007` (`decided`): **Locked Transactional Config RMW & Atomic Persistence (`B17/B22`):** Every config mutation MUST acquire the machine config lock, record preimage SHA-256 digests of user + system files, validate the merged effective candidate, re-verify preimages, `fsync` the temp file in the target directory, and atomically `rename` — NEVER deleting the destination before rename. Credential store state MUST have a single authoritative representation (eliminating `environments.credential_store` vs `runtimes.*.credential_store` mirror desync). Reload failures in `agentapi` MUST return `Unavailable`, NEVER falling back to stale in-memory config. `ShowEnv` MUST separate `configured`, `effective`, and `installed_posture` reads.
 - `HW-KNOB-008` (`decided`): **Unified 4-Harness Alias & Catalog Normalization (`B8`):** `haligward` and `haligward-configurator` MUST normalize aliases (`agy -> antigravity`, `claude -> claude_code`, `codex -> codex_cli`, `kimi -> kimi_code`) through one core table BEFORE `KnobAddress` construction across all knobs including `native_home`, `credential_store`, `isolation`, and `runtimes`.
@@ -971,7 +971,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ## 3. State Machine, Three-Valued Verdict Semantics & Data Model
 - **Transactional Edit State Machine:**
-  `ParseTypedAddressAndValue -> AcquireConfigLock -> SnapshotRead(User, System) -> VerifySystemTrust -> DecodeCompatToCanonical -> EnforceLocksAndHardenedFloor -> ApplyEditAndMonotonePromote -> ValidateMergedCandidate -> [DryRun: ReturnPlan | Apply: RecheckPreimage -> FsyncTemp -> AtomicRename -> ReturnMergedEffective]`
+  `ParseTypedAddressAndValue -> LoadEffectiveSnapshot(User, System, VerifySystemTrust) -> CheckConfigParent -> CheckLockPathReadOnly(O_RDONLY) -> PrepareAndValidateChain(Locks, HardenedFloor, MonotonePromote, Candidate, CatalogReplay) -> [DryRun: ReturnPlan | Apply: EnsurePrivateParent -> CheckConfigParent(Strict) -> AcquireConfigLock(O_RDWR|O_CREAT+flock) -> ReloadAndRecomputeOnInitialDrift -> FinalPreimageRecheck(Else config_preimage_changed) -> PublishCatalogAndConfig(FsyncTemp -> AtomicRename -> SyncDir) -> ReturnMergedEffective]`
 - **Typed `KnobAddress` Algebraic Model:**
   ```rust
   pub enum ProfileSel { Default, Named(ProfileId) }
@@ -1030,7 +1030,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### SPEC-023: Legacy Curator Manifest Normalization, Strict Inert Materialization (0o600), and Unified providers.skill_runtime (skill-runtime/v1) (HW-SKILL-001..006, HW-PROV-010..012, HW-CORE-011..012)
 
-- **Key:** `SPEC-023` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r1` (`rev_luh6e756qkuotpbamywxsv7ury`)
+- **Key:** `SPEC-023` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r4` (`rev_7jkbzdzt7wcuwde6ixkm2du6lq`)
 - **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-007`, `SPEC-021`
 - **Supports:** `CONF-014`, `CONF-015`, `SPEC-024`
 
@@ -1051,15 +1051,15 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ## 2. Terminology & Numbered Rule Inventory
 - `HW-SKILL-001` (`decided`): **Canonical Legacy Manifest Normalization:** `haligward-wire` MUST parse `agent-context.json` (`1..=5`, normalizing empty `codex_settings: {}` into absence while rejecting v1 presence or non-empty values; validating `weights` keys, `requires.skills.<name>.{mode,commands,files,capabilities}`, and `commands <-> mode=runtime` coupling) and `agent-skill.json` > `csk-skill.json` > `agents/runtime.json` (`1..=9`, schema-banded per legacy grammar with optional `name`/`version`/`description` extensions, `capabilities`, `runtime_roots`, `build_roots`, `build_repositories`, `commands`, and `dependencies`) into a single canonical `SkillRuntimeSpec` without failing `1284` at parse time.
-- `HW-SKILL-002` (`decided`): **Inert Admission & Structured Command Diagnostics (Amends `HW-CORE-003`):** Installing a profile or skill MUST NOT acquire implicit execution, compilation, or `PATH`-shim authority. When `providers.skill_runtime` is NOT configured and handshake-verified: (a) a consumer explicitly requesting `mode: "runtime"` or non-empty `requires.skills.<name>.commands` MUST return `Refuse(unsupported_executable_skill)` (`0x0504` / `1284`); (b) a consumer using `mode: "context"` or `mode: "full"` MUST install documentation/context cleanly, hard-withhold `runtime_roots ∪ build_roots ∪ declared script command paths`, and emit structured `skill_commands` diagnostics (`skill`, `command`, `kind`, optional `binary`/`driver`/`interpreter`, `status: "not_requested" | "external_path_expected"`).
+- `HW-SKILL-002` (`decided`): **Inert Admission & Structured Command Diagnostics (Amends `HW-CORE-003`):** Installing a profile or skill MUST NOT acquire implicit execution, compilation, or `PATH`-shim authority. When `providers.skill_runtime` is NOT configured (opt-in `ObservationKind::Absent`): (a) a consumer explicitly requesting `mode: "runtime"` or non-empty `requires.skills.<name>.commands` MUST return `Refuse(unsupported_executable_skill)` (`0x0504` / `1284`). When `providers.skill_runtime` IS configured or explicitly overridden (cross-ref `SPEC-007`), operational provider failures (`ProviderNotFound`, `ProviderTimeout`, `ProviderExecFailed`) MUST return their explicit diagnostic mapped to `Close(evidence_unavailable)` (`0x060B` / `1547`), never conflated with opt-in `Absent` refusal. (b) a consumer using `mode: "context"` or `mode: "full"` MUST install documentation/context cleanly, hard-withhold `runtime_roots ∪ build_roots ∪ declared script command paths`, and emit structured `skill_commands` diagnostics (`skill`, `command`, `kind`, optional `binary`/`driver`/`interpreter`, `status: "not_requested" | "external_path_expected"`).
 - `HW-SKILL-003` (`decided`): **Zero-Execute Inert Materialization (`0o600`):** In inert mode, `haligward-shell` MUST materialize EVERY skill file with mode `0o600` (`check_inert_file_mode` forbidding `INERT_MODE_FORBIDDEN_MASK = 0x0E5B`: setuid `0x800`, setgid `0x400`, sticky `0x200`, group/other write `0x012`, and ALL execute bits `0x049`) regardless of Git `100755` provenance in `lock.skill_integrity`. Out-of-band `+x` changes on managed inert skill files MUST be flagged as drift. `skill.script_missing_shebang` and `skill.script_not_executable` MUST be emitted as `"warn"` rather than `"error"` so inert authors are not coerced into committing `+x`.
 - `HW-SKILL-004` (`decided`): **Withheld-Root Hard Exclusion:** `SkillFilter::select` MUST treat `SkillRuntimeSpec.withheld` (`runtime_roots ∪ build_roots ∪ script command paths`) as a hard exclusion that neither producer nor consumer `include` globs MAY resurrect.
 - `HW-SKILL-005` (`decided`): **Lock Compatibility (`allow_exec`):** Reading existing or new `context-lock` files MUST remain schema-v6 compatible (`allow_exec: bool` on member manifest validation); runtime authority MUST be re-verified at execution time, never trusted from cached lock metadata.
-- `HW-SKILL-006` (`decided`): **Clean Strip Boundary:** `haligward-wire`, `haligward-core`, `haligward-shell`, `haligward-cli`, and `haligward-configurator` MUST remove legacy `script_worker` `COMPAT_EXCEPTIONS` entries and introduce zero `STRIPPED_NAMES` regressions while remaining strictly inside `HW-CORE-002` LOC ceilings (`grand_total <= 24,930`).
+- `HW-SKILL-006` (`decided`): **Clean Strip Boundary:** `haligward-wire`, `haligward-core`, `haligward-shell`, `haligward-cli`, and `haligward-configurator` MUST remove legacy `script_worker` `COMPAT_EXCEPTIONS` entries and introduce zero `STRIPPED_NAMES` regressions while remaining strictly inside `HW-CORE-002` LOC ceilings (`SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`).
 - `HW-PROV-010` (`decided`): **Sixth Closed Provider Role (`providers.skill_runtime`) — Opt-In Resolution (Amends `SPEC-007` `HW-PROV-002`):** `ProviderRole` MUST be a closed 6-variant enum adding `SkillRuntime` (config key: `skill_runtime`, env override: `HALIGWARD_SKILL_RUNTIME`, default executable: `haligward-skill-runtime`). Unlike the other 5 provider roles, `skill_runtime` MUST be strictly **opt-in**: if `providers.skill_runtime` is absent from config and no explicit/env override is set, handshake observation MUST be `Absent` (never auto-activating merely because a binary exists on `PATH`). Under `security_posture: hardened`, `HALIGWARD_SKILL_RUNTIME` env override MUST return `Refuse(provider_env_override_refused)`.
 - `HW-PROV-011` (`decided`): **`skill-runtime/v1` Wire Protocol & Phase-1 `script-worker-v1` Enforcement:** Providers speaking `skill-runtime/v1` MUST implement one-shot argv ops `capabilities`, `check`, and `exec` over bounded JSON stdin/stdout (`protocol: "skill-runtime/v1"`, `deny_unknown_fields`, response `<= 1 MiB`, `max_output_bytes` in `1..=131072` so `6 * max_output_bytes + 4096 <= 1 MiB`, `timeout_seconds` in `1..=300` strictly `< provider_timeout_seconds`). Builtin Phase-1 runner `haligward-skill-runtime` (compiled as a separate binary target inside `crates/haligward-shell`, NOT a hidden mode of `haligward`) MUST enforce: argv-only execution (`Command::new(interpreter_path)` for operator-bound `python3-v1` or `sh-v1`, NEVER `sh -c`), `env_clear()` + fixed safe base + allowlisted `capabilities.env_read` (refusing `LD_*`, `DYLD_*`, `HALIGWARD_*`, `PYTHON*`, `PATH`), canonical `cwd` and `script` confinement + `script_sha256` verification, process-group `SIGKILL` on timeout/overflow with ZERO partial output leaked, and honest advertisement `enforces: ["env_read", "secrets"]`, `attests: {env_clear: true, cwd_confined: true, argv_only: true}`.
 - `HW-PROV-012` (`decided`): **Typed Phase-2 Extension Hook (`go-v1`, `cargo-v1`):** Wire mode enum `SkillMode` MUST be closed to `{"script-worker-v1", "go-v1", "cargo-v1"}` (rejecting `npm-v1`, `swift-v1`, `node-v1`, etc.). Core `SkillRuntimeMode` maps to support bits `{ScriptV1: 0x1, BuildGoV1: 0x2, BuildCargoV1: 0x4}`. Phase-1 builtin runner advertises `drivers: []` (`advertised = 0x1`), so `BuildGoV1`/`BuildCargoV1` return `Refuse(unsupported_executable_skill)` until an external provider advertises bit `0x2`/`0x4` with zero core/Lean changes.
-- `HW-CORE-011` (`decided`): **Core Skill Admission FSM (`evaluate_skill_admission`):** `haligward-core` MUST implement `evaluate_skill_admission(mode, handshake, advertised, source_verified) -> Result<(), CoreError>`: `Inert` always returns `Ok(())`; non-inert modes MUST require `handshake == Present` (`Absent -> Refuse(unsupported_executable_skill)`, `Unavailable -> Close(evidence_unavailable)`), `advertised <= 0x0007` (`> 0x0007 -> Close(evidence_unavailable)`), `(advertised & support_bit(mode)) != 0` (`0 -> Refuse(unsupported_executable_skill)`), and `source_verified == true` (`false -> Refuse(signer_not_authorized)`). Exec-time callers MUST re-run handshake + admission on every invocation.
+- `HW-CORE-011` (`decided`): **Core Skill Admission FSM (`evaluate_skill_admission`):** `haligward-core` MUST implement `evaluate_skill_admission(mode, handshake, advertised, source_verified) -> Result<(), CoreError>`: `Inert` always returns `Ok(())`; non-inert modes MUST require `handshake == Present` (`Absent -> Refuse(unsupported_executable_skill)`, `Unavailable -> Close(evidence_unavailable)`), `advertised <= 0x0007` (`> 0x0007 -> Close(evidence_unavailable)`), `(advertised & support_bit(mode)) != 0` (`0 -> Refuse(unsupported_executable_skill)`), and `source_verified == true` (`false -> Refuse(signer_not_authorized)`). Exec-time callers MUST re-run handshake + admission on every invocation using a shell-private `BoundSkillRuntimeRequest` constructed inside the locked-member path directly from freshly verified granting-consumer and selected-skill `VerifiedObjectProof` receipts (`gitops::verify_git_object_trust`), staged script digest, command, and capabilities — never accepting a bare unauthenticated `bool`.
 - `HW-CORE-012` (`decided`): **Core Capability, Exec Bounds & Inert Mode FSM (`evaluate_skill_capability`, `check_inert_file_mode`):** `evaluate_skill_capability(set, req)` MUST enforce `1 <= timeout_seconds <= 300`, `timeout_seconds < provider_timeout_seconds`, `1 <= max_output_bytes <= 0x0002_0000`, `req.isolated == true`, and for each of the 5 capability bits `{0x01 env_read, 0x02 secrets, 0x04 exec, 0x08 network, 0x10 filesystem}`, either `(declared & bit) != 0` OR `(enforceable & bit) != 0` (otherwise `Refuse(skill_capability_denied)` `0x0509` or `Refuse(skill_exec_bounds_exceeded)` `0x050A`). `check_inert_file_mode(mode)` MUST refuse any mode with `(mode & 0x0E5B) != 0` (`Refuse(unsupported_executable_skill)`).
 ## 3. State Machine, Core Data Model & Three-Valued Verdict Semantics
 - **Admission & Execution State Machine:**
@@ -1095,13 +1095,11 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
   - `skill_capability_denied` (`0x0509` / `1289`, `Refuse`), `skill_exec_bounds_exceeded` (`0x050A` / `1290`, `Refuse`), `unsupported_executable_skill` (`0x0504` / `1284`, `Refuse`), `evidence_unavailable` (`0x060B` / `1547`, `Close`), `signer_not_authorized` (`0x0303` / `771`, `Refuse`), `provider_timeout_out_of_bounds` (`0x0606` / `1542`, `Refuse`).
 
 ## 5. Honest Threat Model, Security & Access Control Invariants
-- **What Lean 4 Proves (`T1..T6`, `0 sorry`, `{propext, Classical.choice, Quot.sound}` only):**
-  - `T1 skill_default_refuses_exec`: opt-in default (`Absent`) refuses all non-inert modes; `Unavailable` closes; `Inert` always admits.
-  - `T2 skill_admission_sound`: any admitted non-inert mode requires `Present`, valid advertised bitmask `<= 0x7`, matching support bit, and `source_verified == true`.
-  - `T3 skill_build_requires_advertisement`: `BuildGoV1`/`BuildCargoV1` refused unless bits `0x2`/`0x4` are advertised (with positive control `adv = 0x2`).
-  - `T4 skill_capability_undeclared_enforced`: every bit in `{0x01, 0x02, 0x04, 0x08, 0x10}` MUST be declared OR enforceably denied by the provider, and `isolated == true`.
-  - `T5 skill_exec_bounds`: `1 <= timeout <= 300`, `timeout < provider_timeout`, `1 <= max_output_bytes <= 0x0002_0000`, and `6 * MAX_SKILL_OUTPUT_BYTES + 0x1000 <= MAX_PROVIDER_RESPONSE_BYTES`.
-  - `T6 inert_file_mode_sound`: `check_inert_file_mode` forbids all 8 bits of `0x0E5B` (setuid/setgid/sticky, group/other write, AND owner/group/other execute).
+- **What Lean 4 Proves (`T1..T6` + `SkillSupportMask`, `0 sorry`, `{propext, Classical.choice, Quot.sound}` only):** All 6 obligations are proved as explicit conjunct clauses of manifest-gated parent theorems in `HaligwardCore.Proofs` (`FSPEC-001` `HW-FCORE-059..063`) and independently asserted as compile-time propositions in `HaligwardCore.CheckAxioms` (`CONF-014` `M9`):
+  - `T1..T3` (`HW-FCORE-059`, `HaligwardCore.Proofs.skill_admission_sound`): opt-in default (`Absent`) refuses all non-inert modes, `Unavailable` closes, `Inert` always admits (`T1`); admitted non-inert modes require `Present`, valid `SkillSupportMask <= 0x7`, matching support bit, and `source_verified == true` (`T2`); `BuildGoV1`/`BuildCargoV1` refused unless bits `0x2`/`0x4` advertised with positive control `adv = 0x2` (`T3`).
+  - `T4..T5` (`HW-FCORE-060`, `HaligwardCore.Proofs.skill_capability_undeclared_enforced`): every bit in `{0x01, 0x02, 0x04, 0x08, 0x10}` MUST be declared OR enforceably denied with `isolated == true` (`T4`); `1 <= timeout <= 300`, `timeout < provider_timeout`, `1 <= max_output_bytes <= 0x0002_0000`, and `6 * MAX_SKILL_OUTPUT_BYTES + 0x1000 <= MAX_PROVIDER_RESPONSE_BYTES` (`T5`).
+  - `T6` (`HW-FCORE-061`, `HaligwardCore.Proofs.inert_file_mode_sound`): `check_inert_file_mode` forbids all 8 bits of `0x0E5B`.
+  - `HW-FCORE-062..063` (`HaligwardCore.Proofs.skill_support_mask_parse_iff`): `parse_skill_support_mask` / `skill_support_mask_bits` round-trip over `<= 0x0007`.
 - **Honest Enforcement Limitation (`#![forbid(unsafe_code)]`):** Because the workspace forbids `unsafe` (including `Command::pre_exec`), the builtin Phase-1 `haligward-skill-runtime` cannot apply kernel network/filesystem/exec sandboxing and honestly advertises `enforces: ["env_read", "secrets"]`. Consequently, fail-closed `evaluate_skill_capability` refuses skills requesting restricted/denied `network`, `exec`, or `filesystem` unless an external sandboxed `skill-runtime/v1` provider advertising those enforcement bits is configured.
 - **Residual TCB Boundaries:** OS filesystem TOCTOU between script SHA-256 verification and interpreter `execve`, and correctness of external `skill-runtime/v1` providers.
 
@@ -1109,15 +1107,15 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - **Executable Suite:** `CONF-014` (`TOOL-006`) + `CONF-013` Gate 4 verify:
   1. `rust-test proof`: `lake build` + `CheckAxioms.lean` (`0 sorry`, standard axioms only, `T1..T6` registered).
   2. `rust-test lint`: `cargo clippy --workspace --all-targets -- -D warnings`, `#![forbid(unsafe_code)]`, `haligward-core --no-default-features`.
-  3. `rust-test test`: `haligward-core-tests`, `haligward-wire`, `haligward-shell` (`profile_homes`, `config_providers_api`, real black-box `e2e_cli`), `haligward-cli`, `haligward-conformance` (`CONF-013` + `CONF-014` + `figaruntime` drop-in mock + Gate 4 LOC `<= 24,930` & `strip-boundary == 0`).
+  3. `rust-test test`: `haligward-core-tests`, `haligward-wire`, `haligward-shell` (`profile_homes`, `config_providers_api`, real black-box `e2e_cli`), `haligward-cli`, `haligward-conformance` (`CONF-013` + `CONF-014` + `figaruntime` drop-in mock + Gate 4 LOC ceilings (`SPEC-027` `HW-VREPO-008`) & `strip-boundary == 0`).
   4. `rust-test security`: `cargo audit` (0) + `cargo deny --locked` (0).
 
 ---
 
 ### SPEC-024: Curator Parity Restoration (P0-1..P0-4, P1-1..P1-10, P2), Built-In Managed-Home Seeds & MCP Native Writers, Compose E2 Byte-Identity, and Gate 4 Test-LOC Amendment (HW-PARITY-001..008)
 
-- **Key:** `SPEC-024` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r3` (`rev_jlyy5anudbq4zhuejp3lelqvca`)
-- **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-007`, `SPEC-021`, `SPEC-023`
+- **Key:** `SPEC-024` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r6` (`rev_komqwwx6jst3z7nb4flvo4q4va`)
+- **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-021`, `SPEC-023`
 - **Supports:** `CONF-015`, `SPEC-025`
 
 # SPEC-024: Curator Parity Restoration (P0-1..P0-4, P1-1..P1-10, P2), Built-In Managed-Home Seeds & MCP Native Writers, Compose E2 Byte-Identity, and Gate 4 Test-LOC Amendment (HW-PARITY-001..008)
@@ -1181,7 +1179,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### SPEC-025: Abstract Seat Attachments (attachment-provider/v1), Launch Env Policy & One-Command Seat Lifecycle (HW-ATT-001..006)
 
-- **Key:** `SPEC-025` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r1` (`rev_zmi6q5v3t74n4btxmv6jmuaoay`)
+- **Key:** `SPEC-025` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r4` (`rev_pdtdffro7snisx5qggpydr6wey`)
 - **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-007`, `SPEC-024`
 - **Supports:** `CONF-016`, `SPEC-026`
 
@@ -1249,7 +1247,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### SPEC-026: Decoupled Push Ingress (attachment-ingress/v1) & Host Attachment Resolution (HW-ATT-007..009)
 
-- **Key:** `SPEC-026` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r1` (`rev_pbwuzhmjtl23iielsacxmcqqgi`)
+- **Key:** `SPEC-026` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r4` (`rev_a6t4o44dtnfjyh2mta4q6uofry`)
 - **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-025`
 - **Supports:** `CONF-017`
 
@@ -1296,7 +1294,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### SPEC-027: Native Offline Profile Repository Validation (`haligward profile validate-repo`), Core-Shell Seam Closure & Gate-4 LOC Amendment (`HW-VREPO-001..008`)
 
-- **Key:** `SPEC-027` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r6` (`rev_w6ycvsnernq5w644rfs3q7wxwy`)
+- **Key:** `SPEC-027` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r8` (`rev_5ihffq54hp7au2qwxrivwndmjq`)
 - **Grounded On:** `AXIOM-261126-39atr4`, `FSPEC-001`
 - **Supports:** `CONF-018`
 
@@ -1316,8 +1314,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 - `HW-VREPO-004` (`decided`): **Portable Same-Repo Closure, Weights & Skill Hygiene:** `validate-repo` MUST reject external `git` coordinates on context dependencies and same-repo `git` URLs on skills (`non_portable_same_repo_dep`), forbid `revision`/`tag`/`range` pins on same-repo dependencies (`same_repo_pin_forbidden`), validate closure acyclicity across ALL packages (including non-role layers/capabilities) via `haligward_core::check_closure_budget`, enforce weight integer bounds (`0..=2147483647`), root-only `weights` maps (`non_root_weights`), transitive weight conflict detection (`weight_conflict`), duplicate profile names, and same-repo skill `SkillFilter::check` + frontmatter/manifest name checks.
 - `HW-VREPO-005` (`decided`): **Portability, Secret & Hidden-Unicode Scans with Redaction:** `validate-repo` MUST scan `catalog.json` (self-exempting only its top-level `portability` configuration block via exact `RawValue` span stripping), all `README.md` files, all declared context modules, and all referenced `SKILL.md` files against built-in portability, secret-marker, and hidden-Unicode rules plus optional repo-local `catalog.json` `portability.{forbidden_terms,forbidden_patterns}` rules (bounded to <= 64 patterns, <= 1024 B each, 1 MiB compiled regex limit). Output findings and role identifiers MUST redact any control characters or matched secret/portability patterns before printing.
 - `HW-VREPO-006` (`decided`): **Unified `B10` System-Policy Loader:** `ConfigStore::load_effective` and `profiles::effective_profile_config` MUST share ONE canonical FD-authenticated (`O_NOFOLLOW | O_NONBLOCK`) loader (`config_store::load_system_policy`) that authenticates fixed compile-time system policy paths via `haligward_core::policy::system_policy_gate` FIRST, derives effective posture via `effective_posture`, and gates any non-empty `HALIGWARD_SYSTEM_CONFIG`/`ARCHON_SYSTEM_CONFIG`/`CURATOR_SYSTEM_CONFIG` override via `evaluate_system_path_override` BEFORE opening the override path.
-- `HW-VREPO-007` (`decided`): **Core-to-Shell Seam Fidelity & Linear Publication:** Production crates (`haligward-wire`, `haligward-shell`, `haligward-cli`, `haligward-configurator`) MUST consume and persist validated core newtypes (`SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`), enforce single-use linear `StagedPublication` commit witnesses in `ProfileManager::publish`, route profile evidence loading and startup verification through `require_two_observations`/`combine_verdict`/`evaluate_startup_verification`, and pass `rust-test 0.2.0 proof-tree --strict-fspec --strict-shell-seam` with zero uncalled direct proofs and zero unproven called core functions.
-- `HW-VREPO-008` (`decided`): **Amended Gate-4 Owned LOC Ceilings:** Superseding `SPEC-024` `HW-PARITY-008` to accommodate native `validate-repo`, strengthened full-domain Lean 4 proofs (`58` theorems), and expanded conformance tests, Gate 4 (`haligward_conformance::loc::Ceilings::SPEC`) MUST enforce `core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500` (enforced directly in `loc::gate` as `loc-tests`), and `grand_total <= 41,500`, while retaining `strip-boundary` and `core-purity` unchanged.
+- `HW-VREPO-007` (`decided`): **Core-to-Shell Seam Fidelity, Linear Publication & Activation Boundary:** Production crates (`haligward-wire`, `haligward-shell`, `haligward-cli`, `haligward-configurator`) MUST consume and persist validated core newtypes (`SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`, `SkillSupportMask`), mint shell-private non-`Copy` `PublicationAdmission` only after guarded recovery, staging, MCP initial-preimage verification, and collision checks complete, and consume linear `StagedPublication` (`commit_staged_publication`) ONLY AFTER all per-target preimage checks, backups, and `rename_entry_noreplace` swaps succeed right before durable `.publication.json` `committed: true` replacement + `sync_dir` (documenting and testing the indeterminate durability interval if `sync_dir` fails after journal rename, where recovery may observe `committed: true`). CLI activation (`haligward profile use`) is a separate post-publication operation updating both `<home>/current` (regular file) and `environments.current_profile` in machine config with explicit compensation on API failure. All 63 `FSPEC-001` functions MUST pass `rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam` with zero uncalled direct proofs and zero unproven called core functions.
+- `HW-VREPO-008` (`decided`): **Amended Gate-4 Owned LOC Ceilings:** Superseding `SPEC-024` `HW-PARITY-008` to accommodate native `validate-repo`, strengthened full-domain Lean 4 proofs (`52` manifest-gated theorems + `SpecModel`/`Refinement` + `CheckAxioms` compile-time `T1..T6` assertions), and expanded conformance tests, Gate 4 (`haligward_conformance::loc::Ceilings::SPEC`) MUST enforce `core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500` (enforced directly in `loc::gate` as `loc-tests`), and `grand_total <= 41,500`, while retaining `strip-boundary` and `core-purity` unchanged.
 
 ## 3. State Machine, Verdict Semantics & Data Model
 - **Validation Report Model:** `Report { ok: bool, manifest_count: usize, roles: Vec<Role>, warnings: Vec<Finding>, errors: Vec<Finding> }`, where `ok == errors.is_empty()`, findings are sorted and deduplicated, and `warnings` (such as broken relative skill links) do not fail `ok`.
@@ -1341,7 +1339,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | `HW-VREPO-004` | Portable same-repo deps, cycles (incl. non-role), weights, skills | `haligward-shell::validate_repo::guards_cycles_and_checks_weight_diagnostics` |
 | `HW-VREPO-005` | Built-in + repo-local portability/secret/hidden-Unicode scans & redaction | `haligward-shell::validate_repo::scans_portability_rules_and_never_echoes_matched_secrets` |
 | `HW-VREPO-006` | Shared `B10` FD-gated system policy loader & hardened override refusal | `haligward-shell::config_store::tests::b10_hardened_posture_refuses_system_env_override_before_opening` |
-| `HW-VREPO-007` | Core-to-shell seam refined types, linear publication & `proof-tree` AST audit | `haligward-shell::config_store::tests::missing_posture_is_hardened_and_runtime_edits_preserve_authority` |
+| `HW-VREPO-007` | Core-to-shell seam refined types, linear publication & `proof-tree` AST audit | `haligward-shell::profiles::tests::publication_linear_commit_and_dual_side_journal_recovery` |
 | `HW-VREPO-008` | Amended Gate-4 LOC ceilings & `loc-tests` enforcement | `haligward-conformance::conf015::conf015_gate4_amended_ceilings_and_strip_boundary` |
 
 ---
@@ -1352,7 +1350,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - **Key:** `REG-001` · **Type:** `registry` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r4` (`rev_hkb5c5g3qmm5o6p4qdre2csxwa`)
 - **Grounded On:** `SPEC-004`, `SPEC-005`, `SPEC-006`, `SPEC-007`, `SPEC-017`, `SPEC-018`, `SPEC-019`, `SPEC-020`
-- **Supports:** `CONF-001`, `CONF-009`, `CONF-010`, `CONF-011`, `CONF-012`, `CONF-013`, `CONF-014`, `CONF-015`
+- **Supports:** `CONF-001`, `CONF-009`, `CONF-010`, `CONF-011`, `CONF-012`, `CONF-013`, `CONF-014`
 
 # REG-001: Haligward Closed Manifest Schema, Provider Role, Diagnostic & Refusal Code Registry
 
@@ -1462,14 +1460,14 @@ Executable Go test suites validating `HW-CFG-001..009`:
 
 ---
 
-### CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012)
+### CONF-006: Agent-Facing API (agentquery) & Ordered Model Onboarding Conformance Suite (SPEC-012)
 
-- **Key:** `CONF-006` · **Type:** `conformance` · **State:** `accepted` · **Support:** `unsupported` · **Depth:** `3` · **Revision:** `r3` (`rev_sca33eui2u7kjrgvzg3lu4f5c4`)
+- **Key:** `CONF-006` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r4` (`rev_xbl24xygwv33xjje7p2fbj4txi`)
 - **Grounded On:** `SPEC-012`
 
 # CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012)
 ## Conformance Vector Suite for SPEC-012 (Agent-Facing API on `haligward` & `haligward-configurator`)
-Executable Go test suites validating `HW-API-001..008`:
+Executable Go test suites validating `HW-API-001..009`:
 1. **`internal/agentapi/agentapi_test.go`**:
    - Client schema (`haligward q` / `m` / `guide`): `schema()`, `guide()`, `guide(topic=...)`, `runtimes()` with filters (`enabled`, `harness`, `tier`, `available`), field projection (`{ id models }`), presets (`minimal`, `overview`, `full`), `tiers()`, `profiles()`, `environments()`, `sessions()` (with & without sanctuary state dir), `summary()`, semicolon batching (`runtimes(); tiers(); summary()`), `compact` vs `json` rendering, and `use_profile` dry-run/apply.
    - Configurator schema (`haligward-configurator q` / `m` / `guide`): `schema()`, `guide()`, `status()` (zero-config & configured), `vocabularies()`, `knobs(group=...)`, `runtimes()`, `credential_stores()`, `env()`, `top()` (including secret refusal), `validate()`, and all mutations (`set_credential_store`, `unset_credential_store`, `set_runtime`, `enable_runtime`, `disable_runtime`, `unset_runtime`, `set_env`, `unset_env`, `set_top`, `unset_top`, `set_startup_verification`) including Layer-1 enum `AllowedValues` recovery hints, `--dry-run` zero-write proof, `--confirm` destructive guard, and system-lock refusal.
@@ -1480,6 +1478,8 @@ Executable Go test suites validating `HW-API-001..008`:
    - Zero harness-ID literals in `internal/agentquery/`, `internal/agentapi/`, `cmd/haligward-configurator/`, and `cmd/haligward/agent_api.go`.
    - Zero PII/personal paths/hostnames in Git.
    - Full `-race -count=1` via `TOOL-001`.
+
+4. **Rust Configurator & Ordered Model Onboarding (`HW-API-009`):** `crates/haligward-shell/tests/config_providers_api.rs` verifies 1-command `runtime add-model` / `remove-model` ordered writes (`catalog_first` for add, `config_first` for remove), real `runtime-provider/v1` temp-HOME validation, `catalog_commit_incomplete` recovery guidance, and `--dry-run` parity via `TOOL-006` (`rust-test 0.2.4`).
 
 ---
 
@@ -1594,20 +1594,20 @@ Executable conformance vector suite verifying `SPEC-11` (`HW-SEAT-001..004`, `HW
 
 ### CONF-013: Differential Go-vs-Rust+Lean4 Parity, Strip-Boundary, d617 & B1-B22 Security Regression Conformance Suite (SPEC-021, SPEC-022)
 
-- **Key:** `CONF-013` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r2` (`rev_vkcj2icex2wsp3m7grpyvlmz54`)
+- **Key:** `CONF-013` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r5` (`rev_d7a5ylcs5lv4st2ffilk4huafi`)
 - **Grounded On:** `REG-001`, `SPEC-021`, `SPEC-022`
 
 # CONF-013: Differential Go-vs-Rust+Lean4 Parity, Strip-Boundary, d617 & B1-B22 Security Regression Conformance Suite (SPEC-021, SPEC-022)
 
 - **Governing SPECs:** `SPEC-021` (`HW-CORE-001..010`), `SPEC-022` (`HW-KNOB-001..010`), `REG-001`
 - **Vector Paths (`props.vector_path`):** `conformance/vectors/dir036-rust-lean-parity.json,conformance/vectors/d617-meta-keeper.json,conformance/vectors/b1-b22-regressions.json`
-- **Runner Tool (`props.runner_tool`):** `TOOL-006` (`lake build && cargo test --workspace && rust-test --remote work-mac`)
+- **Runner Tool (`props.runner_tool`):** `TOOL-006` (`lake build && cargo test --workspace && rust-test --remote <alias> --worker-sha256 <sha> --timeout 300`)
 
-## 1. Formal Proof Gate (Lean 4 — `lean/HaligwardSpec`)
-1. **`lake build` Zero-`sorry` Gate:** All `27` Lean 4 theorems mandated by `HW-CORE-008` compile cleanly with zero `sorry`, zero custom axioms outside bounded SHA-256 / Ed25519 cryptographic assumptions.
+## 1. Formal Proof Gate (Lean 4 — `lean/HaligwardCore`)
+1. **`lake build` Zero-`sorry` Gate:** All `52` manifest-gated Lean 4 theorems mandated by `FSPEC-001` (`HW-FCORE-001..063`) & `PROOF-001` (`SpecModel` + `Refinement` + `Proofs` + `CheckAxioms`) compile cleanly with zero `sorry` and `{propext, Classical.choice, Quot.sound}` only via `TOOL-009` (`rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam`).
 2. **Core Purity & LOC Ceiling Gate (`HW-CORE-001`, `HW-CORE-002`):**
    - `cargo check -p haligward-core --no-default-features` succeeds under `#![no_std]` + `#![forbid(unsafe_code)]`.
-   - CI LOC ratchet verifies `haligward-core <= 7,490`, `lean/HaligwardSpec <= 3,800`, `haligward-shell <= 9,640` (`<= 20,930` owned production LOC), and Rust tests `<= 4,000` (`<= 24,930` grand total).
+   - CI LOC ratchet (`SPEC-027` `HW-VREPO-008`) verifies `core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500`, and `grand_total <= 41,500`.
    - Zero references to `DELETE_FOREVER` subsystems (`godriver`, `rustsource`, `swiftpm*`, `npm*`/`pnpm*`/`yarn*`, `artifactpolicy`, `scriptworker`, `cmd/curator`, `muse`/`opencode`/`pi`/`cursor`/`gemini`/`windsurf`).
 
 ## 2. Differential Go-vs-Rust+Lean4 Parity Vectors (`CONF-001..009` + `d617`)
@@ -1619,7 +1619,7 @@ Executable conformance vector suite verifying `SPEC-11` (`HW-SEAT-001..004`, `HW
 ## 3. Live Defect Regression Vectors (`B1–B22` — `SPEC-022`)
 1. **Typed Knob Addressing (`B1/B1a/B1b/B4/B5`):** `source_signers.github.com/example/repo` set/show/unset + `set_source_signers`/`unset_source_signer`; dotted profile `team.prod` across `permissions`/`overlays`/`isolation`/`credential_store`; unlocked `isolation.*.codex_cli`.
 2. **Schema & Hardening (`B2/B3/B9/B10/B11`):** Monotone `schema_version: 12` preservation under `credential_store`/`runtimes` edits; system v12 acceptance; waiver `hash_version` on v11/v12; refusal of `HALIGWARD_SYSTEM_CONFIG` override & non-`ENOENT` stat errors -> `Close(policy_path_untrusted)`; system-locked `hardened` dominance over `schema_version: 1` and `require_source_signers: false`.
-3. **AgentQuery, Dry-Run & RMW Atomicity (`B6/B7/B8/B17/B18/B22`):** Exact dry-run/apply error parity; rejection of malformed bools/enums/duplicate args/duplicate JSON keys; unified 4-harness alias normalization (`agy/claude/codex/kimi`); concurrent-writer `config_preimage_changed` refusal; zero delete-before-rename; reload failure -> `Unavailable`.
+3. **AgentQuery, Dry-Run & RMW Atomicity (`B6/B7/B8/B17/B18/B22`):** Shared dry-run/apply validation observation parity (`O_RDONLY` lock trust/metadata check, snapshot/lock/floor/schema validation) explicitly separated from apply-only `O_RDWR|O_CREAT`+`flock`/RO-mount I/O and preparation-retry vs final `config_preimage_changed` refusal; rejection of malformed bools/enums/duplicate args/duplicate JSON keys; unified 4-harness alias normalization (`agy/claude/codex/kimi`); concurrent-writer `config_preimage_changed` refusal; zero delete-before-rename; reload failure -> `Unavailable`.
 4. **Provider Hardening & Cache Collision (`B12/B13`):** Hardened refusal of `HALIGWARD_*_PROVIDER`, config-error -> `Close`, explicit child env allowlist, >1 MiB stdout -> `Close(provider_response_overflow)`, and distinct cache paths for `example.com/a_b/c` vs `example.com/a/b_c`.
 5. **Go Seat Stack Regression Gate (`B20/B21` — coordinated with `CONF-011`/`CONF-012`):** Verify Go seat stack fixes for `seatmail` `[exp, exp+skew]` replay window, capacity-exhaustion refusal, nil-cache refusal, sender/cipher binding, and `seatfirewall` uint32 UID bounds, deny-all validation, ICMP rule caveat, and `pfctl -X` release.
 
@@ -1627,14 +1627,14 @@ Executable conformance vector suite verifying `SPEC-11` (`HW-SEAT-001..004`, `HW
 
 ### CONF-014: Legacy Curator DTO Compat, Zero-Exec Inert Materialization (0o600), providers.skill_runtime (script-worker-v1) & Real haligward-shell Black-Box E2E Suite (SPEC-023)
 
-- **Key:** `CONF-014` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r2` (`rev_pjkzhsc6g46o2wpwocesaeytby`)
+- **Key:** `CONF-014` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r5` (`rev_q6psef63fg5b3li3g256azjjbe`)
 - **Grounded On:** `REG-001`, `SPEC-007`, `SPEC-021`, `SPEC-023`
 
 # CONF-014: Legacy Curator DTO Compat, Zero-Exec Inert Materialization (`0o600`), `providers.skill_runtime` (`script-worker-v1`) & Real `haligward-shell` Black-Box E2E Suite (SPEC-023)
 
 ## 1. Abstract, Scope & Non-Goals
 This conformance suite defines the executable verification contract for `SPEC-023`, covering:
-1. **Lean 4 Proof & Axiom Gate (`T1..T6`):** Machine-checked extraction (`Charon -> Aeneas -> Lean 4`) and proof of all 6 new `SPEC-023` theorems (`skill_default_refuses_exec`, `skill_admission_sound`, `skill_build_requires_advertisement`, `skill_capability_undeclared_enforced`, `skill_exec_bounds`, `inert_file_mode_sound`) with `0 sorry`, standard axioms `{propext, Classical.choice, Quot.sound}` only, zero `bv_decide`, and verified mutation controls (`M1..M10`).
+1. **Lean 4 Proof & Axiom Gate (`T1..T6`):** Machine-checked extraction (`Charon -> Aeneas -> Lean 4`) and proof of all 6 `SPEC-023` obligations (`T1..T3 -> skill_admission_sound` `HW-FCORE-059`, `T4..T5 -> skill_capability_undeclared_enforced` `HW-FCORE-060`, `T6 -> inert_file_mode_sound` `HW-FCORE-061`, plus `skill_support_mask_parse_iff` `HW-FCORE-062..063`) with compile-time `T1..T6` proposition assertions in `CheckAxioms.lean` with `0 sorry`, standard axioms `{propext, Classical.choice, Quot.sound}` only, zero `bv_decide`, and verified mutation controls (`M1..M10`).
 2. **Legacy Curator DTO Normalization & Lock Compat Vectors (`CONF-014` JSON vectors):** Schema-banded positive and negative parsing of `agent-context.json` (`1..=5`) and `agent-skill.json` / `csk-skill.json` / `agents/runtime.json` (`1..=9`), `codex_settings` normalization, `capabilities` validation, `withheld` hard-exclusion non-resurrection, `allow_exec` lock compatibility, and zero `npm`/`pnpm`/`yarn`/`swift`/`node` runtime modes.
 3. **Inert Materialization `0o600` Regression Gate:** Positive and negative black-box tests proving Git `100755` files under `scripts/` and `references/` materialize strictly as `0o600` (`mode & 0o777 == 0o600`) across all enabled harnesses, while out-of-band `chmod +x` triggers drift detection.
 4. **Unified `providers.skill_runtime` (`skill-runtime/v1`) & Drop-In Mock Gate:** Opt-in absence check (binary on `PATH` without config refuses `1284`), Phase-1 `haligward-skill-runtime` (`python3-v1`, `sh-v1`) positive/negative capability, env isolation, timeout process-group kill, output overflow zero-leak, SHA-256 verification, path confinement, argv-only metacharacter safety, Phase-2 `go-v1`/`cargo-v1` refusal vs mock advertisement admission, and third-party drop-in mock (`figaruntime`) parity.
@@ -1647,27 +1647,27 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - Testing kernel-specific Linux Landlock/netns isolation inside the `#![forbid(unsafe_code)]` builtin runner.
 
 ## 2. Terminology & Numbered Rule Inventory
-- `CONF-014-01` (`decided`): **Lean 4 `0 sorry` & Standard Axioms Gate:** `rust-test proof` (`lake build` + `CheckAxioms.lean`) MUST pass with all 6 `SPEC-023` theorems registered in `requiredTheorems` and using ONLY `{propext, Classical.choice, Quot.sound}`.
+- `CONF-014-01` (`decided`): **Lean 4 `0 sorry` & Standard Axioms Gate:** `rust-test proof` (`lake build` + `CheckAxioms.lean`) MUST pass with parent theorems `skill_admission_sound`, `skill_capability_undeclared_enforced`, `inert_file_mode_sound`, and `skill_support_mask_parse_iff` registered in `requiredTheorems` and all 6 `T1..T6` propositions independently asserted in `CheckAxioms.lean` and using ONLY `{propext, Classical.choice, Quot.sound}`.
 - `CONF-014-02` (`decided`): **Core Scalar & Admission Parity Gate:** `haligward-core-tests` and `conformance/vectors/dir050-skill-runtime.json` MUST exhaustively verify the `mode x observation x advertised x source_verified` matrix, `SkillCapabilitySet` all-5-bit enforcement, `SkillExecRequest` bounds (`1..=300`, `t < provider_t`, `1..=131072`), `INERT_MODE_FORBIDDEN_MASK = 0x0E5B`, and `ALL_ERRORS` count `44` with unique non-zero codes.
 - `CONF-014-03` (`decided`): **Legacy Curator v1..9 Normalization & Diagnostics Gate:** Valid legacy `agent-context.json` v1..5 and `agent-skill.json`/`csk-skill.json`/`agents/runtime.json` v1..9 manifests (including `go-v1` + `build_roots` and `script-worker-v1` + `runtime_roots`) MUST install cleanly in inert `mode: full|context`, withhold `build_roots ∪ runtime_roots ∪ script paths`, emit sorted `skill_commands` diagnostics, and refuse `mode: runtime` without an enabled `providers.skill_runtime` with `1284`.
 - `CONF-014-04` (`decided`): **Inert `0o600` Negative Security Gate:** Any skill containing Git `100755` scripts or files MUST materialize strictly `0o600` on disk in every enabled harness; out-of-band `chmod 0o700` MUST be reported as drift.
 - `CONF-014-05` (`decided`): **`providers.skill_runtime` (`skill-runtime/v1`) Black-Box Security Gate:** Real binary E2E MUST verify: (a) opt-in refusal when unconfigured; (b) allowlisted `env_read` visible & ambient secret hidden; (c) undeclared unenforceable capability refused `skill_capability_denied`; (d) `2x` output overflow refused `skill_exec_bounds_exceeded` with `0` leaked output bytes; (e) timeout kills child AND grandchild PIDs; (f) `..`/symlink escape & `script_sha256` mismatch refused; (g) shell metacharacters in argv (`["; touch pwn"]`) treated as literal data; (h) `go-v1`/`cargo-v1` refused by Phase-1 builtin and admitted by mock provider advertising bits `0x2`/`0x4`; (i) `npm-v1`/`swift-v1`/`node-v1` rejected; (j) wrong protocol envelope fails `Close`.
-- `CONF-014-06` (`decided`): **LOC Ceiling & Strip-Boundary Gate:** `CONF-013` Gate 4 MUST pass with `grand_total <= 24,930`, zero `STRIPPED_NAMES` hits (with legacy `script_worker` `COMPAT_EXCEPTIONS` removed), and a permanent plant control verifying `ScriptWorkerV1` trips `strip-boundary` while `ScriptV1` does not.
+- `CONF-014-06` (`decided`): **LOC Ceiling & Strip-Boundary Gate:** `CONF-013` Gate 4 MUST pass with `SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`, zero `STRIPPED_NAMES` hits (with legacy `script_worker` `COMPAT_EXCEPTIONS` removed), and a permanent plant control verifying `ScriptWorkerV1` trips `strip-boundary` while `ScriptV1` does not.
 ## 3. State Machine, Vector Categories & Execution Model
 - **Suite Layout:**
-  1. `lean/HaligwardCore/Proofs.lean` + `CheckAxioms.lean`: Theorems `T1..T6` proved against freshly Aeneas-extracted `HaligwardCore.lean` via `work-mac` (`rust-test proof`).
+  1. `lean/HaligwardCore/Proofs.lean` + `CheckAxioms.lean`: Theorems `T1..T6` proved against freshly Aeneas-extracted `HaligwardCore.lean` via `<alias>` (`rust-test proof`).
   2. `crates/haligward-core-tests`: Exhaustive scalar admission matrix, capability bitset matrix, exec bounds edge cases, `check_inert_file_mode` (`0x0E5B`), `ALL_ERRORS == 44` uniqueness, and verdict-kind lattice checks.
   3. `conformance/vectors/dir050-skill-runtime.json`: Language-neutral JSON vectors covering legacy Curator v1..9 manifests, `agents/runtime.json`, `codex_settings`, withheld-root non-resurrection, `allow_exec` lock reading, `skill-runtime/v1` wire DTOs, banned modes (`npm-v1`/`swift-v1`/`node-v1`), and core admission/capability/inert-mode ops.
   4. `crates/haligward-shell/tests/e2e_cli.rs` & `crates/haligward-conformance/src/mock.rs`: Real black-box CLI E2E against ephemeral signed Git repos + `haligward-skill-runtime` + drop-in mock provider `figaruntime`.
 
 ## 4. Runner Contract, Exit Codes & Deterministic Pass/Fail Criteria
-- **Runner Tool:** `TOOL-006` (`rust-test --remote work-mac --ssh-forward-agent --format compact lint|test|security|proof`).
+- **Runner Tool:** `TOOL-006` (`rust-test --remote <alias> --worker-sha256 <sha> --timeout 300 --format compact lint|test|security|proof`).
 - **Pass Criteria:**
   - `lint`: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `#![forbid(unsafe_code)]`, `cargo check -p haligward-core --no-default-features` -> EXIT 0.
   - `test`: `cargo nextest run --workspace` + `cargo test --doc --workspace` (including `e2e_cli`, `conf013`, `conf014`, `dir050-skill-runtime.json`, and `figaruntime` drop-in mock) -> EXIT 0.
   - `security`: `cargo audit` (0 vulns) + `cargo deny --locked check` (0 errors) -> EXIT 0.
-  - `proof`: `lake build` + `CheckAxioms.lean` (`0 sorry`, `{propext, Classical.choice, Quot.sound}` only, all `44` obligations registered) -> EXIT 0.
-  - Gate 4 LOC: `grand_total <= 24,930`, `strip-boundary == 0` hits, planted `ScriptWorkerV1` fails gate while `ScriptV1` passes.
+  - `proof`: `lake build` + `CheckAxioms.lean` (`0 sorry`, `{propext, Classical.choice, Quot.sound}` only, all `52` manifest-gated obligations registered + `T1..T6` compile-time proposition assertions) -> EXIT 0.
+  - Gate 4 LOC: `SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`, `strip-boundary == 0` hits, planted `ScriptWorkerV1` fails gate while `ScriptV1` passes.
 
 ## 5. Honest Threat Model & Mutation Controls (`M1..M10`)
 - **Mutation Controls:** Every core and boundary check MUST be backed by mutation resistance:
@@ -1677,7 +1677,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
   - `M5`/`M6`: weakening `check_cap` (`&& -> ||`) or omitting a bit (`0x02`) trips `T4`.
   - `M7`: changing `timeout_seconds >= provider_timeout_seconds` to `>` trips `T5` (`300/300`).
   - `M8`: relaxing `INERT_MODE_FORBIDDEN_MASK` (`0x0E5B -> 0x0E12` or `0x0E02`) trips `T6` (`0o700`/`0o664` witnesses).
-  - `M9`: omitting any `T1..T6` from `CheckAxioms.requiredTheorems` trips the two-way coverage check.
+  - `M9`: omitting any parent theorem from `CheckAxioms.requiredTheorems` / `proof-manifest.json` OR weakening/removing any `T1..T6` conjunct clause trips `CheckAxioms.lean` compile-time `T1..T6` proposition assertions and `rust-test 0.2.4 proof-tree`.
   - `M10`: introducing `ScriptWorkerV1` in owned source trips `strip-boundary`.
 - **Residual TCB Boundaries:** OS filesystem TOCTOU between script SHA-256 verification and interpreter `execve`, and kernel sandboxing of network/filesystem/exec (which requires an external sandboxed `skill-runtime/v1` provider advertising those bits in `enforces`).
 
@@ -1689,7 +1689,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 | `HW-SKILL-003` | `T6` (`0x0E5B`) | `profile_homes.rs`, `e2e_cli.rs` (Git `100755` -> `0o600`, out-of-band `+x` -> drift) |
 | `HW-SKILL-004` | — | `contracts.rs`, `dir050-skill-runtime.json` (withheld roots non-resurrectable) |
 | `HW-SKILL-005` | — | `contracts.rs` (`allow_exec` lock reader parity) |
-| `HW-SKILL-006` | `M10` | `conf013.rs` Gate 4 (`grand_total <= 24,930`, `strip-boundary == 0`, no `script_worker` exception) |
+| `HW-SKILL-006` | `M10` | `conf013.rs` Gate 4 (`SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`, `strip-boundary == 0`, no `script_worker` exception) |
 | `HW-PROV-010` | `T1` | `config_providers_api.rs`, `e2e_cli.rs` (opt-in zero-config refusal + `figaruntime` mock) |
 | `HW-PROV-011` | `T4`, `T5` | `e2e_cli.rs` (`env_clear`, overflow 0-leak, timeout tree kill, SHA-256, confinement, argv-only) |
 | `HW-PROV-012` | `T3` | `dir050-skill-runtime.json`, `e2e_cli.rs` (`go-v1`/`cargo-v1` refused Phase-1, admitted via mock; `npm-v1` rejected) |
@@ -1700,8 +1700,8 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### CONF-015: Curator Parity Conformance, d617 Byte-Identical Compose Render, Managed-Home Seeds, Built-In MCP S4, Explicit Workspace Pre-Trust (HW-ENV-010) & Black-Box E2E Suite (SPEC-006, SPEC-024)
 
-- **Key:** `CONF-015` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r3` (`rev_fajx7ztjn7vkhhcifxsedmebou`)
-- **Grounded On:** `REG-001`, `SPEC-006`, `SPEC-021`, `SPEC-023`, `SPEC-024`
+- **Key:** `CONF-015` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r6` (`rev_gbxa2schl56frsc7ec56fzvnai`)
+- **Grounded On:** `SPEC-021`, `SPEC-023`, `SPEC-024`
 
 # CONF-015: Curator Parity Conformance, d617 Byte-Identical Compose Render, Managed-Home Seeds, Built-In MCP S4, Explicit Workspace Pre-Trust (HW-ENV-010) & Black-Box E2E Suite (SPEC-006, SPEC-024)
 
@@ -1711,7 +1711,7 @@ This executable conformance suite verifies every rule in `SPEC-024` (`HW-PARITY-
 2. **`P0-2` Compose E2 & `d617` Byte-Identity:** `validate_module_bytes` (UTF-8, CR, trailing LF), per-harness `environments` filtering, transitive `class: "system"` blocking vs `transitive_system_modules` opt-in, `"---\n\n## Context: <name> <version>\n"` chapter parts, and pinned byte-identical render vectors in `conformance/vectors/d617-meta-keeper.json`.
 3. **`P0-3` Signature Format Parity:** Permissive mode with `!require_signers && signers.is_empty()` admits PGP-signed commits cleanly; hardened/signers-configured mode refuses non-SSH signatures with `unsupported_signature_format` (`Close`).
 4. **`P0-4` Config Honesty & `audit.revocations`:** Unsupported active knobs fail closed in `validate_config`; `audit.revocations` blocks matching content-hash/commit/source-glob packages across context/skill/MCP installs, `skill exec`, and `env resolve`/`launch`.
-5. **`P1-1`..`P1-10` & `P2`:** Built-in 4-harness MCP writers + `mcp_package_allowlist` + S4 `FORBIDDEN_MCP_ENV_NAMES`; semver `range`/`latest` resolution pinned to commit; permissive `KindPath` `state_sha256` (refused hardened); permissive empty `allowed_sources` (refused hardened); all 4 weights diagnostics; marker `v3`/`v7` (never writing `v4`); provider-free `env resolve --format shell|env`; `dependencies.skills` explicit refusal; exit-code classification + sanitized git stderr; `status --check` non-zero on drift; `"commands": []` accepted; Gate 4 `prod <= 20,930`, `tests <= 14,000`, `grand_total <= 34,930`, `strip-boundary == 0`, Lean 4 `0 sorry`.
+5. **`P1-1`..`P1-10` & `P2`:** Built-in 4-harness MCP writers + `mcp_package_allowlist` + S4 `FORBIDDEN_MCP_ENV_NAMES`; semver `range`/`latest` resolution pinned to commit; permissive `KindPath` `state_sha256` (refused hardened); permissive empty `allowed_sources` (refused hardened); all 4 weights diagnostics; marker `v3`/`v7` (never writing `v4`); provider-free `env resolve --format shell|env`; `dependencies.skills` explicit refusal; exit-code classification + sanitized git stderr; `status --check` non-zero on drift; `"commands": []` accepted; Gate 4 `SPEC-027` `HW-VREPO-008` ceilings (`production <= 25,000`, `tests <= 16,500`, `grand_total <= 41,500`), `strip-boundary == 0`, Lean 4 `0 sorry`.
 6. **`HW-ENV-010` Explicit Path-Scoped Managed-Home Workspace Pre-Trust:** Canonical `realpath` validation failing closed (`path_escape_refused`, exit `4`) on `/`, `$HOME`, `$HOME` ancestors, state/managed roots, broad OS roots, non-directories, `..`, leaf symlinks, and intermediate symlinks; atomic `0o600` key-preserving single-path pre-trust in `.claude.json` (`claude_code`) and `config.toml` (`codex_cli`); unapproved siblings remain untrusted; `--dry-run` validates without mutating disk.
 
 The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119 and RFC 8174.
@@ -1721,7 +1721,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - `CONF-015-02` (`decided`): `P0-2` compose E2 security and `d617` byte-identical per-harness render vectors pass 100%.
 - `CONF-015-03` (`decided`): `P0-3` permissive PGP/x509 commit install passes while active-signer/hardened non-SSH fails closed with `unsupported_signature_format`.
 - `CONF-015-04` (`decided`): `P0-4` active no-op config knobs fail closed and `audit.revocations` blocks revoked packages across install, `skill exec`, and `env resolve`/`launch`.
-- `CONF-015-05` (`decided`): `P1-1`..`P1-10` & `P2` black-box CLI E2E and `dir053-parity.json` conformance vectors pass 100% on `work-mac` alongside all 4 `rust-test` lanes (`lint`, `test`, `security`, `proof`).
+- `CONF-015-05` (`decided`): `P1-1`..`P1-10` & `P2` black-box CLI E2E and `dir053-parity.json` conformance vectors pass 100% on `<alias>` alongside all 4 `rust-test` lanes (`lint`, `test`, `security`, `proof`).
 - `CONF-015-06` (`decided`): `SPEC-006` `HW-ENV-010` `workspace_pre_trust` conformance vectors, `homes_mcp_seeds.rs` tests, and black-box `e2e_cli.rs` tests pass 100% for both positive (single canonical dir trusted, existing keys preserved, idempotent, `0o600`, zero drift) and negative (unapproved sibling, `/`, `$HOME`, non-dir, `..`, leaf/intermediate symlink escape, corrupt/sealed TOML/JSON) controls.
 
 ## 3. State Machine & Test Layout
@@ -1730,7 +1730,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - `crates/haligward-shell/tests/homes_mcp_seeds.rs`, `e2e_cli.rs`, `profile_homes.rs`, and `crates/haligward-cli/tests/cli_contracts.rs`: unit, integration, and real binary black-box E2E tests.
 
 ## 4. Runner Contract & Pass Criteria
-- Executed by `TOOL-006` (`rust-test --remote work-mac --ssh-forward-agent --format compact lint|test|security|proof`): all 4 lanes EXIT 0, Lean 4 `0 sorry` & standard axioms only, `CONF-013` Gate 4 `prod <= 20,930`, `tests <= 14,000`, `grand_total <= 34,930`, `strip-boundary == 0`.
+- Executed by `TOOL-006` (`rust-test --remote <alias> --ssh-forward-agent --format compact lint|test|security|proof`): all 4 lanes EXIT 0, Lean 4 `0 sorry` & standard axioms only, `CONF-013` Gate 4 `SPEC-027` `HW-VREPO-008` ceilings (`production <= 25,000`, `tests <= 16,500`, `grand_total <= 41,500`), `strip-boundary == 0`.
 
 ## 5. Honest Threat Model & Negative Controls
 - Every security invariant (symlink-only creds, transitive `system` module isolation, S4 forbidden MCP env names, revocation blocking, hardened empty allowlist & unsigned local refusal, non-SSH refusal under active signers, and `HW-ENV-010` single-canonical-path workspace pre-trust refusing `/`, `$HOME`, non-dir, and symlink escapes) MUST have paired positive and negative regression tests.
@@ -1745,14 +1745,14 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 | `HW-PARITY-005` | `homes_mcp_seeds.rs`, `profile_homes.rs`, `e2e_cli.rs`, `dir053-parity.json` (4-harness MCP + S4) |
 | `HW-PARITY-006` | `profile_homes.rs`, `e2e_cli.rs`, `dir053-parity.json` (semver, KindPath, empty allowlist, 4 weights diags, dependencies.skills) |
 | `HW-PARITY-007` | `cli_contracts.rs`, `e2e_cli.rs`, `dir053-parity.json` (v3/v7, env resolve, exit codes, --check, commands:[]) |
-| `HW-PARITY-008` | `conf013.rs` Gate 4 (`prod <= 20,930`, `tests <= 14,000`, `grand_total <= 34,930`, `strip-boundary == 0`) |
+| `HW-PARITY-008` | `conf013.rs` Gate 4 (`SPEC-027` `HW-VREPO-008` ceilings (`production <= 25,000`, `tests <= 16,500`, `grand_total <= 41,500`), `strip-boundary == 0`) |
 | `HW-ENV-010` | `homes_mcp_seeds.rs`, `e2e_cli.rs`, `dir053-parity.json` (`workspace_pre_trust`), `conf015.rs` |
 
 ---
 
 ### CONF-016: Executable Conformance Vectors for SPEC-025 (Attachment Provider v1, Launch Env Policy & Live Doctor)
 
-- **Key:** `CONF-016` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r1` (`rev_kykumtyj6lh7eaqxtvmmiohoju`)
+- **Key:** `CONF-016` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r4` (`rev_6tqrsynq23twlvuynudxxitdim`)
 - **Grounded On:** `SPEC-025`
 
 # CONF-016: Executable Conformance Vectors for SPEC-025 (Attachment Provider v1, Launch Env Policy & Live Doctor)
@@ -1774,7 +1774,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### CONF-017: Executable Conformance Vectors for SPEC-026 (Attachment Ingress Args & Host Resolution)
 
-- **Key:** `CONF-017` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `6` · **Revision:** `r1` (`rev_5pvshokbbv2r7kwrpqeuln2uk4`)
+- **Key:** `CONF-017` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `7` · **Revision:** `r4` (`rev_lbngjdfsqdlquqxg35lf7qrnqy`)
 - **Grounded On:** `SPEC-026`
 
 # CONF-017: Executable Conformance Vectors for SPEC-026 (Attachment Ingress Args & Host Resolution)
@@ -1793,13 +1793,13 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 ### CONF-018: Executable Conformance Suite for `SPEC-027` (`HW-VREPO-001..008`)
 
-- **Key:** `CONF-018` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r6` (`rev_auk2k3bhsbwu2mzkeato7ekfmu`)
+- **Key:** `CONF-018` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r8` (`rev_mwfuvo2s3vux7j5rytdmqa3dxm`)
 - **Grounded On:** `SPEC-027`
 
 # CONF-018: Executable Conformance Suite for `SPEC-027` (`HW-VREPO-001..008`)
 
 ## 1. Scope
-Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via `TOOL-006` (`rust-test 0.2.0` offloaded to the secondary build host) and real-binary CLI smoke tests.
+Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via `TOOL-006` (`rust-test 0.2.4` offloaded to the secondary build host) and real-binary CLI smoke tests.
 
 ## 2. Suite Inventory
 - `crates/haligward-shell/tests/validate_repo.rs` (`15` integration & real-binary CLI tests covering `HW-VREPO-001..005`):
@@ -1818,47 +1818,48 @@ Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via
   - `cli_contract_accepts_both_formats_without_home`
   - `cli_contract_distinguishes_usage_and_unavailable`
   - `cli_contract_validates_exits_traversal_and_home_free`
-- `crates/haligward-shell/src/config_store.rs` (`b10_hardened_posture_refuses_system_env_override_before_opening`, `missing_posture_is_hardened_and_runtime_edits_preserve_authority`) covering `HW-VREPO-006..007`.
+- `crates/haligward-shell/src/config_store.rs` (`b10_hardened_posture_refuses_system_env_override_before_opening`) covering `HW-VREPO-006`.
+- `crates/haligward-shell/src/profiles.rs` (`profiles::tests::publication_linear_commit_and_dual_side_journal_recovery`) covering `HW-VREPO-007` (pre-loop drift, mid-loop rollback, post-rename pre-journal-commit rollback, post-journal-commit forward cleanup, indeterminate `sync_dir` interval, linear witness consumption order).
 - `crates/haligward-conformance/tests/conf015.rs` (`conf015_gate4_amended_ceilings_and_strip_boundary`, `conf015_control_parity_ceilings_detect_overflow`) & `conf013.rs` (`gate4_owned_loc_ceiling_and_strip_boundary`, `gate4_control_ceilings_detect_overflow`) covering `HW-VREPO-008`.
 
 ---
 
 ## 8. Additional Published Knowledge
 
-### FSPEC-001: Haligward Pure Verified Core Invariants (haligward-core, HW-FCORE-001..061)
+### FSPEC-001: Haligward Pure Verified Core Invariants (haligward-core, HW-FCORE-001..063)
 
-- **Key:** `FSPEC-001` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r5` (`rev_fz3x2rcxayd62xpmra5gyfmaoy`)
+- **Key:** `FSPEC-001` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `1` · **Revision:** `r7` (`rev_ndu4oqfax4pql7jcuqrqkvpo7q`)
 - **Grounded On:** `AXIOM-261126-39atr4`
-- **Supports:** `PROOF-001`, `SPEC-027`
+- **Supports:** `PROOF-001`, `SPEC-021`, `SPEC-027`
 
-# FSPEC-001: Haligward Pure Verified Core Invariants (`haligward-core`, `HW-FCORE-001..061`)
+# FSPEC-001: Haligward Pure Verified Core Invariants (`haligward-core`, `HW-FCORE-001..063`)
 
 ## 1. Scope & Non-Goals
 This formal specification (`FSPEC-001`) governs the pure, zero-I/O, `#![no_std]`, `#![forbid(unsafe_code)]` protocol decision kernel implemented in `crates/haligward-core` and extracted via Charon + Aeneas to `lean/HaligwardCore/HaligwardCore.lean` for machine-checked verification in Lean 4 (`lean/HaligwardCore/Proofs.lean`, `lean/HaligwardCore/CheckAxioms.lean`).
 
-Every requirement in `FSPEC-001` (`HW-FCORE-001` through `HW-FCORE-061`) MUST be verified 100% by machine-checked Lean 4 theorems with zero `conformance_only` fallbacks and zero unverified gaps. All filesystem I/O, Git subprocess transport, CLI argument parsing, external provider processes, and OS sandboxing are strictly out of scope and governed by shell `SPEC-*` documents grounded on `FSPEC-001`.
+Every requirement in `FSPEC-001` (`HW-FCORE-001` through `HW-FCORE-063`) MUST be verified 100% by machine-checked Lean 4 theorems with zero `conformance_only` fallbacks and zero unverified gaps. All filesystem I/O, Git subprocess transport, CLI argument parsing, external provider processes, and OS sandboxing are strictly out of scope and governed by shell `SPEC-*` documents grounded on `FSPEC-001`.
 
 ## 2. Terminology & Normative Rules
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals, as shown here.
 
 - **Pure Kernel Boundary:** `haligward-core` MUST remain `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency, deterministic, and panic-free on every input in its typed domain.
-- **Refined Domain Types:** Domain boundary invariants MUST be encoded via private-field smart-constructor newtypes (`SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`), linear move-only witnesses (`StagedPublication`), and closed algebraic data types (`SystemPolicyDecision`, `PathStepKind`, `FileDecision`, `SourceTrustInput`) with full-domain `parse_iff` Lean theorems.
+- **Refined Domain Types:** Domain boundary invariants MUST be encoded via private-field smart-constructor newtypes (`SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`, `SkillSupportMask`), linear move-only witnesses (`StagedPublication`), and closed algebraic data types (`SystemPolicyDecision`, `PathStepKind`, `FileDecision`, `SourceTrustInput`) with full-domain `parse_iff` Lean theorems.
 - **Zero-Escape Axiom Discipline:** Every theorem in `PROOF-001` MUST depend exclusively on `{"propext", "Classical.choice", "Quot.sound"}` with zero `sorry`, `admit`, `axiom`, `bv_decide`, `native_decide`, `unsafe`, or `opaque` declarations across the entire owned Lean closure.
 
 ## 3. State Machine, Verdict Lattice & Data Model
 - **Verdict Lattice (`HW-FCORE-001..007`):** `Admit < Close < Refuse` with left-biased tie-breaking (`combine_verdict`), two-sided identity `verdict_admit`, absorbing `Refuse`, non-admitting `Close`, and closed 44-variant error classification (`core_error_verdict_kind`, injective `core_error_code`).
 - **Policy & Knob Algebra (`HW-FCORE-008..023`):** Non-downgradeable hardened posture (`effective_posture`, `evaluate_require_signers`, `evaluate_system_path_override`, `evaluate_provider_env_override`), `B10` system policy ownership gate (`system_policy_gate -> SystemPolicyDecision`), startup verification (`evaluate_startup_verification`), response cap (`<= 1,048,576 B`), and monotone schema promotion over `(1, 2, 3, 5, 7, 11, 12)` returning `SupportedConfigSchema`.
 - **Trust, Closure, Ordering & Identity (`HW-FCORE-024..040`):** Strict SSHSIG algorithm admission with zero PQ/classical downgrade (`admit_sig_algorithm`, `check_tag_commit_binding`, `evaluate_source_trust`), bounded closure graph (`<= 256` nodes, `<= 1024` edges, cycle/non-root-weights/same-repo-pin guards), weight-primary topological tie-broken `EmittedOrder`, CCJ-1 `±(2^53 - 1)` integer bounds, and depth-bounded (`<= 64`) `PathStepKind` confinement.
-- **Managed-Home Transactions & Skill Guards (`HW-FCORE-041..061`):** Closed 4-harness `HarnessMask` (`<= 0x0F`), linear `StagedPublication` admission/commit witness, idempotent `recover_publication`, legacy lock `(1, 2, 4, 5, 6)` and marker `(1, 2, 3, 4, 7)` schema readers, provider timeout `1..=300 s`, inert skill file-admission (`FileDecision`) and `0x0E5B` mode hygiene, `SkillCapabilitySet` (`<= 0x1F`), and executable skill admission/bounds gates.
+- **Managed-Home Transactions & Skill Guards (`HW-FCORE-041..063`):** Closed 4-harness `HarnessMask` (`<= 0x0F`), linear `StagedPublication` admission/commit witness, idempotent `recover_publication`, legacy lock `(1, 2, 4, 5, 6)` and marker `(1, 2, 3, 4, 7)` schema readers, provider timeout `1..=300 s`, inert skill file-admission (`FileDecision`) and `0x0E5B` mode hygiene, `SkillCapabilitySet` (`<= 0x1F`), and executable skill admission/bounds gates.
 
 ## 4. Closed Core Contract & Deterministic Refusal Codes
-Every core error variant maps injectively via `core_error_code` to a stable non-zero `u16` wire code (`0x0101..0x060D`) disjoint from `VERDICT_ADMIT_CODE = 0x0000`, and deterministically via `core_error_verdict_kind` to `Close` (7 evidence/budget/algorithm-unsupported variants) or `Refuse` (37 policy/validation/capability refusal variants).
+Every core error variant maps injectively via `core_error_code` to a stable non-zero `u16` wire code (`0x0101..0x060D`) disjoint from `VERDICT_ADMIT_CODE = 0x0000` and reserved wire-only code `0x0106` (`CatalogCommitIncomplete`, proved `forall e, haligward_core.verdict.core_error_code e != ok 0x0106#u16` under `HW-FCORE-007`), and deterministically via `core_error_verdict_kind` to `Close` (7 evidence/budget/algorithm-unsupported variants) or `Refuse` (37 policy/validation/capability refusal variants).
 
 ## 5. Honest Threat Model & Verification Trust Boundary
 - **Trusted Computing Base (TCB):** `rustc`, `Charon`, `Aeneas`, and the Lean 4.36.0 kernel (audited via `CheckAxioms.lean` with 5+ runtime negative control plants verifying detection of unlisted/private `sorry`, custom axioms, `unsafe` definitions, and external compiler-trust axioms).
-- **Bidirectional Shell-Seam Coverage:** Every function governed by `HW-FCORE-001..061` MUST be directly invoked by production Rust crates (`haligward-wire`, `haligward-shell`, `haligward-cli`, `haligward-configurator`) with zero uncalled direct proofs and zero unproven called core functions as audited by the `rust-test 0.2.0 proof-tree --strict-fspec --strict-shell-seam` AST gate.
+- **Bidirectional Shell-Seam Coverage:** Every function governed by `HW-FCORE-001..063` MUST be directly invoked by production Rust crates (`haligward-wire`, `haligward-shell`, `haligward-cli`, `haligward-configurator`) with zero uncalled direct proofs and zero unproven called core functions as audited by the `rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam` AST gate.
 
-## 6. Formal Verification Matrix (`HW-FCORE-001..061`)
+## 6. Formal Verification Matrix (`HW-FCORE-001..063`)
 | Rule ID | Rust Core Symbol | Lean 4 Theorem (`PROOF-001`) | Normative Invariant |
 | --- | --- | --- | --- |
 | `HW-FCORE-001` | `haligward_core::verdict::verdict_admit` | `HaligwardCore.Proofs.verdict_admit_identity` | Canonical Admit verdict is two-sided identity of combine_verdict |
@@ -1867,7 +1868,7 @@ Every core error variant maps injectively via `core_error_code` to a stable non-
 | `HW-FCORE-004` | `haligward_core::verdict::verdict_permits_effect` | `HaligwardCore.Proofs.verdict_close_never_admits` | Only Admit permits side effects; combining Close on either side never permits effects |
 | `HW-FCORE-005` | `haligward_core::verdict::require_two_observations` | `HaligwardCore.Proofs.admit_requires_complete_evidence` | Two-observation gate admits iff both observations are Present and closes otherwise |
 | `HW-FCORE-006` | `haligward_core::verdict::core_error_verdict_kind` | `HaligwardCore.Proofs.core_error_verdict_kind_sound` | Closed partition of all 44 CoreError variants into Close (7 evidence/budget/alg variants) vs Refuse (37 variants) |
-| `HW-FCORE-007` | `haligward_core::verdict::core_error_code` | `HaligwardCore.Proofs.core_error_code_pinned_and_injective` | Stable non-zero injective 16-bit wire code map across all 44 CoreError variants |
+| `HW-FCORE-007` | `haligward_core::verdict::core_error_code` | `HaligwardCore.Proofs.core_error_code_pinned_and_injective` | Stable non-zero injective 16-bit wire code map across all 44 CoreError variants, disjoint from `0x0000` and reserved wire code `0x0106` (`CatalogCommitIncomplete`) |
 | `HW-FCORE-008` | `haligward_core::policy::effective_posture` | `HaligwardCore.Proofs.locked_policy_dominates` | Present Hardened system policy dominates user posture including v1; locked Permissive dominates unlocked user |
 | `HW-FCORE-009` | `haligward_core::policy::system_policy_gate` | `HaligwardCore.Proofs.system_policy_gate_soundness` | System policy gate returns Ok(Trusted) iff Present+root+!writable, Ok(Absent) iff Absent, else PolicyPathUntrusted |
 | `HW-FCORE-010` | `haligward_core::policy::evaluate_system_path_override` | `HaligwardCore.Proofs.no_env_downgrade` | Hardened posture refuses any environment override of system policy path with PolicyPathUntrusted |
@@ -1879,11 +1880,11 @@ Every core error variant maps injectively via `core_error_code` to a stable non-
 | `HW-FCORE-016` | `haligward_core::knob::knob_min_schema` | `HaligwardCore.Proofs.knob_min_schema_pinned` | Total minimum schema table pinned across all 18 KnobKind variants |
 | `HW-FCORE-017` | `haligward_core::knob::parse_supported_config_schema` | `HaligwardCore.Proofs.supported_config_schema_parse_iff` | Smart constructor admits iff raw in {1,2,3,5,7,11,12}, else UnsupportedSchemaVersion |
 | `HW-FCORE-018` | `haligward_core::knob::supported_config_schema_raw` | `HaligwardCore.Proofs.supported_config_schema_parse_iff` | Accessor preserves exact validated raw schema version from SupportedConfigSchema |
-| `HW-FCORE-019` | `haligward_core::knob::promote_schema_monotone` | `HaligwardCore.Proofs.config_schema_monotone` | Schema promotion returns max(current, knob_min_schema(k)) for supported schemas, monotone and idempotent |
+| `HW-FCORE-019` | `haligward_core::knob::promote_schema_monotone` | `HaligwardCore.Proofs.config_schema_monotone` | Total schema promotion over refined `SupportedConfigSchema` returns `SupportedConfigSchema` with `max(current, knob_min_schema(k))`, monotone and idempotent |
 | `HW-FCORE-020` | `haligward_core::knob::validate_system_schema` | `HaligwardCore.Proofs.system_schema_v12_admitted` | System config schema accepts exactly {1,2,3,5,7,11,12} and rejects all others |
 | `HW-FCORE-021` | `haligward_core::knob::validate_waiver_hash_version` | `HaligwardCore.Proofs.waiver_hash_version_v11_v12_admitted` | Supported schemas >= v3 permit hash_version; v1..v2 reject it when present |
 | `HW-FCORE-022` | `haligward_core::knob::validate_isolation_profile_sel` | `HaligwardCore.Proofs.isolation_default_star_unlocked` | Default star isolation selector refused when locked; unlocked star and named selectors admitted |
-| `HW-FCORE-023` | `haligward_core::knob::validate_knob_edit` | `HaligwardCore.Proofs.knob_edit_progress` | Knob edit gate checks lock before schema, matches dry-run to apply, and returns validated SupportedConfigSchema |
+| `HW-FCORE-023` | `haligward_core::knob::validate_knob_edit` | `HaligwardCore.Proofs.knob_edit_progress` | Knob edit gate checks lock before raw schema parse, matches dry-run to apply, promotes via `promote_schema_monotone`, and returns validated `SupportedConfigSchema` |
 | `HW-FCORE-024` | `haligward_core::sig::admit_sig_algorithm` | `HaligwardCore.Proofs.signature_algorithm_no_fallback` | Admits SshEd25519/SkSshEd25519; closes ReservedPq/Unknown and Hardened+ClassicalWeak; refuses Unsigned |
 | `HW-FCORE-025` | `haligward_core::sig::check_tag_commit_binding` | `HaligwardCore.Proofs.tag_commit_binding_iff` | Tag commit binding admits non-tags or verified matching tags; refuses unverified or mismatched targets |
 | `HW-FCORE-026` | `haligward_core::sig::evaluate_source_trust` | `HaligwardCore.Proofs.source_admit_authorized` | Full-domain source trust evaluation over typed SourceTrustInput across Hardened and Permissive postures |
@@ -1923,25 +1924,29 @@ Every core error variant maps injectively via `core_error_code` to a stable non-
 | `HW-FCORE-060` | `haligward_core::skills::evaluate_skill_capability` | `HaligwardCore.Proofs.skill_capability_undeclared_enforced` | Skill execution capability gate enforces timeout, output cap, isolation, valid mask, and all 5 capability bits |
 | `HW-FCORE-061` | `haligward_core::skills::check_inert_file_mode` | `HaligwardCore.Proofs.inert_file_mode_sound` | Inert file mode check forbids all 8 set-id/sticky/write/execute bits in 0x0E5B |
 
+| `HW-FCORE-062` | `haligward_core::skills::parse_skill_support_mask` | `HaligwardCore.Proofs.skill_support_mask_parse_iff` | SkillSupportMask smart constructor admits iff bits <= 0x0007, else EvidenceUnavailable |
+| `HW-FCORE-063` | `haligward_core::skills::skill_support_mask_bits` | `HaligwardCore.Proofs.skill_support_mask_parse_iff` | SkillSupportMask accessor preserves exact validated support mask bits |
+
 ---
 
 ### PROOF-001: Machine-Checked Lean 4 Proof Suite for `haligward-core` (`FSPEC-001`)
 
-- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r2` (`rev_47nl4bufmi4pedglrtlpedu7de`)
+- **Key:** `PROOF-001` · **Type:** `proof` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r3` (`rev_ebuom7s5o7zebgcajkipfpkc4e`)
 - **Grounded On:** `FSPEC-001`
 
 # PROOF-001: Machine-Checked Lean 4 Proof Suite for `haligward-core` (`FSPEC-001`)
 
 ## 1. Scope & Extraction Pipeline
-`PROOF-001` certifies all 61 pure invariants of `FSPEC-001` (`HW-FCORE-001..061`) directly over the Aeneas-extracted Lean 4 translation of `crates/haligward-core` (`--no-default-features --locked`).
+`PROOF-001` certifies all 63 pure invariants of `FSPEC-001` (`HW-FCORE-001..063`) over the Aeneas-extracted Lean 4 translation of `crates/haligward-core` (`--no-default-features --locked`) using direct proofs plus independent `SpecModel` + `Refinement` layers where one normative decision serves >= 2 obligations (`SourceTrust`, `Publication`, `SkillRuntime`).
 
-- **Extracted Source:** `lean/HaligwardCore/HaligwardCore.lean` (167/167 transparent definitions, zero opaque items, zero drift verified by `rust-test 0.2.0 proof-tree` Step B).
-- **Proof Module:** `lean/HaligwardCore/Proofs.lean` (58 registered public kernel theorems with full-domain `Ok`/`Err` `iff`, totality `∃ r`, boundary `parse_iff` smart-constructor theorems, and concrete witnesses).
-- **Axiom & Hygiene Gate:** `lean/HaligwardCore/CheckAxioms.lean` verifying two-way registration of all 58 public theorems, `{propext, Classical.choice, Quot.sound}`-only axiom closure across all owned declarations (including private helpers and extracted definitions), zero `unsafe` declarations, and runtime negative control plants.
+- **Extracted Source:** `lean/HaligwardCore/HaligwardCore.lean` (zero opaque items, zero drift verified by `rust-test 0.2.4 proof-tree` Step B).
+- **SpecModel & Refinement:** `lean/HaligwardCore/SpecModel.lean` and `lean/HaligwardCore/Refinement.lean` (including `Reachable` publication preservation from `Planned` and cross-entrypoint differential refinement linking `begin_staged_publication`/`commit_staged_publication` to `begin_publication`/`commit_publication`), transported into `HaligwardCore.Proofs` with every extracted `haligward_core.*` call named in the theorem's elaborated type.
+- **Proof Module:** `lean/HaligwardCore/Proofs.lean` (`52` registered public kernel theorems matching 1:1 with `lean/proof-manifest.json`, zero unbound theorems, full-domain `Ok`/`Err` `iff`, totality `∃ r`, boundary `parse_iff` smart-constructor theorems including `SkillSupportMask`, total-order axioms for `EmittedOrder`, parameterized walk induction for `path_confinement_step_safe`, and wire-code `0x0106` disjointness).
+- **Axiom & Hygiene Gate:** `lean/HaligwardCore/CheckAxioms.lean` auditing `ownedModules = [HaligwardCore, SpecModel, Refinement, Proofs, CheckAxioms]` for `{propext, Classical.choice, Quot.sound}`-only axiom closure, two-way registration of all `52` public theorems, compile-time `T1..T6` proposition assertions guarding against clause weakening (`CONF-014` `M9`), zero `unsafe` declarations, and runtime negative control plants.
 
 ## 2. Anti-Vacuity & Seam Enforcement
-- **Full-Domain `iff` & Refined Types:** Proofs directly constrain `SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`, linear `StagedPublication`, `SystemPolicyDecision`, `PathStepKind`, `FileDecision`, and `SourceTrustInput` across all valid and invalid branches.
-- **Proof-Tree Manifest & Schema v3 Attestation:** `lean/proof-manifest.json` binds every `HW-FCORE-001..061` rule 1:1 to its `(rust_symbol, aeneas_def, lean_theorem)` edge and is attested on the bound secondary build host via `TOOL-007` (`rust-test 0.2.0 proof-tree --strict-fspec --strict-shell-seam`).
+- **Full-Domain `iff` & Refined Types:** Proofs directly constrain `SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`, `SkillSupportMask`, linear `StagedPublication`, `SystemPolicyDecision`, `PathStepKind`, `FileDecision`, and `SourceTrustInput` across all valid and invalid branches.
+- **Proof-Tree Manifest & Schema v3 Attestation:** `lean/proof-manifest.json` binds every `HW-FCORE-001..063` rule 1:1 to its `(rust_symbol, aeneas_def, lean_theorem)` edge and is attested on the bound secondary build host via `TOOL-009` (`rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam`).
 
 ---
 

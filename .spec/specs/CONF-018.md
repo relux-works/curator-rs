@@ -1,12 +1,12 @@
-<!-- axiloom-spec-sync: key=CONF-018 type=conformance state=accepted rev_no=6 rev_id=rev_auk2k3bhsbwu2mzkeato7ekfmu -->
+<!-- axiloom-spec-sync: key=CONF-018 type=conformance state=accepted rev_no=8 rev_id=rev_mwfuvo2s3vux7j5rytdmqa3dxm -->
 
-> **Key:** `CONF-018` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_auk2k3bhsbwu2mzkeato7ekfmu`)
+> **Key:** `CONF-018` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r8` (`rev_mwfuvo2s3vux7j5rytdmqa3dxm`)
 > **Grounded On:** [SPEC-027](./SPEC-027.md)
 
 # CONF-018: Executable Conformance Suite for `SPEC-027` (`HW-VREPO-001..008`)
 
 ## 1. Scope
-Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via `TOOL-006` (`rust-test 0.2.0` offloaded to the secondary build host) and real-binary CLI smoke tests.
+Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via `TOOL-006` (`rust-test 0.2.4` offloaded to the secondary build host) and real-binary CLI smoke tests.
 
 ## 2. Suite Inventory
 - `crates/haligward-shell/tests/validate_repo.rs` (`15` integration & real-binary CLI tests covering `HW-VREPO-001..005`):
@@ -25,5 +25,6 @@ Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via
   - `cli_contract_accepts_both_formats_without_home`
   - `cli_contract_distinguishes_usage_and_unavailable`
   - `cli_contract_validates_exits_traversal_and_home_free`
-- `crates/haligward-shell/src/config_store.rs` (`b10_hardened_posture_refuses_system_env_override_before_opening`, `missing_posture_is_hardened_and_runtime_edits_preserve_authority`) covering `HW-VREPO-006..007`.
+- `crates/haligward-shell/src/config_store.rs` (`b10_hardened_posture_refuses_system_env_override_before_opening`) covering `HW-VREPO-006`.
+- `crates/haligward-shell/src/profiles.rs` (`profiles::tests::publication_linear_commit_and_dual_side_journal_recovery`) covering `HW-VREPO-007` (pre-loop drift, mid-loop rollback, post-rename pre-journal-commit rollback, post-journal-commit forward cleanup, indeterminate `sync_dir` interval, linear witness consumption order).
 - `crates/haligward-conformance/tests/conf015.rs` (`conf015_gate4_amended_ceilings_and_strip_boundary`, `conf015_control_parity_ceilings_detect_overflow`) & `conf013.rs` (`gate4_owned_loc_ceiling_and_strip_boundary`, `gate4_control_ceilings_detect_overflow`) covering `HW-VREPO-008`.

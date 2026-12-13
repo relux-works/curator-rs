@@ -1,5 +1,5 @@
 //! Pinned external DTOs; no provider execution or ambient environment access.
-use crate::{Result, WireError, ident::HarnessExt, json_ccj, skill::{FsScope, SkillCapabilities}};
+use crate::{Result, WireError, ident::{AttachmentSlot, HarnessExt, SeatName}, json_ccj, skill::{FsScope, SkillCapabilities}};
 use haligward_core::types::{Harness, SkillRuntimeMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -295,12 +295,6 @@ pub struct AttachmentResponse {
     #[serde(default)]
     pub ingress: bool,
 }
-pub fn valid_attachment_slot(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 32
-        && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-}
 pub fn has_ascii_control(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
@@ -370,13 +364,6 @@ impl ProviderEntry {
         Ok(())
     }
 }
-fn seat_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && !s.contains("..")
-        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-}
 impl LaunchSpec {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value: Self = json_ccj::decode(bytes)?;
@@ -388,9 +375,8 @@ impl LaunchSpec {
             return Err(WireError::UnsupportedSchemaVersion);
         }
         Harness::parse(&self.harness)?;
-        if !seat_name(&self.seat) || self.supervisor.as_ref().is_some_and(|s| !seat_name(s)) {
-            return Err(WireError::InvalidKnobValue);
-        }
+        SeatName::parse(&self.seat)?;
+        self.supervisor.as_deref().map(SeatName::parse).transpose()?;
         if self.permissions.as_deref().is_some_and(|s| !["", "native", "yolo"].contains(&s))
             || self.backend.as_deref().is_some_and(|s| !["", "native", "tmux"].contains(&s))
             || self.mode.as_deref().is_some_and(|s| !["", "interactive", "headless"].contains(&s))
@@ -414,11 +400,10 @@ impl LaunchSpec {
             }
             let mut seen = std::collections::BTreeSet::new();
             for att in attachments {
-                if !valid_attachment_slot(&att.slot)
-                    || !seen.insert(att.slot.as_str())
+                if !seen.insert(AttachmentSlot::parse(&att.slot)?)
                     || att.params.len() > 16
                     || att.params.iter().any(|(k, v)| {
-                        !valid_attachment_slot(k) || v.len() > 512 || has_ascii_control(v)
+                        AttachmentSlot::parse(k).is_err() || v.len() > 512 || has_ascii_control(v)
                     }) {
                     return Err(WireError::InvalidKnobValue);
                 }
@@ -433,9 +418,7 @@ impl RuntimeSnapshot {
         if value.version != "seat-runtime/v1" {
             return Err(WireError::UnsupportedSchemaVersion);
         }
-        if !seat_name(&value.seat) {
-            return Err(WireError::InvalidKnobValue);
-        }
+        SeatName::parse(&value.seat)?;
         if let Some(s) = &value.started_at
             && !s.is_empty() {
             time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
@@ -586,14 +569,15 @@ pub struct SkillRuntimeCapabilities {
 }
 impl SkillRuntimeCapabilities {
     /// Support bits `0x1` script, `0x2` go, `0x4` cargo; an unknown policy or driver closes.
-    pub fn advertised_mask(&self) -> Result<u32> {
+    pub fn advertised_mask(&self) -> Result<haligward_core::SkillSupportMask> {
         let policies = self.policies.iter().map(|p| (p.as_str(), false));
-        policies.chain(self.drivers.iter().map(|d| (d.as_str(), true))).try_fold(0, |m, name| match name {
+        let raw = policies.chain(self.drivers.iter().map(|d| (d.as_str(), true))).try_fold(0, |m, name| match name {
             ("script-worker-v1", false) => Ok(m | 0x1),
             ("go-v1", true) => Ok(m | 0x2),
             ("cargo-v1", true) => Ok(m | 0x4),
             _ => Err(WireError::ProviderInvalidResponse),
-        })
+        })?;
+        haligward_core::parse_skill_support_mask(raw).map_err(|_| WireError::ProviderInvalidResponse)
     }
     /// Capability bits the provider denies by itself; unknown names grant nothing.
     pub fn enforceable_mask(&self) -> u32 {

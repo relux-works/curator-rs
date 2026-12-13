@@ -831,32 +831,25 @@ def knob.schema_max (a : Std.U16) (b : Std.U16) : Result Std.U16 := do
   else ok b
 
 /-- [haligward_core::knob::promote_schema_monotone]:
-    Source: 'crates/haligward-core/src/knob.rs', lines 80:0-83:1
+    Source: 'crates/haligward-core/src/knob.rs', lines 80:0-87:1
     Visibility: public -/
 def knob.promote_schema_monotone
-  (current : Std.U16) (kind : types.KnobKind) :
-  Result (core.result.Result Std.U16 types.CoreError)
+  (current : knob.SupportedConfigSchema) (kind : types.KnobKind) :
+  Result knob.SupportedConfigSchema
   := do
-  let r ← knob.check_supported_schema current
-  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-  match cf with
-  | core.ops.control_flow.ControlFlow.Continue _ =>
-    let i ← knob.knob_min_schema kind
-    let i1 ← knob.schema_max current i
-    ok (core.result.Result.Ok i1)
-  | core.ops.control_flow.ControlFlow.Break residual =>
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-      Std.U16 (core.convert.FromSame types.CoreError) residual
+  let i ← knob.knob_min_schema kind
+  let i1 ← knob.schema_max current.raw i
+  ok { raw := i1 }
 
 /-- [haligward_core::knob::validate_system_schema]:
-    Source: 'crates/haligward-core/src/knob.rs', lines 87:0-89:1
+    Source: 'crates/haligward-core/src/knob.rs', lines 91:0-93:1
     Visibility: public -/
 def knob.validate_system_schema
   (schema : Std.U16) : Result (core.result.Result Unit types.CoreError) := do
   knob.check_supported_schema schema
 
 /-- [haligward_core::knob::validate_waiver_hash_version]:
-    Source: 'crates/haligward-core/src/knob.rs', lines 93:0-100:1
+    Source: 'crates/haligward-core/src/knob.rs', lines 97:0-104:1
     Visibility: public -/
 def knob.validate_waiver_hash_version
   (schema : Std.U16) (has_hash_version : Bool) :
@@ -885,7 +878,7 @@ inductive types.ProfileSelKind where
 | Named : types.ProfileSelKind
 
 /-- [haligward_core::knob::check_not_locked]:
-    Source: 'crates/haligward-core/src/knob.rs', lines 111:0-117:1 -/
+    Source: 'crates/haligward-core/src/knob.rs', lines 115:0-121:1 -/
 def knob.check_not_locked
   (locked : Bool) : Result (core.result.Result Unit types.CoreError) := do
   if locked
@@ -893,7 +886,7 @@ def knob.check_not_locked
   else ok (core.result.Result.Ok ())
 
 /-- [haligward_core::knob::validate_isolation_profile_sel]:
-    Source: 'crates/haligward-core/src/knob.rs', lines 104:0-109:1
+    Source: 'crates/haligward-core/src/knob.rs', lines 108:0-113:1
     Visibility: public -/
 def knob.validate_isolation_profile_sel
   (sel : types.ProfileSelKind) (locked : Bool) :
@@ -904,7 +897,7 @@ def knob.validate_isolation_profile_sel
   | types.ProfileSelKind.Named => ok (core.result.Result.Ok ())
 
 /-- [haligward_core::knob::validate_knob_edit]:
-    Source: 'crates/haligward-core/src/knob.rs', lines 124:0-133:1
+    Source: 'crates/haligward-core/src/knob.rs', lines 128:0-137:1
     Visibility: public -/
 def knob.validate_knob_edit
   (kind : types.KnobKind) (current_schema : Std.U16) (locked : Bool)
@@ -915,11 +908,12 @@ def knob.validate_knob_edit
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
   | core.ops.control_flow.ControlFlow.Continue _ =>
-    let r1 ← knob.promote_schema_monotone current_schema kind
+    let r1 ← knob.parse_supported_config_schema current_schema
     let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
     match cf1 with
     | core.ops.control_flow.ControlFlow.Continue val =>
-      ok (core.result.Result.Ok { raw := val })
+      let scs ← knob.promote_schema_monotone val kind
+      ok (core.result.Result.Ok scs)
     | core.ops.control_flow.ControlFlow.Break residual =>
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
         knob.SupportedConfigSchema (core.convert.FromSame types.CoreError)
@@ -1604,8 +1598,61 @@ def skills.parse_skill_capability_set
     then ok (core.result.Result.Err types.CoreError.SkillCapabilityDenied)
     else ok (core.result.Result.Ok { declared, enforceable })
 
+/-- [haligward_core::skills::SkillSupportMask]
+    Source: 'crates/haligward-core/src/skills.rs', lines 41:0-43:1
+    Visibility: public -/
+structure skills.SkillSupportMask where
+  bits : Std.U32
+
+/-- [haligward_core::skills::{impl core::clone::Clone for haligward_core::skills::SkillSupportMask}::clone]:
+    Source: 'crates/haligward-core/src/skills.rs', lines 40:9-40:14
+    Visibility: public -/
+def skills.SkillSupportMask.Insts.CoreCloneClone.clone
+  (self : skills.SkillSupportMask) : Result skills.SkillSupportMask := do
+  ok self
+
+/-- Trait implementation: [haligward_core::skills::{impl core::clone::Clone for haligward_core::skills::SkillSupportMask}]
+    Source: 'crates/haligward-core/src/skills.rs', lines 40:9-40:14 -/
+@[reducible]
+def skills.SkillSupportMask.Insts.CoreCloneClone : core.clone.Clone
+  skills.SkillSupportMask := {
+  clone := skills.SkillSupportMask.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [haligward_core::skills::{impl core::marker::Copy for haligward_core::skills::SkillSupportMask}]
+    Source: 'crates/haligward-core/src/skills.rs', lines 40:16-40:20 -/
+@[reducible]
+def skills.SkillSupportMask.Insts.CoreMarkerCopy : core.marker.Copy
+  skills.SkillSupportMask := {
+  cloneInst := skills.SkillSupportMask.Insts.CoreCloneClone
+}
+
+/-- [haligward_core::types::SKILL_SUPPORT_ALL_MASK]
+    Source: 'crates/haligward-core/src/types.rs', lines 45:0-45:47
+    Visibility: public -/
+@[global_simps, irreducible]
+def types.SKILL_SUPPORT_ALL_MASK : Std.U32 := 7#u32
+
+/-- [haligward_core::skills::parse_skill_support_mask]:
+    Source: 'crates/haligward-core/src/skills.rs', lines 47:0-53:1
+    Visibility: public -/
+def skills.parse_skill_support_mask
+  (bits : Std.U32) :
+  Result (core.result.Result skills.SkillSupportMask types.CoreError)
+  := do
+  if bits > types.SKILL_SUPPORT_ALL_MASK
+  then ok (core.result.Result.Err types.CoreError.EvidenceUnavailable)
+  else ok (core.result.Result.Ok { bits })
+
+/-- [haligward_core::skills::skill_support_mask_bits]:
+    Source: 'crates/haligward-core/src/skills.rs', lines 56:0-58:1
+    Visibility: public -/
+def skills.skill_support_mask_bits
+  (mask : skills.SkillSupportMask) : Result Std.U32 := do
+  ok mask.bits
+
 /-- [haligward_core::skills::check_skill_inert]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 39:0-45:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 62:0-68:1
     Visibility: public -/
 def skills.check_skill_inert
   (has_commands : Bool) (has_build_driver : Bool) :
@@ -1619,7 +1666,7 @@ def skills.check_skill_inert
     else ok (core.result.Result.Ok ())
 
 /-- [haligward_core::skills::producer_selects]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 47:0-49:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 70:0-72:1 -/
 def skills.producer_selects
   (producer_included : Bool) (producer_excluded : Bool) : Result Bool := do
   if producer_included
@@ -1627,7 +1674,7 @@ def skills.producer_selects
   else ok false
 
 /-- [haligward_core::skills::consumer_selects]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 53:0-55:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 76:0-78:1 -/
 def skills.consumer_selects
   (consumer_included : Bool) (consumer_excluded : Bool) : Result Bool := do
   if consumer_included
@@ -1643,7 +1690,7 @@ inductive types.FileDecision where
 | Exclude : types.FileDecision
 
 /-- [haligward_core::skills::decide_hard_excluded]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 57:0-63:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 80:0-86:1 -/
 def skills.decide_hard_excluded
   (is_required : Bool) :
   Result (core.result.Result types.FileDecision types.CoreError)
@@ -1653,7 +1700,7 @@ def skills.decide_hard_excluded
   else ok (core.result.Result.Ok types.FileDecision.Exclude)
 
 /-- [haligward_core::skills::decide_skill_file_admission]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 72:0-91:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 95:0-114:1
     Visibility: public -/
 def skills.decide_skill_file_admission
   (is_hard_excluded : Bool) (is_required : Bool) (producer_included : Bool)
@@ -1677,7 +1724,7 @@ def skills.decide_skill_file_admission
       else ok (core.result.Result.Ok types.FileDecision.Exclude)
 
 /-- [haligward_core::skills::check_required_file_present]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 94:0-100:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 117:0-123:1
     Visibility: public -/
 def skills.check_required_file_present
   (present : Bool) : Result (core.result.Result Unit types.CoreError) := do
@@ -1686,7 +1733,7 @@ def skills.check_required_file_present
   else ok (core.result.Result.Err types.CoreError.RequiredSkillFileMissing)
 
 /-- [haligward_core::skills::check_skill_desc_len]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 124:0-129:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 147:0-152:1 -/
 def skills.check_skill_desc_len
   (desc_len : Std.U32) : Result (core.result.Result Unit types.CoreError) := do
   if 1#u32 <= desc_len
@@ -1697,7 +1744,7 @@ def skills.check_skill_desc_len
   else ok (core.result.Result.Err types.CoreError.SkillBoundsExceeded)
 
 /-- [haligward_core::skills::check_skill_name_len]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 117:0-122:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 140:0-145:1 -/
 def skills.check_skill_name_len
   (name_len : Std.U32) : Result (core.result.Result Unit types.CoreError) := do
   if 1#u32 <= name_len
@@ -1708,7 +1755,7 @@ def skills.check_skill_name_len
   else ok (core.result.Result.Err types.CoreError.SkillBoundsExceeded)
 
 /-- [haligward_core::skills::check_codex_skill_bounds]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 104:0-115:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 127:0-138:1
     Visibility: public -/
 def skills.check_codex_skill_bounds
   (name_len : Std.U32) (desc_len : Std.U32) (has_nul : Bool) :
@@ -1737,7 +1784,7 @@ inductive types.SkillRuntimeMode where
 | BuildCargoV1 : types.SkillRuntimeMode
 
 /-- [haligward_core::skills::support_bit]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 131:0-138:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 154:0-161:1 -/
 def skills.support_bit (mode : types.SkillRuntimeMode) : Result Std.U32 := do
   match mode with
   | types.SkillRuntimeMode.Inert => ok 0#u32
@@ -1746,7 +1793,7 @@ def skills.support_bit (mode : types.SkillRuntimeMode) : Result Std.U32 := do
   | types.SkillRuntimeMode.BuildCargoV1 => ok 4#u32
 
 /-- [haligward_core::skills::check_handshake]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 140:0-146:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 163:0-169:1 -/
 def skills.check_handshake
   (obs : types.ObservationKind) :
   Result (core.result.Result Unit types.CoreError)
@@ -1758,29 +1805,27 @@ def skills.check_handshake
   | types.ObservationKind.Unavailable =>
     ok (core.result.Result.Err types.CoreError.EvidenceUnavailable)
 
-/-- [haligward_core::types::SKILL_SUPPORT_ALL_MASK]
-    Source: 'crates/haligward-core/src/types.rs', lines 45:0-45:47
-    Visibility: public -/
-@[global_simps, irreducible]
-def types.SKILL_SUPPORT_ALL_MASK : Std.U32 := 7#u32
-
 /-- [haligward_core::skills::check_support]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 148:0-156:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 171:0-178:1 -/
 def skills.check_support
   (mode : types.SkillRuntimeMode) (advertised : Std.U32) :
   Result (core.result.Result Unit types.CoreError)
   := do
-  if advertised > types.SKILL_SUPPORT_ALL_MASK
-  then ok (core.result.Result.Err types.CoreError.EvidenceUnavailable)
-  else
+  let r ← skills.parse_skill_support_mask advertised
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
     let i ← skills.support_bit mode
-    let i1 ← lift (advertised &&& i)
+    let i1 ← lift (val.bits &&& i)
     if i1 = 0#u32
     then ok (core.result.Result.Err types.CoreError.UnsupportedExecutableSkill)
     else ok (core.result.Result.Ok ())
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [haligward_core::skills::check_exec_source]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 158:0-164:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 180:0-186:1 -/
 def skills.check_exec_source
   (verified : Bool) : Result (core.result.Result Unit types.CoreError) := do
   if verified
@@ -1788,7 +1833,7 @@ def skills.check_exec_source
   else ok (core.result.Result.Err types.CoreError.SignerNotAuthorized)
 
 /-- [haligward_core::skills::evaluate_skill_admission]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 167:0-181:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 189:0-203:1
     Visibility: public -/
 def skills.evaluate_skill_admission
   (mode : types.SkillRuntimeMode) (handshake : types.ObservationKind)
@@ -1850,7 +1895,7 @@ def skills.evaluate_skill_admission
         Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [haligward_core::skills::check_cap]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 183:0-189:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 205:0-211:1 -/
 def skills.check_cap
   (set : skills.SkillCapabilitySet) (bit : Std.U32) :
   Result (core.result.Result Unit types.CoreError)
@@ -1865,7 +1910,7 @@ def skills.check_cap
   else ok (core.result.Result.Ok ())
 
 /-- [haligward_core::skills::check_caps]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 191:0-197:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 213:0-219:1 -/
 def skills.check_caps
   (set : skills.SkillCapabilitySet) :
   Result (core.result.Result Unit types.CoreError)
@@ -1916,7 +1961,7 @@ structure types.SkillExecRequest where
 def types.MAX_SKILL_OUTPUT_BYTES : Std.U32 := 131072#u32
 
 /-- [haligward_core::skills::check_exec_bounds]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 199:0-209:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 221:0-231:1 -/
 def skills.check_exec_bounds
   (req : types.SkillExecRequest) :
   Result (core.result.Result Unit types.CoreError)
@@ -1940,7 +1985,7 @@ def skills.check_exec_bounds
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [haligward_core::skills::check_isolated]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 211:0-217:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 233:0-239:1 -/
 def skills.check_isolated
   (isolated : Bool) : Result (core.result.Result Unit types.CoreError) := do
   if isolated
@@ -1948,7 +1993,7 @@ def skills.check_isolated
   else ok (core.result.Result.Err types.CoreError.SkillCapabilityDenied)
 
 /-- [haligward_core::skills::check_cap_mask_valid]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 219:0-225:1 -/
+    Source: 'crates/haligward-core/src/skills.rs', lines 241:0-247:1 -/
 def skills.check_cap_mask_valid
   (set : skills.SkillCapabilitySet) :
   Result (core.result.Result Unit types.CoreError)
@@ -1961,7 +2006,7 @@ def skills.check_cap_mask_valid
     else ok (core.result.Result.Ok ())
 
 /-- [haligward_core::skills::evaluate_skill_capability]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 228:0-236:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 250:0-258:1
     Visibility: public -/
 def skills.evaluate_skill_capability
   (set : skills.SkillCapabilitySet) (req : types.SkillExecRequest) :
@@ -1996,7 +2041,7 @@ def skills.evaluate_skill_capability
 def types.INERT_MODE_FORBIDDEN_MASK : Std.U32 := 3675#u32
 
 /-- [haligward_core::skills::check_inert_file_mode]:
-    Source: 'crates/haligward-core/src/skills.rs', lines 239:0-245:1
+    Source: 'crates/haligward-core/src/skills.rs', lines 261:0-267:1
     Visibility: public -/
 def skills.check_inert_file_mode
   (mode : Std.U32) : Result (core.result.Result Unit types.CoreError) := do
@@ -2565,23 +2610,14 @@ def verdict.verdict_kind (v : types.Verdict) : Result types.VerdictKind := do
   | types.Verdict.Refuse _ => ok types.VerdictKind.Refuse
   | types.Verdict.Close _ => ok types.VerdictKind.Close
 
-/-- [haligward_core::verdict::verdict_code]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 30:0-35:1
-    Visibility: public -/
-def verdict.verdict_code (v : types.Verdict) : Result Std.U16 := do
-  match v with
-  | types.Verdict.Admit => ok types.VERDICT_ADMIT_CODE
-  | types.Verdict.Refuse code => ok code
-  | types.Verdict.Close code => ok code
-
 /-- [haligward_core::verdict::verdict_admit]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 38:0-40:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 30:0-32:1
     Visibility: public -/
 def verdict.verdict_admit : Result types.Verdict := do
   ok types.Verdict.Admit
 
 /-- [haligward_core::verdict::combine_verdict]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 44:0-50:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 36:0-42:1
     Visibility: public -/
 def verdict.combine_verdict
   (a : types.Verdict) (b : types.Verdict) : Result types.Verdict := do
@@ -2594,7 +2630,7 @@ def verdict.combine_verdict
   else ok a
 
 /-- [haligward_core::verdict::verdict_permits_effect]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 53:0-55:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 45:0-47:1
     Visibility: public -/
 def verdict.verdict_permits_effect (v : types.Verdict) : Result Bool := do
   match v with
@@ -2603,7 +2639,7 @@ def verdict.verdict_permits_effect (v : types.Verdict) : Result Bool := do
   | types.Verdict.Close _ => ok false
 
 /-- [haligward_core::verdict::core_error_verdict_kind]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 60:0-71:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 52:0-63:1
     Visibility: public -/
 def verdict.core_error_verdict_kind
   (e : types.CoreError) : Result types.VerdictKind := do
@@ -2655,7 +2691,7 @@ def verdict.core_error_verdict_kind
     ok types.VerdictKind.Refuse
 
 /-- [haligward_core::verdict::core_error_code]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 74:0-121:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 66:0-113:1
     Visibility: public -/
 def verdict.core_error_code (e : types.CoreError) : Result Std.U16 := do
   match e with
@@ -2705,7 +2741,7 @@ def verdict.core_error_code (e : types.CoreError) : Result Std.U16 := do
   | types.CoreError.CredentialAuthorityUnsupported => ok 1549#u16
 
 /-- [haligward_core::verdict::verdict_from_error]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 124:0-131:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 116:0-123:1
     Visibility: public -/
 def verdict.verdict_from_error
   (e : types.CoreError) : Result types.Verdict := do
@@ -2717,7 +2753,7 @@ def verdict.verdict_from_error
   | types.VerdictKind.Close => ok (types.Verdict.Close code)
 
 /-- [haligward_core::verdict::verdict_from_result]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 134:0-139:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 126:0-131:1
     Visibility: public -/
 def verdict.verdict_from_result
   (r : core.result.Result Unit types.CoreError) : Result types.Verdict := do
@@ -2726,7 +2762,7 @@ def verdict.verdict_from_result
   | core.result.Result.Err e => verdict.verdict_from_error e
 
 /-- [haligward_core::verdict::require_observation]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 146:0-158:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 138:0-150:1
     Visibility: public -/
 def verdict.require_observation
   (obs : types.ObservationKind) (missing_is_close : Bool) :
@@ -2742,7 +2778,7 @@ def verdict.require_observation
     verdict.verdict_from_error types.CoreError.EvidenceUnavailable
 
 /-- [haligward_core::verdict::require_two_observations]:
-    Source: 'crates/haligward-core/src/verdict.rs', lines 161:0-163:1
+    Source: 'crates/haligward-core/src/verdict.rs', lines 153:0-155:1
     Visibility: public -/
 def verdict.require_two_observations
   (a : types.ObservationKind) (b : types.ObservationKind) :

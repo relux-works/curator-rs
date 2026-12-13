@@ -388,10 +388,7 @@ fn signed_profile_sync_revision_replace_subdir_and_preview() -> Result {
     ])?;
     let subdir = repo.join("nested");
     fs::create_dir(&subdir)?;
-    fs::write(
-        subdir.join("agent-context.json"),
-        serde_json::to_vec(&json!({"schema_version":1,"name":"nested","version":"1.0.0"}))?,
-    )?;
+    fs::write(subdir.join("agent-context.json"), serde_json::to_vec(&json!({"schema_version":1,"name":"nested","version":"1.0.0"}))?)?;
     f.git(&["add", "."])?;
     f.git(&["commit", "-q", "-m", "nested"])?;
     f.ok(&["profile", "install", utf8(&repo)?, "--name", "nested", "--subdir", "nested", "--ref", "refs/heads/main"])?;
@@ -408,10 +405,7 @@ fn source_policy_and_signature_fail_closed_before_publication() -> Result {
     let f = Fixture::new()?;
     f.signed(&["codex_cli"])?;
     let mut config: Value = serde_json::from_slice(&fs::read(f.config())?)?;
-    config
-        .as_object_mut()
-        .context("config object")?
-        .insert("allowed_sources".into(), json!([]));
+    config.as_object_mut().context("config object")?.insert("allowed_sources".into(), json!([]));
     f.write_config(config.clone())?;
     f.refused(&["profile", "install", utf8(&f.root.join("repo"))?, "--name", "starter"], "source_not_allowed")?;
     assert!(!f.state().join("repos").exists());
@@ -1109,6 +1103,50 @@ fn command_values_are_not_hijacked_by_global_flags() -> Result {
     Ok(())
 }
 
+#[test]
+fn dry_run_recovers_staged_and_backup_passthrough_links_only_in_preview() -> Result {
+    let f = Fixture::new()?;
+    f.signed(&["codex_cli"])?;
+    let native = f.home().join(".codex/auth.json");
+    fs::create_dir(f.home().join(".codex"))?;
+    fs::write(&native, b"fixture")?;
+    f.install()?;
+    let live = f.state().join("environments/starter/codex_cli");
+    let stage = f.state().join(".publication");
+    let staged = stage.join("environment/codex_cli");
+    for sub in ["environment/codex_cli", "backup", "graveyard", "trash"] { fs::create_dir_all(stage.join(sub))?; }
+    fs::copy(live.join(".agent-environment.json"), staged.join(".agent-environment.json"))?;
+    fs::rename(live.join("auth.json"), stage.join("backup/auth"))?;
+    for link in [staged.join("auth.json"), stage.join("trash/auth")] { symlink(&native, link)?; }
+    let digest = format!("link:{}", haligward_wire::json_ccj::sha256_hex(utf8(&native)?.as_bytes()));
+    let journal = json!({"name":"starter","enabled_mask":haligward_core::HARNESS_CODEX_CLI_BIT,"committed":false,
+        "preimages":{"auth":digest},"track_touched":true,"touched":["auth"],"atomic_noreplace":true,
+        "targets":{"auth":{"path":"environments/starter/codex_cli/auth.json","link":true,
+            "source":"environment/codex_cli/auth.json","staged_hash":digest}}});
+    fs::write(f.state().join(".publication.json"), serde_json::to_vec(&journal)?)?;
+    let before = tree_snapshot(&f.state())?;
+    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(tree_snapshot(&f.state())?, before);
+    // Interrupted rollback: staged link moved into graveyard/auth before recovery completed.
+    fs::rename(staged.join("auth.json"), stage.join("graveyard/auth"))?;
+    let grave = tree_snapshot(&f.state())?;
+    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(tree_snapshot(&f.state())?, grave);
+    // Orphan stage links after journal removal also preview cleanly without mutating live state.
+    fs::remove_file(f.state().join(".publication.json"))?;
+    fs::rename(stage.join("backup/auth"), live.join("auth.json"))?;
+    let orphan = tree_snapshot(&f.state())?;
+    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(tree_snapshot(&f.state())?, orphan);
+    // Remove preview and apply share preflight even when store blobs are absent.
+    fs::remove_dir_all(f.state().join("store"))?;
+    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(f.ok(&["--confirm", "profile", "remove", "starter"])?.get("ok"), Some(&json!(true)));
+    Ok(())
+}
 // Claim: replacing requires confirmation; preview sees real locks, journals and unsafe preimages; use cannot split state.
 #[test]
 fn publication_preview_and_use_fail_without_partial_mutations() -> Result {
@@ -1119,10 +1157,7 @@ fn publication_preview_and_use_fail_without_partial_mutations() -> Result {
     let args = ["profile", "install", utf8(&repo)?, "--name", "starter", "--replace"];
     f.refused(&args, "confirmation_required")?;
     let before = fs::read(f.config())?;
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(f.state().join(".publication-lock"))?;
+    let lock = fs::OpenOptions::new().read(true).write(true).open(f.state().join(".publication-lock"))?;
     lock.lock()?;
     // HW-PARITY-007: a busy publication closes with config_preimage_changed (exit 3), never usage.
     for args in [&["--dry-run", "profile", "sync", "starter"][..], &["profile", "use", "starter"]] {

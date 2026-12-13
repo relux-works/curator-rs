@@ -34,6 +34,29 @@ pub fn parse_skill_capability_set(
     }
 }
 
+/// Validated skill runtime support bitmask strictly within `SKILL_SUPPORT_ALL_MASK` (`0x0007`).
+/// Private field prevents constructing unvalidated support bitmasks outside `haligward-core`.
+#[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+pub struct SkillSupportMask {
+    bits: u32,
+}
+
+/// Parses raw advertised skill runtime support bits (`<= 0x0007`), closing with
+/// `EvidenceUnavailable` on any bit outside `SKILL_SUPPORT_ALL_MASK`.
+pub fn parse_skill_support_mask(bits: u32) -> Result<SkillSupportMask, CoreError> {
+    if bits > SKILL_SUPPORT_ALL_MASK {
+        Err(CoreError::EvidenceUnavailable)
+    } else {
+        Ok(SkillSupportMask { bits })
+    }
+}
+
+/// Extracts the validated numeric support bitmask from a `SkillSupportMask`.
+pub fn skill_support_mask_bits(mask: SkillSupportMask) -> u32 {
+    mask.bits
+}
+
 /// A skill manifest declaring build commands or a build driver gains no
 /// execution authority: it is refused as `unsupported_executable_skill`.
 pub fn check_skill_inert(has_commands: bool, has_build_driver: bool) -> Result<(), CoreError> {
@@ -146,9 +169,8 @@ fn check_handshake(obs: ObservationKind) -> Result<(), CoreError> {
 }
 
 fn check_support(mode: SkillRuntimeMode, advertised: u32) -> Result<(), CoreError> {
-    if advertised > SKILL_SUPPORT_ALL_MASK {
-        Err(CoreError::EvidenceUnavailable)
-    } else if (advertised & support_bit(mode)) == 0 {
+    let mask = parse_skill_support_mask(advertised)?;
+    if (mask.bits & support_bit(mode)) == 0 {
         Err(CoreError::UnsupportedExecutableSkill)
     } else {
         Ok(())

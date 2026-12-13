@@ -2,7 +2,7 @@
 
 > **Key:** `SPEC-007` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_xuuqlb5jcqgqc36cpju7u4f6sq`)
 > **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md)
-> **Supports:** [CONF-009](./CONF-009.md), [CONF-014](./CONF-014.md), [REG-001](./REG-001.md), [SPEC-010](./SPEC-010.md), [SPEC-011](./SPEC-011.md), [SPEC-012](./SPEC-012.md), [SPEC-015](./SPEC-015.md), [SPEC-016](./SPEC-016.md), [SPEC-017](./SPEC-017.md), [SPEC-018](./SPEC-018.md), [SPEC-019](./SPEC-019.md), [SPEC-020](./SPEC-020.md), [SPEC-023](./SPEC-023.md), [SPEC-024](./SPEC-024.md), [SPEC-025](./SPEC-025.md)
+> **Supports:** [CONF-009](./CONF-009.md), [CONF-014](./CONF-014.md), [REG-001](./REG-001.md), [SPEC-010](./SPEC-010.md), [SPEC-011](./SPEC-011.md), [SPEC-012](./SPEC-012.md), [SPEC-015](./SPEC-015.md), [SPEC-016](./SPEC-016.md), [SPEC-017](./SPEC-017.md), [SPEC-018](./SPEC-018.md), [SPEC-019](./SPEC-019.md), [SPEC-020](./SPEC-020.md), [SPEC-023](./SPEC-023.md), [SPEC-025](./SPEC-025.md)
 
 # SPEC-007: Config-Driven Provider Registry (providers.*) & Closed Subprocess Boundaries (HW-PROV-001..009)
 

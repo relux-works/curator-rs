@@ -10,12 +10,12 @@ use crate::{
 };
 use haligward_core::CoreError;
 use haligward_wire::{
-    WireError,
+    ident::AttachmentSlot,
     json_ccj,
     providers_wire::{
         ATTACHMENT_PROVIDER_PROTOCOL, AttachmentDiagnostic, AttachmentEntry,
         AttachmentIngressSpec, AttachmentRequest, AttachmentResponse, AttachmentStatus,
-        MAX_ATTACHMENT_RESPONSE_BYTES, SeatAttachment, has_ascii_control, valid_attachment_slot,
+        MAX_ATTACHMENT_RESPONSE_BYTES, SeatAttachment, has_ascii_control,
     },
 };
 use nix::{fcntl::OFlag, unistd::Uid};
@@ -584,9 +584,7 @@ pub fn check_registered_attachments(
     let registry = registered_attachments(store)?;
     let decls: Vec<SeatAttachment> = match slot {
         Some(slot) => {
-            if !valid_attachment_slot(slot) {
-                return Err(WireError::InvalidKnobValue.into());
-            }
+            AttachmentSlot::parse(slot)?;
             vec![SeatAttachment {
                 slot: slot.into(),
                 required: false,

@@ -419,13 +419,9 @@ fn validate_environments(v: &Value, schema: u64) -> Result<()> {
                     shape(v, "pin!:s file!:s span!:a reason!:s hash_version:n")?;
                     let schema_u16 =
                         u16::try_from(schema).map_err(|_| WireError::UnsupportedSchemaVersion)?;
-                    let has_hv = v.get("hash_version").is_some();
-                    haligward_core::knob::validate_waiver_hash_version(schema_u16, has_hv)
-                        .map_err(|_| WireError::UnsupportedSchemaVersion)?;
-                    if let Some(h) = v.get("hash_version")
-                        && h.as_u64() != Some(2)
-                    {
-                        return Err(WireError::UnsupportedSchemaVersion);
+                    if let Some(h) = v.get("hash_version") {
+                        haligward_core::knob::validate_waiver_hash_version(schema_u16, true).map_err(WireError::Core)?;
+                        if h.as_u64() != Some(2) { return Err(WireError::UnsupportedSchemaVersion); }
                     }
                     let span = array(member(v, "span")?)?;
                     if span.len() != 2 || !span.iter().all(|n| n.as_u64().is_some()) {
@@ -506,9 +502,7 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                         let entry: ProviderEntry = serde_json::from_value(entry.clone())?;
                         entry.validate()?;
                     } else {
-                        if !crate::providers_wire::valid_attachment_slot(name) {
-                            return Err(WireError::InvalidKnobValue);
-                        }
+                        crate::ident::AttachmentSlot::parse(name)?;
                         let entry: crate::providers_wire::AttachmentEntry =
                             serde_json::from_value(entry.clone())?;
                         entry.validate()?;
@@ -601,7 +595,7 @@ fn lockable(key: &str) -> bool {
         return provider_role(role).is_ok();
     }
     if let Some(slot) = key.strip_prefix("attachments.") {
-        return crate::providers_wire::valid_attachment_slot(slot);
+        return crate::ident::AttachmentSlot::parse(slot).is_ok();
     }
     "startup_verification audit_registries disable_builtin_registries allowed_sources audit security_posture providers attachments environments.overlays_allowed environments.precedence environments.mcp_package_allowlist environments.passable_env_names environments.require_current_profile environments.isolation environments.transitive_system_modules environments.require_source_signers environments.provider_directories environments.permissions environments.source_signers".split_whitespace().any(|k| k == key)
 }

@@ -1,37 +1,37 @@
-<!-- axiloom-spec-sync: key=FSPEC-001 type=fspec state=accepted rev_no=5 rev_id=rev_fz3x2rcxayd62xpmra5gyfmaoy -->
+<!-- axiloom-spec-sync: key=FSPEC-001 type=fspec state=accepted rev_no=7 rev_id=rev_ndu4oqfax4pql7jcuqrqkvpo7q -->
 
-> **Key:** `FSPEC-001` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_fz3x2rcxayd62xpmra5gyfmaoy`)
+> **Key:** `FSPEC-001` · **Type:** `fspec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r7` (`rev_ndu4oqfax4pql7jcuqrqkvpo7q`)
 > **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md)
-> **Supports:** [PROOF-001](./PROOF-001.md), [SPEC-027](./SPEC-027.md)
+> **Supports:** [PROOF-001](./PROOF-001.md), [SPEC-021](./SPEC-021.md), [SPEC-027](./SPEC-027.md)
 
-# FSPEC-001: Haligward Pure Verified Core Invariants (`haligward-core`, `HW-FCORE-001..061`)
+# FSPEC-001: Haligward Pure Verified Core Invariants (`haligward-core`, `HW-FCORE-001..063`)
 
 ## 1. Scope & Non-Goals
 This formal specification (`FSPEC-001`) governs the pure, zero-I/O, `#![no_std]`, `#![forbid(unsafe_code)]` protocol decision kernel implemented in `crates/haligward-core` and extracted via Charon + Aeneas to `lean/HaligwardCore/HaligwardCore.lean` for machine-checked verification in Lean 4 (`lean/HaligwardCore/Proofs.lean`, `lean/HaligwardCore/CheckAxioms.lean`).
 
-Every requirement in `FSPEC-001` (`HW-FCORE-001` through `HW-FCORE-061`) MUST be verified 100% by machine-checked Lean 4 theorems with zero `conformance_only` fallbacks and zero unverified gaps. All filesystem I/O, Git subprocess transport, CLI argument parsing, external provider processes, and OS sandboxing are strictly out of scope and governed by shell `SPEC-*` documents grounded on `FSPEC-001`.
+Every requirement in `FSPEC-001` (`HW-FCORE-001` through `HW-FCORE-063`) MUST be verified 100% by machine-checked Lean 4 theorems with zero `conformance_only` fallbacks and zero unverified gaps. All filesystem I/O, Git subprocess transport, CLI argument parsing, external provider processes, and OS sandboxing are strictly out of scope and governed by shell `SPEC-*` documents grounded on `FSPEC-001`.
 
 ## 2. Terminology & Normative Rules
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals, as shown here.
 
 - **Pure Kernel Boundary:** `haligward-core` MUST remain `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency, deterministic, and panic-free on every input in its typed domain.
-- **Refined Domain Types:** Domain boundary invariants MUST be encoded via private-field smart-constructor newtypes (`SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`), linear move-only witnesses (`StagedPublication`), and closed algebraic data types (`SystemPolicyDecision`, `PathStepKind`, `FileDecision`, `SourceTrustInput`) with full-domain `parse_iff` Lean theorems.
+- **Refined Domain Types:** Domain boundary invariants MUST be encoded via private-field smart-constructor newtypes (`SupportedConfigSchema`, `HarnessMask`, `SkillCapabilitySet`, `SkillSupportMask`), linear move-only witnesses (`StagedPublication`), and closed algebraic data types (`SystemPolicyDecision`, `PathStepKind`, `FileDecision`, `SourceTrustInput`) with full-domain `parse_iff` Lean theorems.
 - **Zero-Escape Axiom Discipline:** Every theorem in `PROOF-001` MUST depend exclusively on `{"propext", "Classical.choice", "Quot.sound"}` with zero `sorry`, `admit`, `axiom`, `bv_decide`, `native_decide`, `unsafe`, or `opaque` declarations across the entire owned Lean closure.
 
 ## 3. State Machine, Verdict Lattice & Data Model
 - **Verdict Lattice (`HW-FCORE-001..007`):** `Admit < Close < Refuse` with left-biased tie-breaking (`combine_verdict`), two-sided identity `verdict_admit`, absorbing `Refuse`, non-admitting `Close`, and closed 44-variant error classification (`core_error_verdict_kind`, injective `core_error_code`).
 - **Policy & Knob Algebra (`HW-FCORE-008..023`):** Non-downgradeable hardened posture (`effective_posture`, `evaluate_require_signers`, `evaluate_system_path_override`, `evaluate_provider_env_override`), `B10` system policy ownership gate (`system_policy_gate -> SystemPolicyDecision`), startup verification (`evaluate_startup_verification`), response cap (`<= 1,048,576 B`), and monotone schema promotion over `(1, 2, 3, 5, 7, 11, 12)` returning `SupportedConfigSchema`.
 - **Trust, Closure, Ordering & Identity (`HW-FCORE-024..040`):** Strict SSHSIG algorithm admission with zero PQ/classical downgrade (`admit_sig_algorithm`, `check_tag_commit_binding`, `evaluate_source_trust`), bounded closure graph (`<= 256` nodes, `<= 1024` edges, cycle/non-root-weights/same-repo-pin guards), weight-primary topological tie-broken `EmittedOrder`, CCJ-1 `±(2^53 - 1)` integer bounds, and depth-bounded (`<= 64`) `PathStepKind` confinement.
-- **Managed-Home Transactions & Skill Guards (`HW-FCORE-041..061`):** Closed 4-harness `HarnessMask` (`<= 0x0F`), linear `StagedPublication` admission/commit witness, idempotent `recover_publication`, legacy lock `(1, 2, 4, 5, 6)` and marker `(1, 2, 3, 4, 7)` schema readers, provider timeout `1..=300 s`, inert skill file-admission (`FileDecision`) and `0x0E5B` mode hygiene, `SkillCapabilitySet` (`<= 0x1F`), and executable skill admission/bounds gates.
+- **Managed-Home Transactions & Skill Guards (`HW-FCORE-041..063`):** Closed 4-harness `HarnessMask` (`<= 0x0F`), linear `StagedPublication` admission/commit witness, idempotent `recover_publication`, legacy lock `(1, 2, 4, 5, 6)` and marker `(1, 2, 3, 4, 7)` schema readers, provider timeout `1..=300 s`, inert skill file-admission (`FileDecision`) and `0x0E5B` mode hygiene, `SkillCapabilitySet` (`<= 0x1F`), and executable skill admission/bounds gates.
 
 ## 4. Closed Core Contract & Deterministic Refusal Codes
-Every core error variant maps injectively via `core_error_code` to a stable non-zero `u16` wire code (`0x0101..0x060D`) disjoint from `VERDICT_ADMIT_CODE = 0x0000`, and deterministically via `core_error_verdict_kind` to `Close` (7 evidence/budget/algorithm-unsupported variants) or `Refuse` (37 policy/validation/capability refusal variants).
+Every core error variant maps injectively via `core_error_code` to a stable non-zero `u16` wire code (`0x0101..0x060D`) disjoint from `VERDICT_ADMIT_CODE = 0x0000` and reserved wire-only code `0x0106` (`CatalogCommitIncomplete`, proved `forall e, haligward_core.verdict.core_error_code e != ok 0x0106#u16` under `HW-FCORE-007`), and deterministically via `core_error_verdict_kind` to `Close` (7 evidence/budget/algorithm-unsupported variants) or `Refuse` (37 policy/validation/capability refusal variants).
 
 ## 5. Honest Threat Model & Verification Trust Boundary
 - **Trusted Computing Base (TCB):** `rustc`, `Charon`, `Aeneas`, and the Lean 4.36.0 kernel (audited via `CheckAxioms.lean` with 5+ runtime negative control plants verifying detection of unlisted/private `sorry`, custom axioms, `unsafe` definitions, and external compiler-trust axioms).
-- **Bidirectional Shell-Seam Coverage:** Every function governed by `HW-FCORE-001..061` MUST be directly invoked by production Rust crates (`haligward-wire`, `haligward-shell`, `haligward-cli`, `haligward-configurator`) with zero uncalled direct proofs and zero unproven called core functions as audited by the `rust-test 0.2.0 proof-tree --strict-fspec --strict-shell-seam` AST gate.
+- **Bidirectional Shell-Seam Coverage:** Every function governed by `HW-FCORE-001..063` MUST be directly invoked by production Rust crates (`haligward-wire`, `haligward-shell`, `haligward-cli`, `haligward-configurator`) with zero uncalled direct proofs and zero unproven called core functions as audited by the `rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam` AST gate.
 
-## 6. Formal Verification Matrix (`HW-FCORE-001..061`)
+## 6. Formal Verification Matrix (`HW-FCORE-001..063`)
 | Rule ID | Rust Core Symbol | Lean 4 Theorem (`PROOF-001`) | Normative Invariant |
 | --- | --- | --- | --- |
 | `HW-FCORE-001` | `haligward_core::verdict::verdict_admit` | `HaligwardCore.Proofs.verdict_admit_identity` | Canonical Admit verdict is two-sided identity of combine_verdict |
@@ -40,7 +40,7 @@ Every core error variant maps injectively via `core_error_code` to a stable non-
 | `HW-FCORE-004` | `haligward_core::verdict::verdict_permits_effect` | `HaligwardCore.Proofs.verdict_close_never_admits` | Only Admit permits side effects; combining Close on either side never permits effects |
 | `HW-FCORE-005` | `haligward_core::verdict::require_two_observations` | `HaligwardCore.Proofs.admit_requires_complete_evidence` | Two-observation gate admits iff both observations are Present and closes otherwise |
 | `HW-FCORE-006` | `haligward_core::verdict::core_error_verdict_kind` | `HaligwardCore.Proofs.core_error_verdict_kind_sound` | Closed partition of all 44 CoreError variants into Close (7 evidence/budget/alg variants) vs Refuse (37 variants) |
-| `HW-FCORE-007` | `haligward_core::verdict::core_error_code` | `HaligwardCore.Proofs.core_error_code_pinned_and_injective` | Stable non-zero injective 16-bit wire code map across all 44 CoreError variants |
+| `HW-FCORE-007` | `haligward_core::verdict::core_error_code` | `HaligwardCore.Proofs.core_error_code_pinned_and_injective` | Stable non-zero injective 16-bit wire code map across all 44 CoreError variants, disjoint from `0x0000` and reserved wire code `0x0106` (`CatalogCommitIncomplete`) |
 | `HW-FCORE-008` | `haligward_core::policy::effective_posture` | `HaligwardCore.Proofs.locked_policy_dominates` | Present Hardened system policy dominates user posture including v1; locked Permissive dominates unlocked user |
 | `HW-FCORE-009` | `haligward_core::policy::system_policy_gate` | `HaligwardCore.Proofs.system_policy_gate_soundness` | System policy gate returns Ok(Trusted) iff Present+root+!writable, Ok(Absent) iff Absent, else PolicyPathUntrusted |
 | `HW-FCORE-010` | `haligward_core::policy::evaluate_system_path_override` | `HaligwardCore.Proofs.no_env_downgrade` | Hardened posture refuses any environment override of system policy path with PolicyPathUntrusted |
@@ -52,11 +52,11 @@ Every core error variant maps injectively via `core_error_code` to a stable non-
 | `HW-FCORE-016` | `haligward_core::knob::knob_min_schema` | `HaligwardCore.Proofs.knob_min_schema_pinned` | Total minimum schema table pinned across all 18 KnobKind variants |
 | `HW-FCORE-017` | `haligward_core::knob::parse_supported_config_schema` | `HaligwardCore.Proofs.supported_config_schema_parse_iff` | Smart constructor admits iff raw in {1,2,3,5,7,11,12}, else UnsupportedSchemaVersion |
 | `HW-FCORE-018` | `haligward_core::knob::supported_config_schema_raw` | `HaligwardCore.Proofs.supported_config_schema_parse_iff` | Accessor preserves exact validated raw schema version from SupportedConfigSchema |
-| `HW-FCORE-019` | `haligward_core::knob::promote_schema_monotone` | `HaligwardCore.Proofs.config_schema_monotone` | Schema promotion returns max(current, knob_min_schema(k)) for supported schemas, monotone and idempotent |
+| `HW-FCORE-019` | `haligward_core::knob::promote_schema_monotone` | `HaligwardCore.Proofs.config_schema_monotone` | Total schema promotion over refined `SupportedConfigSchema` returns `SupportedConfigSchema` with `max(current, knob_min_schema(k))`, monotone and idempotent |
 | `HW-FCORE-020` | `haligward_core::knob::validate_system_schema` | `HaligwardCore.Proofs.system_schema_v12_admitted` | System config schema accepts exactly {1,2,3,5,7,11,12} and rejects all others |
 | `HW-FCORE-021` | `haligward_core::knob::validate_waiver_hash_version` | `HaligwardCore.Proofs.waiver_hash_version_v11_v12_admitted` | Supported schemas >= v3 permit hash_version; v1..v2 reject it when present |
 | `HW-FCORE-022` | `haligward_core::knob::validate_isolation_profile_sel` | `HaligwardCore.Proofs.isolation_default_star_unlocked` | Default star isolation selector refused when locked; unlocked star and named selectors admitted |
-| `HW-FCORE-023` | `haligward_core::knob::validate_knob_edit` | `HaligwardCore.Proofs.knob_edit_progress` | Knob edit gate checks lock before schema, matches dry-run to apply, and returns validated SupportedConfigSchema |
+| `HW-FCORE-023` | `haligward_core::knob::validate_knob_edit` | `HaligwardCore.Proofs.knob_edit_progress` | Knob edit gate checks lock before raw schema parse, matches dry-run to apply, promotes via `promote_schema_monotone`, and returns validated `SupportedConfigSchema` |
 | `HW-FCORE-024` | `haligward_core::sig::admit_sig_algorithm` | `HaligwardCore.Proofs.signature_algorithm_no_fallback` | Admits SshEd25519/SkSshEd25519; closes ReservedPq/Unknown and Hardened+ClassicalWeak; refuses Unsigned |
 | `HW-FCORE-025` | `haligward_core::sig::check_tag_commit_binding` | `HaligwardCore.Proofs.tag_commit_binding_iff` | Tag commit binding admits non-tags or verified matching tags; refuses unverified or mismatched targets |
 | `HW-FCORE-026` | `haligward_core::sig::evaluate_source_trust` | `HaligwardCore.Proofs.source_admit_authorized` | Full-domain source trust evaluation over typed SourceTrustInput across Hardened and Permissive postures |
@@ -95,3 +95,6 @@ Every core error variant maps injectively via `core_error_code` to a stable non-
 | `HW-FCORE-059` | `haligward_core::skills::evaluate_skill_admission` | `HaligwardCore.Proofs.skill_admission_sound` | Skill runtime admission admits Inert or Present+valid-mask+supported-bit+source-verified |
 | `HW-FCORE-060` | `haligward_core::skills::evaluate_skill_capability` | `HaligwardCore.Proofs.skill_capability_undeclared_enforced` | Skill execution capability gate enforces timeout, output cap, isolation, valid mask, and all 5 capability bits |
 | `HW-FCORE-061` | `haligward_core::skills::check_inert_file_mode` | `HaligwardCore.Proofs.inert_file_mode_sound` | Inert file mode check forbids all 8 set-id/sticky/write/execute bits in 0x0E5B |
+
+| `HW-FCORE-062` | `haligward_core::skills::parse_skill_support_mask` | `HaligwardCore.Proofs.skill_support_mask_parse_iff` | SkillSupportMask smart constructor admits iff bits <= 0x0007, else EvidenceUnavailable |
+| `HW-FCORE-063` | `haligward_core::skills::skill_support_mask_bits` | `HaligwardCore.Proofs.skill_support_mask_parse_iff` | SkillSupportMask accessor preserves exact validated support mask bits |

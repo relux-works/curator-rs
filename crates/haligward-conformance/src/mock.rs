@@ -1,5 +1,6 @@
 //! Gate 2: executable mock providers for all six roles behind `ProviderRunner`, including the
 //! drop-in `skill-runtime/v1` mock `figaruntime` (`SPEC-023` `HW-PROV-010..012`).
+mod signed;
 use crate::{
     outcome::{Expect, check_outcome, outcome},
     probe,
@@ -9,7 +10,7 @@ use crate::{
 use haligward_core::{Harness, ProviderRole};
 use haligward_shell::{
     config_store::{ConfigOp, ConfigStore},
-    providers::ProviderRunner,
+    providers::{BoundSkillRuntimeRequest, ProviderRunner},
 };
 use haligward_wire::providers_wire::{SKILL_RUNTIME_PROTOCOL, SkillRuntimeExecRequest};
 use serde_json::{Value, json};
@@ -292,10 +293,14 @@ pub fn skill_request(mode: &str) -> Result<SkillRuntimeExecRequest, String> {
     .map_err(|e| format!("skill request {mode:?}: {e}"))
 }
 
-fn exec(lab: &Lab, mode: &str, source_verified: bool) -> Result<(), String> {
+pub fn bound_skill(mode: &str) -> Result<BoundSkillRuntimeRequest, String> {
+    signed::bind(&skill_request(mode)?, b"exit 0").map_err(|e| e.to_string())
+}
+
+fn exec(lab: &Lab, mode: &str) -> Result<(), String> {
     let response = lab
         .runner()
-        .skill_runtime_exec(&skill_request(mode)?, source_verified, None)
+        .skill_runtime_exec(&bound_skill(mode)?, None)
         .map_err(|e| format!("{mode}: {}", e.code()))?;
     if response.stdout == "figaruntime-ok" && response.exit_code == Some(0) {
         Ok(())
@@ -307,13 +312,10 @@ fn exec(lab: &Lab, mode: &str, source_verified: bool) -> Result<(), String> {
 fn refused_exec(
     lab: &Lab,
     mode: &str,
-    verified: bool,
     verdict: &str,
     code: &str,
 ) -> Result<(), String> {
-    let r = lab
-        .runner()
-        .skill_runtime_exec(&skill_request(mode)?, verified, None);
+    let r = lab.runner().skill_runtime_exec(&bound_skill(mode)?, None);
     refusal(r, verdict, code).map_err(|e| format!("{mode}: {e}"))
 }
 
@@ -357,7 +359,7 @@ fn skill_runtime_opt_in() -> Result<(), String> {
         "Refuse",
         opt_in,
     )?;
-    refused_exec(&lab, "script-worker-v1", true, "Refuse", opt_in)?;
+    refused_exec(&lab, "script-worker-v1", "Refuse", opt_in)?;
     if !matches!(lab.runner().is_skill_runtime_configured(), Ok(false)) {
         return Err("zero-config skill runtime reported as configured".into());
     }
@@ -378,7 +380,7 @@ fn skill_runtime_opt_in() -> Result<(), String> {
     if !matches!(lab.runner().is_skill_runtime_configured(), Ok(true)) {
         return Err("configured skill runtime reported as absent".into());
     }
-    exec(&lab, "script-worker-v1", true)?;
+    exec(&lab, "script-worker-v1")?;
     lab.register(role, json!({"executable": path, "enabled": false}))?;
     if !matches!(lab.runner().is_skill_runtime_configured(), Ok(false)) {
         return Err("disabled skill runtime reported as configured".into());
@@ -386,7 +388,6 @@ fn skill_runtime_opt_in() -> Result<(), String> {
     refused_exec(
         &lab,
         "script-worker-v1",
-        true,
         "Refuse",
         "provider_disabled",
     )?;
@@ -411,7 +412,7 @@ fn figaruntime_drop_in() -> Result<(), String> {
     let (path, log) = figaruntime(&lab, "figaruntime", &caps)?;
     let opt_in = "unsupported_executable_skill";
     for mode in [script, go, cargo] {
-        refused_exec(&lab, mode, true, "Refuse", opt_in)?;
+        refused_exec(&lab, mode, "Refuse", opt_in)?;
     }
     let role = ProviderRole::SkillRuntime;
     lab.register(role, json!({"executable": path, "timeout_seconds": 30}))?;
@@ -419,31 +420,32 @@ fn figaruntime_drop_in() -> Result<(), String> {
         .runner()
         .skill_runtime_capabilities(None)
         .map_err(|e| format!("capabilities: {}", e.code()))?;
-    if !matches!(advertised.advertised_mask(), Ok(0x3)) || advertised.enforceable_mask() != 0x1F {
+    if !matches!(advertised.advertised_mask().map(haligward_core::skill_support_mask_bits), Ok(0x3)) || advertised.enforceable_mask() != 0x1F {
         return Err(format!(
             "figaruntime capabilities decoded as {advertised:?}"
         ));
     }
     for mode in [script, go] {
         lab.runner()
-            .skill_runtime_check(&skill_request(mode)?, true, None)
+            .skill_runtime_check(&bound_skill(mode)?, None)
             .map_err(|e| format!("check {mode}: {}", e.code()))?;
-        exec(&lab, mode, true)?;
+        exec(&lab, mode)?;
     }
-    refused_exec(&lab, cargo, true, "Refuse", opt_in)?;
-    refused_exec(&lab, script, false, "Refuse", "signer_not_authorized")?;
+    refused_exec(&lab, cargo, "Refuse", opt_in)?;
+    let unverified = BoundSkillRuntimeRequest::unverified(skill_request(script)?);
+    refusal(lab.runner().skill_runtime_exec(&unverified, None), "Refuse", "signer_not_authorized")?;
     let partial = skill_caps(&[script], &[go], &["env_read", "secrets"]);
     let (partial, partial_log) = figaruntime(&lab, "figaruntime-partial", &partial)?;
     lab.register(role, json!({"executable": partial, "timeout_seconds": 30}))?;
-    refused_exec(&lab, script, true, "Refuse", "skill_capability_denied")?;
+    refused_exec(&lab, script, "Refuse", "skill_capability_denied")?;
     let banned = skill_caps(&[script], &["node-v1"], &ALL_ENFORCES);
     let (banned, banned_log) = figaruntime(&lab, "figaruntime-banned", &banned)?;
     lab.register(role, json!({"executable": banned, "timeout_seconds": 30}))?;
-    refused_exec(&lab, script, true, "Close", "provider_invalid_response")?;
+    refused_exec(&lab, script, "Close", "provider_invalid_response")?;
     lab.store
         .apply_edit(ConfigOp::UnsetProvider(role), false)
         .map_err(|e| format!("unset: {}", e.code()))?;
-    refused_exec(&lab, go, true, "Refuse", opt_in)?;
+    refused_exec(&lab, go, "Refuse", opt_in)?;
     let want: Vec<(String, String)> = [
         ("check", script),
         ("exec", script),

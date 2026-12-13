@@ -1,4 +1,6 @@
 import Lean
+import HaligwardCore.SpecModel
+import HaligwardCore.Refinement
 import HaligwardCore.Proofs
 
 /-!
@@ -23,6 +25,122 @@ The build fails unless:
 
 namespace HaligwardCore.CheckAxioms
 
+/-! CONF-014 M9. Independent signatures keep each clause and each execution control mandatory. -/
+section
+open Aeneas Aeneas.Std Result haligward_core
+private abbrev OK : Result (core.result.Result Unit types.CoreError) := ok (.Ok ())
+private abbrev ERR (e : types.CoreError) : Result (core.result.Result Unit types.CoreError) :=
+  ok (.Err e)
+
+private theorem m9_t1_skill_default_refuses_exec (m : types.SkillRuntimeMode) (h : types.ObservationKind)
+    (a : Std.U32) (sv : Bool) :
+    (m ≠ .Inert → skills.evaluate_skill_admission m .Absent a sv = ERR .UnsupportedExecutableSkill
+      ∧ skills.evaluate_skill_admission m .Unavailable a sv = ERR .EvidenceUnavailable) ∧
+    skills.evaluate_skill_admission .Inert h a sv = OK ∧
+    skills.evaluate_skill_admission .ScriptV1 .Present 1#u32 true = OK :=
+  (HaligwardCore.Proofs.skill_admission_sound m h a sv).1
+
+private theorem m9_t2_skill_admission_sound (m : types.SkillRuntimeMode) (h : types.ObservationKind)
+    (a : Std.U32) (sv : Bool) :
+    (skills.evaluate_skill_admission m h a sv = OK ↔
+      m = .Inert ∨
+      (h = .Present ∧ a.val ≤ 7 ∧ (a &&& (match m with
+        | .Inert => 0#u32 | .ScriptV1 => 1#u32 | .BuildGoV1 => 2#u32 | .BuildCargoV1 => 4#u32)) ≠ 0#u32 ∧ sv = true)) ∧
+    (m ≠ .Inert → a.val > 7 → h = .Present →
+      skills.evaluate_skill_admission m h a sv = ERR .EvidenceUnavailable) ∧
+    (m ≠ .Inert → h = .Present → a.val ≤ 7 → (a &&& (match m with
+        | .Inert => 0#u32 | .ScriptV1 => 1#u32 | .BuildGoV1 => 2#u32 | .BuildCargoV1 => 4#u32)) ≠ 0#u32 → sv = false →
+      skills.evaluate_skill_admission m h a sv = ERR .SignerNotAuthorized) ∧
+    (skills.evaluate_skill_admission m h a sv = ERR .UnsupportedExecutableSkill ↔
+      m ≠ .Inert ∧ (h = .Absent ∨ (h = .Present ∧ a.val ≤ 7 ∧ (a &&& (match m with
+        | .Inert => 0#u32 | .ScriptV1 => 1#u32 | .BuildGoV1 => 2#u32 | .BuildCargoV1 => 4#u32)) = 0#u32))) ∧
+    (skills.evaluate_skill_admission m h a sv = ERR .EvidenceUnavailable ↔
+      m ≠ .Inert ∧ (h = .Unavailable ∨ (h = .Present ∧ 7 < a.val))) ∧
+    (skills.evaluate_skill_admission m h a sv = ERR .SignerNotAuthorized ↔
+      m ≠ .Inert ∧ h = .Present ∧ a.val ≤ 7 ∧ (a &&& (match m with
+        | .Inert => 0#u32 | .ScriptV1 => 1#u32 | .BuildGoV1 => 2#u32 | .BuildCargoV1 => 4#u32)) ≠ 0#u32 ∧ sv = false) ∧
+    (∃ r, skills.evaluate_skill_admission m h a sv = ok r) ∧
+    skills.evaluate_skill_admission .ScriptV1 .Present 1#u32 false = ERR .SignerNotAuthorized ∧
+    skills.evaluate_skill_admission .ScriptV1 .Present 8#u32 true = ERR .EvidenceUnavailable :=
+  (HaligwardCore.Proofs.skill_admission_sound m h a sv).2.1
+
+private theorem m9_t3_skill_build_requires_advertisement (a : Std.U32) (sv : Bool) :
+    (∀ (m : types.SkillRuntimeMode) (b : Std.U32),
+      (m, b) ∈ [(.BuildGoV1, 2#u32), (.BuildCargoV1, 4#u32)] → (a &&& b) = 0#u32 → a.val ≤ 7 →
+      skills.evaluate_skill_admission m .Present a sv = ERR .UnsupportedExecutableSkill)
+    ∧ (∀ w ∈ ([(.BuildGoV1, 1#u32, ERR .UnsupportedExecutableSkill),
+        (.BuildCargoV1, 1#u32, ERR .UnsupportedExecutableSkill), (.BuildGoV1, 2#u32, OK),
+        (.BuildCargoV1, 2#u32, ERR .UnsupportedExecutableSkill),
+        (.BuildCargoV1, 4#u32, OK)] : List (types.SkillRuntimeMode × Std.U32 × _)),
+      skills.evaluate_skill_admission w.1 .Present w.2.1 true = w.2.2) :=
+  (HaligwardCore.Proofs.skill_admission_sound .BuildGoV1 .Present a sv).2.2
+
+private theorem m9_t4_skill_capability_undeclared_enforced (s : skills.SkillCapabilitySet)
+    (q : types.SkillExecRequest) :
+    (skills.evaluate_skill_capability s q = OK ↔
+      1 ≤ q.timeout_seconds.val ∧ q.timeout_seconds.val ≤ 300 ∧
+      q.timeout_seconds.val < q.provider_timeout_seconds.val ∧
+      1 ≤ q.max_output_bytes.val ∧ q.max_output_bytes.val ≤ 131072 ∧
+      q.isolated = true ∧ s.declared.val ≤ 31 ∧ s.enforceable.val ≤ 31 ∧
+      ((s.declared &&& 1#u32) ≠ 0#u32 ∨ (s.enforceable &&& 1#u32) ≠ 0#u32) ∧
+      ((s.declared &&& 2#u32) ≠ 0#u32 ∨ (s.enforceable &&& 2#u32) ≠ 0#u32) ∧
+      ((s.declared &&& 4#u32) ≠ 0#u32 ∨ (s.enforceable &&& 4#u32) ≠ 0#u32) ∧
+      ((s.declared &&& 8#u32) ≠ 0#u32 ∨ (s.enforceable &&& 8#u32) ≠ 0#u32) ∧
+      ((s.declared &&& 16#u32) ≠ 0#u32 ∨ (s.enforceable &&& 16#u32) ≠ 0#u32)) ∧
+    (skills.evaluate_skill_capability s q = ERR .SkillCapabilityDenied ↔
+      1 ≤ q.timeout_seconds.val ∧ q.timeout_seconds.val ≤ 300 ∧
+      q.timeout_seconds.val < q.provider_timeout_seconds.val ∧
+      1 ≤ q.max_output_bytes.val ∧ q.max_output_bytes.val ≤ 131072 ∧
+      ¬ (q.isolated = true ∧ s.declared.val ≤ 31 ∧ s.enforceable.val ≤ 31 ∧
+        ((s.declared &&& 1#u32) ≠ 0#u32 ∨ (s.enforceable &&& 1#u32) ≠ 0#u32) ∧
+        ((s.declared &&& 2#u32) ≠ 0#u32 ∨ (s.enforceable &&& 2#u32) ≠ 0#u32) ∧
+        ((s.declared &&& 4#u32) ≠ 0#u32 ∨ (s.enforceable &&& 4#u32) ≠ 0#u32) ∧
+        ((s.declared &&& 8#u32) ≠ 0#u32 ∨ (s.enforceable &&& 8#u32) ≠ 0#u32) ∧
+        ((s.declared &&& 16#u32) ≠ 0#u32 ∨ (s.enforceable &&& 16#u32) ≠ 0#u32))) ∧
+    (∃ r, skills.evaluate_skill_capability s q = ok r) ∧
+    (∀ w ∈ ([(⟨31#u32, 0#u32⟩, true, OK), (⟨0#u32, 31#u32⟩, true, OK),
+        (⟨30#u32, 0#u32⟩, true, ERR .SkillCapabilityDenied),
+        (⟨29#u32, 0#u32⟩, true, ERR .SkillCapabilityDenied),
+        (⟨27#u32, 0#u32⟩, true, ERR .SkillCapabilityDenied),
+        (⟨23#u32, 0#u32⟩, true, ERR .SkillCapabilityDenied),
+        (⟨15#u32, 0#u32⟩, true, ERR .SkillCapabilityDenied),
+        (⟨63#u32, 0#u32⟩, true, ERR .SkillCapabilityDenied),
+        (⟨31#u32, 0#u32⟩, false, ERR .SkillCapabilityDenied)] :
+          List (skills.SkillCapabilitySet × Bool × _)),
+      skills.evaluate_skill_capability w.1 ⟨30#u32, 31#u32, 1#u32, w.2.1⟩ = w.2.2) :=
+  (HaligwardCore.Proofs.skill_capability_undeclared_enforced s q).1
+
+private theorem m9_t5_skill_exec_bounds (s : skills.SkillCapabilitySet) (q : types.SkillExecRequest) :
+    (skills.evaluate_skill_capability s q = ERR .ProviderTimeoutOutOfBounds ↔
+      ¬ (1 ≤ q.timeout_seconds.val ∧ q.timeout_seconds.val ≤ 300)) ∧
+    (skills.evaluate_skill_capability s q = ERR .SkillExecBoundsExceeded ↔
+      1 ≤ q.timeout_seconds.val ∧ q.timeout_seconds.val ≤ 300 ∧
+      (q.provider_timeout_seconds.val ≤ q.timeout_seconds.val ∨
+        q.max_output_bytes.val = 0 ∨ 131072 < q.max_output_bytes.val)) ∧
+    (∃ r, skills.evaluate_skill_capability s q = ok r) ∧
+    6 * types.MAX_SKILL_OUTPUT_BYTES.val + 4096 ≤ types.MAX_PROVIDER_RESPONSE_BYTES.val ∧
+    (∀ w ∈ ([(0#u32, 300#u32, 1#u32, ERR .ProviderTimeoutOutOfBounds), (1#u32, 2#u32, 1#u32, OK),
+        (299#u32, 300#u32, 1#u32, OK), (300#u32, 300#u32, 1#u32, ERR .SkillExecBoundsExceeded),
+        (301#u32, 302#u32, 1#u32, ERR .ProviderTimeoutOutOfBounds),
+        (30#u32, 31#u32, 0#u32, ERR .SkillExecBoundsExceeded), (30#u32, 31#u32, 131072#u32, OK),
+        (30#u32, 31#u32, 131073#u32, ERR .SkillExecBoundsExceeded)] : List (_ × _ × _ × _)),
+      skills.evaluate_skill_capability ⟨31#u32, 0#u32⟩ ⟨w.1, w.2.1, w.2.2.1, true⟩ = w.2.2.2) :=
+  (HaligwardCore.Proofs.skill_capability_undeclared_enforced s q).2
+
+private theorem m9_t6_inert_file_mode_sound (m : Std.U32) :
+    types.INERT_MODE_FORBIDDEN_MASK = 3675#u32 ∧
+    (skills.check_inert_file_mode m = OK ↔ (m &&& 3675#u32) = 0#u32) ∧
+    (skills.check_inert_file_mode m = ERR .UnsupportedExecutableSkill ↔
+      (m &&& 3675#u32) ≠ 0#u32) ∧
+    (∃ r, skills.check_inert_file_mode m = ok r) ∧
+    (skills.check_inert_file_mode m = OK → ∀ b ∈ [2048#u32, 1024#u32, 512#u32, 64#u32, 16#u32,
+      8#u32, 2#u32, 1#u32], (m &&& b) = 0#u32) ∧
+    (∀ x ∈ [384#u32, 420#u32], skills.check_inert_file_mode x = OK) ∧
+    (∀ b ∈ [2048#u32, 1024#u32, 512#u32, 64#u32, 16#u32, 8#u32, 2#u32, 1#u32],
+      skills.check_inert_file_mode b = ERR .UnsupportedExecutableSkill) :=
+  HaligwardCore.Proofs.inert_file_mode_sound m
+end
+
 open Lean
 
 /-- The only axioms an owned declaration may reach: Lean 4's standard foundations. -/
@@ -31,7 +149,8 @@ def allowedAxioms : List Name :=
 
 /-- Modules whose declarations are audited whatever their names. -/
 def ownedModules : List Name :=
-  [`HaligwardCore.HaligwardCore, `HaligwardCore.Proofs, `HaligwardCore.CheckAxioms]
+  [`HaligwardCore.HaligwardCore, `HaligwardCore.SpecModel, `HaligwardCore.Refinement,
+   `HaligwardCore.Proofs, `HaligwardCore.CheckAxioms]
 
 /-- Root namespaces of owned declarations: proofs and gate, and the Aeneas extraction. -/
 def ownedRoots : List Name :=
@@ -40,9 +159,7 @@ def ownedRoots : List Name :=
 /-- Required safety obligations; each must be a kernel theorem. -/
 def requiredTheorems : List Name :=
   [ ``HaligwardCore.Proofs.verdict_combine_assoc
-  , ``HaligwardCore.Proofs.verdict_combine_idem
   , ``HaligwardCore.Proofs.verdict_admit_identity
-  , ``HaligwardCore.Proofs.verdict_refuse_absorbing
   , ``HaligwardCore.Proofs.verdict_close_never_admits
   , ``HaligwardCore.Proofs.admit_requires_complete_evidence
   , ``HaligwardCore.Proofs.core_error_verdict_kind_sound
@@ -59,11 +176,9 @@ def requiredTheorems : List Name :=
   , ``HaligwardCore.Proofs.system_schema_v12_admitted
   , ``HaligwardCore.Proofs.waiver_hash_version_v11_v12_admitted
   , ``HaligwardCore.Proofs.isolation_default_star_unlocked
-  , ``HaligwardCore.Proofs.dry_run_matches_apply
   , ``HaligwardCore.Proofs.knob_edit_progress
   , ``HaligwardCore.Proofs.tag_commit_binding_iff
   , ``HaligwardCore.Proofs.source_admit_authorized
-  , ``HaligwardCore.Proofs.tag_signature_binds_selected_commit
   , ``HaligwardCore.Proofs.signature_algorithm_no_fallback
   , ``HaligwardCore.Proofs.same_repo_edge_iff
   , ``HaligwardCore.Proofs.closure_budget_iff
@@ -91,11 +206,9 @@ def requiredTheorems : List Name :=
   , ``HaligwardCore.Proofs.required_file_present_iff
   , ``HaligwardCore.Proofs.codex_skill_bounds_iff
   , ``HaligwardCore.Proofs.skill_capability_set_parse_iff
-  , ``HaligwardCore.Proofs.skill_default_refuses_exec
+  , ``HaligwardCore.Proofs.skill_support_mask_parse_iff
   , ``HaligwardCore.Proofs.skill_admission_sound
-  , ``HaligwardCore.Proofs.skill_build_requires_advertisement
   , ``HaligwardCore.Proofs.skill_capability_undeclared_enforced
-  , ``HaligwardCore.Proofs.skill_exec_bounds
   , ``HaligwardCore.Proofs.inert_file_mode_sound
   ]
 

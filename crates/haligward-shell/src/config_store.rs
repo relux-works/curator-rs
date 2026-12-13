@@ -10,10 +10,10 @@ use haligward_core::{
 use haligward_wire::{
     WireError,
     config::{MachineConfig, SystemConfig},
-    ident::{HarnessExt, ProfileId, SourceId},
+    ident::{AttachmentSlot, HarnessExt, ProfileId, SourceId},
     json_ccj,
     knob::{KnobAddress, KnobValue, ProfileSel, parse_knob_value, render_knob_path},
-    providers_wire::{AttachmentEntry, ProviderEntry, valid_attachment_slot},
+    providers_wire::{AttachmentEntry, ProviderEntry},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -730,29 +730,6 @@ pub fn address_path(address: &KnobAddress) -> Vec<String> {
     }
     path
 }
-fn kind(address: &KnobAddress) -> KnobKind {
-    use KnobAddress::*;
-    match address {
-        SourceSignersAll => KnobKind::SourceSignersAll,
-        SourceSignersFor { .. } => KnobKind::SourceSignersFor,
-        RequireSourceSigners => KnobKind::RequireSourceSigners,
-        AllowedSources => KnobKind::AllowedSources,
-        SecurityPosture => KnobKind::SecurityPosture,
-        CurrentProfile => KnobKind::CurrentProfile,
-        McpPackageAllowlist => KnobKind::McpPackageAllowlist,
-        PassableEnvNames => KnobKind::PassableEnvNames,
-        OverlaysAllowed => KnobKind::OverlaysAllowed,
-        Overlays { .. } => KnobKind::OverlaysFor,
-        Permissions { .. } => KnobKind::PermissionsFor,
-        Isolation { .. } => KnobKind::IsolationFor,
-        CredentialStoreDefault { .. } => KnobKind::CredentialStoreDefault,
-        CredentialStoreProfile { .. } => KnobKind::CredentialStoreProfile,
-        NativeHome { .. } => KnobKind::NativeHomeFor,
-        Provider { .. } | Attachment { .. } => KnobKind::ProviderRoleEntry,
-        Runtime { .. } => KnobKind::RuntimeEntry,
-        StartupVerification => KnobKind::StartupVerification,
-    }
-}
 pub fn knob_value(value: KnobValue) -> Result<Value> {
     Ok(match value {
         KnobValue::Boolean(v) => json!(v),
@@ -786,6 +763,16 @@ pub const TOP_KEYS: &[&str] = &[
     "script_interpreters",
     "script_diagnostics_dir",
 ];
+fn promoted_schema(raw: &Value, kind: KnobKind, locked: bool, dry_run: bool) -> Result<u16> {
+    let version = schema(raw)?;
+    let validated = knob::validate_knob_edit(kind, version, locked, dry_run)?;
+    let current = knob::parse_supported_config_schema(version)?;
+    let promoted = knob::supported_config_schema_raw(knob::promote_schema_monotone(current, kind));
+    if promoted != knob::supported_config_schema_raw(validated) {
+        return Err(CoreError::UnsupportedSchemaVersion.into());
+    }
+    Ok(promoted)
+}
 fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value> {
     let mut raw = loaded.user_raw.clone();
     let runtime_store_written = match &op {
@@ -839,9 +826,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             patch,
             replace,
         } => {
-            if !valid_attachment_slot(&slot) {
-                return Err(WireError::InvalidKnobValue.into());
-            }
+            AttachmentSlot::parse(&slot)?;
             let address = KnobAddress::Attachment { slot };
             let merged_obj = if replace {
                 patch
@@ -860,9 +845,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             (address, Some(serde_json::to_value(entry)?))
         }
         ConfigOp::UnsetAttachment(slot) => {
-            if !valid_attachment_slot(&slot) {
-                return Err(WireError::InvalidKnobValue.into());
-            }
+            AttachmentSlot::parse(&slot)?;
             (KnobAddress::Attachment { slot }, None)
         }
         ConfigOp::SetStartupVerification(level) => (
@@ -891,7 +874,7 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             locked,
         )?;
     }
-    let validated = knob::validate_knob_edit(kind(&address), schema(&raw)?, locked, dry_run)?;
+    let promoted = promoted_schema(&raw, address.kind(), locked, dry_run)?;
     let explicit_store = if runtime_store_written {
         value.as_ref().and_then(|v| v.get("credential_store")).cloned()
     } else {
@@ -907,11 +890,6 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
         put(entry, &segments(&["credential_store"]), Some(authority))?;
     }
     if value.is_some() && at(&raw, &path) != value.as_ref() {
-        let promoted = knob::supported_config_schema_raw(validated);
-        let monotone = knob::promote_schema_monotone(schema(&raw)?, kind(&address))?;
-        if promoted != monotone {
-            return Err(CoreError::UnsupportedSchemaVersion.into());
-        }
         put(&mut raw, &segments(&["schema_version"]), Some(json!(promoted)))?;
     }
     put(&mut raw, &path, value.clone())?;
@@ -958,9 +936,7 @@ fn edit_top(
         return Err(WireError::UnknownField.into());
     }
     // These closed top-level fields are v1 carriers; validate and persist the core-approved schema.
-    let validated =
-        knob::validate_knob_edit(KnobKind::AllowedSources, schema(&raw)?, false, dry_run)?;
-    let promoted = knob::supported_config_schema_raw(validated);
+    let promoted = promoted_schema(&raw, KnobKind::AllowedSources, false, dry_run)?;
     if value.is_some() && at(&raw, std::slice::from_ref(&key)) != value.as_ref() {
         put(&mut raw, &segments(&["schema_version"]), Some(json!(promoted)))?;
     }

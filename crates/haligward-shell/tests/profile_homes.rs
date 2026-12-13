@@ -79,43 +79,31 @@ impl Fixture {
             .arg(&key_path)
             .status()?;
         assert!(status.success());
-        let key = fs::read_to_string(key_path.with_extension("pub"))?
-            .trim()
-            .to_owned();
+        let key = fs::read_to_string(key_path.with_extension("pub"))?.trim().to_owned();
         run(&repo, &["config", "user.name", "Integration Test"])?;
         run(&repo, &["config", "user.email", "test@example.invalid"])?;
         run(&repo, &["config", "gpg.format", "ssh"])?;
         run(&repo, &["config", "user.signingkey", key_path.to_str().ok_or("key path")?])?;
         run(&repo, &["config", "commit.gpgsign", "true"])?;
         let root = json!({"schema_version":2,"name":"starter","version":"1.0.0","weights":{"starter":10,"base":20},"context":{"modules":[{"path":"ROOT.md"}]},"requires":{"contexts":{"base":{"directory":"contexts/base"}},"skills":{"helper":{"directory":"skills/helper","files":{"include":["SKILL.md","references"]}}}}});
-        write(&repo, "agent-context.json", serde_json::to_vec(&root)?)?;
-        write(&repo, "ROOT.md", "Root chapter.\n")?;
-        write(
-            &repo,
-            "contexts/base/agent-context.json",
-            serde_json::to_vec(
-                &json!({"schema_version":1,"name":"base","version":"1.0.0","context":{"modules":[{"path":"BASE.md"}]}}),
-            )?,
-        )?;
-        write(&repo, "contexts/base/BASE.md", "Base chapter.\n")?;
-        write(
-            &repo,
-            "skills/helper/SKILL.md",
-            "---\nname: helper\ndescription: A useful inert helper\n---\n\nUse the reference.\n",
-        )?;
-        write(
-            &repo,
-            "skills/helper/agent-skill.json",
-            serde_json::to_vec(
-                &json!({"schema_version":2,"name":"helper","files":{"include":["SKILL.md","references"],"exclude":["references/private.txt"]}}),
-            )?,
-        )?;
-        write(&repo, "skills/helper/references/public.txt", "public reference\n")?;
-        write(&repo, "skills/helper/references/private.txt", "producer excluded\n")?;
-        write(&repo, "skills/helper/tests/ignored.txt", "hard excluded\n")?;
         let fixture = Self { _temp: temporary, repo, home, key };
+        fixture.manifest("agent-context.json", root)?;
+        write(&fixture.repo, "ROOT.md", "Root chapter.\n")?;
+        fixture.manifest("contexts/base/agent-context.json", json!({"schema_version":1,"name":"base",
+            "version":"1.0.0","context":{"modules":[{"path":"BASE.md"}]}}))?;
+        write(&fixture.repo, "contexts/base/BASE.md", "Base chapter.\n")?;
+        let skill = fixture.repo.join("skills/helper");
+        write(&skill, "SKILL.md", "---\nname: helper\ndescription: A useful inert helper\n---\n\nUse the reference.\n")?;
+        fixture.manifest("skills/helper/agent-skill.json", json!({"schema_version":2,"name":"helper",
+            "files":{"include":["SKILL.md","references"],"exclude":["references/private.txt"]}}))?;
+        write(&skill, "references/public.txt", "public reference\n")?;
+        write(&skill, "references/private.txt", "producer excluded\n")?;
+        write(&skill, "tests/ignored.txt", "hard excluded\n")?;
         fixture.commit()?;
         Ok(fixture)
+    }
+    fn manifest(&self, path: &str, value: Value) -> Result {
+        write(&self.repo, path, serde_json::to_vec(&value)?)
     }
     fn commit(&self) -> Result<String> {
         run(&self.repo, &["add", "."])?;
@@ -129,14 +117,21 @@ impl Fixture {
     }
     fn request(&self) -> Result<InstallRequest> {
         Ok(InstallRequest {
-            name: "starter".into(),
-            source: self.repo.to_str().ok_or("repo path")?.into(),
-            source_id: "example.com/team/profile".into(),
-            ref_spec: "refs/heads/main".into(),
-            directory: String::new(),
-            config: self.config()?,
-            enabled_mask: HARNESS_ALL_MASK,
+            name: "starter".into(), source: self.repo.to_str().ok_or("repo path")?.into(),
+            source_id: "example.com/team/profile".into(), ref_spec: "refs/heads/main".into(),
+            directory: String::new(), config: self.config()?, enabled_mask: HARNESS_ALL_MASK,
         })
+    }
+    fn store(&self) -> ConfigStore {
+        let dir = self._temp.path();
+        let mut paths = ConfigPaths::new(dir, Some(dir.join("config.json")));
+        paths.system_config_path = dir.join("system.json");
+        ConfigStore::new(paths)
+    }
+    fn installed() -> Result<Self> {
+        let f = Self::new()?;
+        f.manager().install_profile(f.request()?)?;
+        Ok(f)
     }
     fn manager(&self) -> ProfileManager { ProfileManager::new(&self.home) }
     fn root(&self) -> Result<Value> { Ok(serde_json::from_slice(&fs::read(self.repo.join("agent-context.json"))?)?) }
@@ -255,25 +250,85 @@ fn signed_annotated_tag_binds_exact_commit() -> Result {
     Ok(())
 }
 #[test]
+fn tag_binding_and_signature_precedence_agree_across_git_and_wire() -> Result {
+    use haligward_wire::sshsig::verify_git_tag;
+    let f = Fixture::new()?;
+    run(&f.repo, &["tag", "-s", "release", "-m", "signed message"])?;
+    let repo = f.cached()?;
+    let mut tag = gitops::resolve_commit(&repo, "refs/tags/release")?;
+    let keys = [parse_public_key(&f.key)?];
+    let check = |tag: &gitops::ResolvedGitRef, keys: &[haligward_wire::sshsig::PublicKey]| {
+        gitops::verify_git_object_trust(&repo, tag, Posture::Hardened, true, true, keys)
+    };
+    verify_git_tag(&tag.raw_object, &tag.commit, &keys)?;
+    let proof = check(&tag, &keys)?.into_proof().ok_or("verified tag")?;
+    assert!(proof.matches("example.com/team/profile", &tag.commit));
+    let errors = |tag: &gitops::ResolvedGitRef, keys: &[haligward_wire::sshsig::PublicKey]| -> Result<(WireError, ShellError)> {
+        let wire = verify_git_tag(&tag.raw_object, &tag.commit, keys).err().ok_or("wire accepted tag")?;
+        let Err(ProfileError::Core(code)) = check(tag, keys) else { return Err("expected Git core refusal".into()); };
+        Ok((wire, ShellError::Core(code)))
+    };
+    // Only the Git policy boundary can diagnose a missing signer configuration.
+    let (wire_err, git_err) = errors(&tag, &[])?;
+    assert_eq!(wire_err, WireError::SignerNotAuthorized);
+    assert_eq!(wire_err.core_error(), CoreError::SignerNotAuthorized);
+    assert_eq!(git_err.core_error(), CoreError::SourceSignersMissing);
+    let wrong = f.commit()?;
+    tag.commit = wrong.clone();
+    let (wire_err, git_err) = errors(&tag, &keys)?;
+    assert_eq!(wire_err, WireError::TagCommitBindingMismatch);
+    assert_eq!(git_err.core_error(), CoreError::TagCommitBindingMismatch);
+    assert_eq!(wire_err.core_error(), git_err.core_error());
+    let bad = String::from_utf8(tag.raw_object)?.replace("signed message", "changed message");
+    let oid = git_object(&f.repo, "tag", bad.as_bytes())?;
+    run(&f.repo, &["update-ref", "refs/tags/release", &oid])?;
+    f.cached()?;
+    let mut forged = gitops::resolve_commit(&repo, "refs/tags/release")?;
+    forged.commit = wrong;
+    let (wire_err, git_err) = errors(&forged, &keys)?;
+    assert_eq!(wire_err, WireError::SignatureInvalid);
+    assert_eq!(git_err.core_error(), CoreError::SignerNotAuthorized);
+    assert_eq!(wire_err.core_error(), git_err.core_error());
+    Ok(())
+}
+#[test]
+fn mismatched_runtime_proof_refuses_the_wrong_member() -> Result {
+    use haligward_shell::profiles::SkillExecInput;
+    let f = Fixture::new()?;
+    let mut root = f.root()?;
+    set(&mut root, "/requires/skills/helper/mode", json!("runtime"))?;
+    f.manifest("skills/helper/agent-skill.json", json!({"schema_version":8,"name":"helper","capabilities":{},
+        "commands":{"run":{"type":"script","unix_path":"run.sh","execution_policy":"script-worker-v1","interpreter":"sh-v1"}}}))?;
+    write(&f.repo, "skills/helper/run.sh", "exit 0")?;
+    f.set_root(root)?;
+    let store = f.store();
+    let path = store.paths.write_path();
+    let manager = f.manager().with_store(store);
+    let mut req = f.request()?;
+    let provider = json!({"skill_runtime":{"executable":env!("CARGO_BIN_EXE_haligward-skill-runtime")}});
+    req.config = edit(&req.config, &[("/providers", provider)])?;
+    fs::write(&path, serde_json::to_vec(req.config.raw())?)?;
+    let mut lock = manager.install_profile(req)?.lock;
+    let input = SkillExecInput { profile: "starter".into(), skill: "helper".into(), command: "run".into(), ..Default::default() };
+    assert!(manager.prepare_skill_runtime_exec(&input)?.verified());
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    set(&mut config, "/environments/source_signers", json!({}))?;
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    assert!(!manager.prepare_skill_runtime_exec(&input)?.verified());
+    assert!(matches!(manager.exec_skill_command(&input), Err(ProfileError::Shell(e)) if e.core_error() == CoreError::SignerNotAuthorized));
+    let different = f.commit()?;
+    lock.members.iter_mut().find(|m| m.kind == "skill").ok_or("skill")?.commit = different;
+    assert_eq!(lock.validate(), Err(WireError::SameRepoCommitMismatch));
+    Ok(())
+}
+#[test]
 fn tampered_tag_signature_and_unsigned_tag_are_refused() -> Result {
     let f = Fixture::new()?;
     run(&f.repo, &["tag", "-s", "v1", "-m", "signed tag"])?;
     let mut raw = run(&f.repo, &["cat-file", "tag", "v1"])?;
     raw = raw.replace("signed tag", "forged tag");
     raw.push('\n');
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(&f.repo)
-        .args(["hash-object", "-w", "-t", "tag", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .ok_or("stdin")?
-        .write_all(raw.as_bytes())?;
-    let output = child.wait_with_output()?;
+    let output = git_input(&f.repo, &["hash-object", "-w", "-t", "tag", "--stdin"], raw.as_bytes())?;
     assert!(output.status.success());
     let id = String::from_utf8(output.stdout)?;
     run(&f.repo, &["update-ref", "refs/tags/forged", id.trim()])?;
@@ -307,10 +362,8 @@ fn runtime_skill_request_needs_live_handshake_and_advertised_mode() -> Result {
     set(&mut root, "/requires/skills/helper/mode", json!("runtime"))?;
     set(&mut root, "/requires/skills/helper/commands", json!(["cli"]))?;
     f.set_root(root.clone())?;
-    let (mut config, dir) = (f.config()?.raw().clone(), f.home.parent().ok_or("parent")?);
-    let mut paths = ConfigPaths::new(dir, Some(dir.join("config.json")));
-    paths.system_config_path = dir.join("system.json");
-    let stored = manager.clone().with_store(ConfigStore::new(paths));
+    let (mut config, dir) = (f.config()?.raw().clone(), f._temp.path());
+    let stored = manager.clone().with_store(f.store());
     let (builtin, opt_in) = (json!({"executable": env!("CARGO_BIN_EXE_haligward-skill-runtime")}), "unsupported_executable_skill");
     for (provider, target, code) in [
         (None, &stored, opt_in),
@@ -409,10 +462,7 @@ fn non_root_weights_and_cycles_and_mismatched_pin_fail() -> Result {
         .ok_or("contexts")?
         .remove("base");
     f.set_root(root)?;
-    assert!(matches!(
-        f.manager().install_profile(f.request()?),
-        Err(ProfileError::Core(CoreError::ClosureCycleDetected))
-    ));
+    assert!(matches!(f.manager().install_profile(f.request()?), Err(ProfileError::Core(CoreError::ClosureCycleDetected))));
     Ok(())
 }
 #[test]
@@ -481,8 +531,7 @@ fn disabled_homes_and_legacy_directories_have_zero_effect() -> Result {
 }
 #[test]
 fn modified_and_added_surfaces_are_drift() -> Result {
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     let env = f.home.join("environments/starter");
     write(&env, "codex_cli/AGENTS.md", "tampered")?;
     write(&env, "kimi_code/skills/helper/extra.txt", "injected")?;
@@ -609,8 +658,7 @@ fn runtime_guide_is_deterministic_with_models_reasoning_credentials_and_tiers() 
 }
 #[test]
 fn store_tampering_is_detected_offline() -> Result {
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     for entry in fs::read_dir(f.home.join("store"))? {
         let path = entry?.path().join("ROOT.md");
         if path.is_file() {
@@ -681,13 +729,8 @@ fn interrupted_rename_journal_rolls_back_and_recovery_is_idempotent() -> Result 
     fs::rename(f.home.join("profiles/starter"), stage.join("backup/profile"))?;
     fs::rename(f.home.join("environments/starter/codex_cli"), stage.join("backup/codex_cli"))?;
     write(&f.home, "environments/starter/pi/keep", "legacy")?;
-    write(
-        &f.home,
-        ".publication.json",
-        serde_json::to_vec(
-            &json!({"name":"starter","enabled_mask":HARNESS_CODEX_CLI_BIT,"committed":false,"preimages":{"profile":"present","codex_cli":"present"}}),
-        )?,
-    )?;
+    let record = json!({"name":"starter","enabled_mask":HARNESS_CODEX_CLI_BIT,"committed":false,"preimages":{"profile":"present","codex_cli":"present"}});
+    write(&f.home, ".publication.json", serde_json::to_vec(&record)?)?;
     f.manager().recover_publication()?;
     f.manager().recover_publication()?;
     assert_eq!(fs::read(f.home.join("profiles/starter/lock.json"))?, lock);
@@ -707,23 +750,44 @@ fn closure_budget_stops_resolution_before_publication() -> Result {
         } else {
             json!({})
         };
-        write(
-            &f.repo,
-            &format!("nodes/{index:03}/agent-context.json"),
-            serde_json::to_vec(&json!({"schema_version":1,"name":name,"version":"1.0.0","requires":next}))?,
-        )?;
+        f.manifest(&format!("nodes/{index:03}/agent-context.json"), json!({"schema_version":1,"name":name,"version":"1.0.0","requires":next}))?;
     }
     let mut root = f.root()?;
     set(&mut root, "/requires", json!({"contexts":{"node-000":{"directory":"nodes/000"}}}))?;
     f.set_root(root)?;
-    assert!(matches!(
-        f.manager().install_profile(f.request()?),
-        Err(ProfileError::Core(CoreError::ClosureBudgetExceeded))
-    ));
+    assert!(matches!(f.manager().install_profile(f.request()?), Err(ProfileError::Core(CoreError::ClosureBudgetExceeded))));
     assert!(!f.home.join("profiles/starter").exists());
     Ok(())
 }
 
+#[test]
+fn sync_and_remove_recover_before_loading_metadata() -> Result {
+    let f = Fixture::installed()?;
+    let path = "profiles/starter/metadata.json";
+    for remove in [false, true] {
+        let hash = format!("file:{}", json_ccj::sha256_hex(&fs::read(f.home.join(path))?));
+        fs::create_dir_all(f.home.join(".publication/backup"))?;
+        fs::rename(f.home.join(path), f.home.join(".publication/backup/meta"))?;
+        let journal = json!({"name":"starter","enabled_mask":HARNESS_ALL_MASK,"committed":false,"preimages":{"meta":hash},
+            "targets":{"meta":{"path":path,"source":null}},"track_touched":true,"touched":["meta"],"atomic_noreplace":true});
+        write(&f.home, ".publication.json", json_ccj::canonical(&journal)?)?;
+        if remove { f.manager().remove_profile("starter")?; } else { f.manager().sync_profile("starter", f.config()?)?; }
+        assert_eq!(f.home.join(path).exists(), !remove);
+        assert!(!f.home.join(".publication.json").exists());
+    }
+    Ok(())
+}
+#[test]
+fn effective_sync_after_removal_does_not_recreate_the_profile() -> Result {
+    let f = Fixture::installed()?;
+    let loaded = f.store().load_effective()?;
+    let manager = f.manager();
+    manager.remove_profile("starter")?;
+    let result = manager.sync_profile_effective("starter", None, &loaded, HARNESS_ALL_MASK, None);
+    assert!(matches!(result, Err(ProfileError::Core(CoreError::EvidenceUnavailable))));
+    assert!(!f.home.join("profiles/starter").exists());
+    Ok(())
+}
 #[test]
 fn sync_tracks_new_signed_revision_and_remove_preserves_legacy() -> Result {
     let f = Fixture::new()?;
@@ -766,8 +830,7 @@ fn sync_tracks_new_signed_revision_and_remove_preserves_legacy() -> Result {
 }
 #[test]
 fn forged_surface_marker_cannot_hide_installed_context_drift() -> Result {
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     let home = f.home.join("environments/starter/codex_cli");
     let changed = b"forged content\n";
     fs::write(home.join("AGENTS.md"), changed)?;
@@ -882,16 +945,14 @@ fn signed_tag_object_cannot_be_replayed_under_another_tag_name() -> Result {
     Ok(())
 }
 
-fn git_object(repo: &Path, kind: &str, raw: &[u8]) -> Result<String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["hash-object", "-w", "-t", kind, "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+fn git_input(repo: &Path, args: &[&str], raw: &[u8]) -> Result<std::process::Output> {
+    let mut child = Command::new("git").arg("-C").arg(repo).args(args)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     child.stdin.take().ok_or("stdin")?.write_all(raw)?;
-    let output = child.wait_with_output()?;
+    Ok(child.wait_with_output()?)
+}
+fn git_object(repo: &Path, kind: &str, raw: &[u8]) -> Result<String> {
+    let output = git_input(repo, &["hash-object", "-w", "-t", kind, "--stdin"], raw)?;
     assert!(output.status.success());
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
@@ -904,7 +965,9 @@ fn signature_headers_stop_at_message_and_unsigned_tags_follow_posture() -> Resul
     let repo = f.cached()?;
     for reference in ["refs/heads/main", "refs/tags/unsigned"] {
         let resolved = gitops::resolve_commit(&repo, reference)?;
-        gitops::verify_git_object_trust(&repo, &resolved, Posture::Permissive, true, false, &[])?;
+        let receipt = gitops::verify_git_object_trust(&repo, &resolved, Posture::Permissive, true, false, &[])?;
+        assert_eq!(receipt.outcome, gitops::SourcePolicyOutcome::PermissiveUnsigned);
+        assert!(receipt.into_proof().is_none());
         assert!(gitops::verify_git_object_trust(&repo, &resolved, Posture::Hardened, true, true, &[]).is_err());
     }
     let raw = run(&f.repo, &["cat-file", "commit", "HEAD"])?;
@@ -931,18 +994,14 @@ fn signature_headers_stop_at_message_and_unsigned_tags_follow_posture() -> Resul
         let object = git_object(&f.repo, "tag", malformed.as_bytes())?;
         run(&f.repo, &["update-ref", "refs/tags/unsigned", &object])?;
         f.cached()?;
-        assert!(matches!(
-            gitops::resolve_commit(&repo, "refs/tags/unsigned"),
-            Err(ProfileError::Invalid("tag headers"))
-        ));
+        assert!(matches!(gitops::resolve_commit(&repo, "refs/tags/unsigned"), Err(ProfileError::Invalid("tag headers"))));
     }
     Ok(())
 }
 
 #[test]
 fn existing_live_marker_overflow_and_invalid_skills_root_close_before_replacement() -> Result {
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     let home = f.home.join("environments/starter/codex_cli");
     let marker = home.join(".agent-environment.json");
     let original = fs::read(&marker)?;
@@ -981,11 +1040,7 @@ fn missing_posture_on_modern_schema_still_requires_signers() -> Result {
 #[test]
 fn skill_manifest_name_must_match_valid_alias() -> Result {
     let f = Fixture::new()?;
-    write(
-        &f.repo,
-        "skills/helper/agent-skill.json",
-        serde_json::to_vec(&json!({"schema_version":2,"name":"different"}))?,
-    )?;
+    f.manifest("skills/helper/agent-skill.json", json!({"schema_version":2,"name":"different"}))?;
     f.commit()?;
     assert!(matches!(f.manager().install_profile(f.request()?), Err(ProfileError::Invalid("skill name mismatch"))));
     Ok(())
@@ -1007,15 +1062,7 @@ fn non_utf8_paths_outside_selected_tree_are_ignored() -> Result {
     let mut listing = output.stdout;
     listing.extend(format!("100644 blob {blob}\t").as_bytes());
     listing.extend([0xff, 0xfe, 0]);
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(&f.repo)
-        .args(["mktree", "-z"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    child.stdin.take().ok_or("stdin")?.write_all(&listing)?;
-    let output = child.wait_with_output()?;
+    let output = git_input(&f.repo, &["mktree", "-z"], &listing)?;
     assert!(output.status.success());
     let tree = String::from_utf8(output.stdout)?;
     let commit = git_object(&f.repo, "commit", format!("tree {}\nauthor Test <test@example.invalid> 0 +0000\ncommitter Test <test@example.invalid> 0 +0000\n\nraw paths\n", tree.trim()).as_bytes())?;
@@ -1032,17 +1079,8 @@ fn tree_case_fold_collision_is_refused_explicitly() -> Result {
     let f = Fixture::new()?;
     // mktree constructs a collision even on a case-insensitive worktree.
     let blob = git_object(&f.repo, "blob", b"data")?;
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(&f.repo)
-        .arg("mktree")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    child.stdin.take().ok_or("stdin")?.write_all(
-        format!("100644 blob {blob}\tSKILL.md\n100644 blob {blob}\tskill.md\n").as_bytes(),
-    )?;
-    let output = child.wait_with_output()?;
+    let listing = format!("100644 blob {blob}\tSKILL.md\n100644 blob {blob}\tskill.md\n");
+    let output = git_input(&f.repo, &["mktree"], listing.as_bytes())?;
     assert!(output.status.success());
     let tree = String::from_utf8(output.stdout)?;
     let commit = git_object(&f.repo, "commit", format!("tree {}\nauthor Test <test@example.invalid> 0 +0000\ncommitter Test <test@example.invalid> 0 +0000\n\ncollision\n", tree.trim()).as_bytes())?;
@@ -1132,12 +1170,7 @@ fn effective_profile_policy_keeps_system_floor_and_locked_source_authority() -> 
     let modern = MachineConfig::parse(b"{\"schema_version\":12,\"skills_root\":\"skills\",\"projects\":{}}")?;
     assert_eq!(merge_profile_config(&modern, None)?.raw().get("security_posture"), Some(&json!("hardened")));
     let default_system = SystemConfig::parse(b"{\"schema_version\":12}")?;
-    assert_eq!(
-        merge_profile_config(&user, Some(&default_system))?
-            .raw()
-            .get("security_posture"),
-        Some(&json!("hardened"))
-    );
+    assert_eq!(merge_profile_config(&user, Some(&default_system))?.raw().get("security_posture"), Some(&json!("hardened")));
     Ok(())
 }
 
@@ -1178,8 +1211,7 @@ fn recovery_uses_recorded_paths_even_when_mask_or_catalog_no_longer_matches() ->
 #[test]
 fn managed_io_refuses_links_below_root_and_uses_private_permissions() -> Result {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     for relative in [
         "",
         "profiles",
@@ -1203,8 +1235,7 @@ fn managed_io_refuses_links_below_root_and_uses_private_permissions() -> Result 
 
 #[test]
 fn managed_settings_have_no_ambient_or_staging_paths() -> Result {
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     let settings = fs::read_to_string(f.home.join("environments/starter/claude_code/settings.json"))?;
     assert!(!settings.contains(".publication"));
     assert!(!settings.contains(f._temp.path().to_str().ok_or("temporary path")?));
@@ -1222,8 +1253,7 @@ fn managed_settings_have_no_ambient_or_staging_paths() -> Result {
 
 #[test]
 fn replacing_and_removing_old_skill_entries_preserves_unmanaged_skills() -> Result {
-    let f = Fixture::new()?;
-    f.manager().install_profile(f.request()?)?;
+    let f = Fixture::installed()?;
     let home = f.home.join("environments/starter/codex_cli");
     write(&home, "skills/local/keep", "unmanaged")?;
     let mut root = f.root()?;
@@ -1466,45 +1496,27 @@ fn seat_store_admits_intra_tier_migration_symlink_and_refuses_escapes() -> Resul
 #[test]
 fn alias_differs_from_root_package_and_legacy_source_json_reads_cleanly() -> Result {
     let f = Fixture::new()?;
-    write(
-        &f.repo,
-        "roles/writer/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-role-writer",
-            "version": "1.3.0",
-            "context": { "modules": [{ "path": "ROLE.md" }] },
-            "requires": {
-                "contexts": {
-                    "ap-layer-discipline": { "directory": "layers/discipline", "weight": 10 },
-                    "ap-cap-writer": { "directory": "capabilities/writer", "weight": 50 }
-                }
+    f.manifest("roles/writer/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-role-writer", "version": "1.3.0",
+        "context": { "modules": [{ "path": "ROLE.md" }] },
+        "requires": {
+            "contexts": {
+                "ap-layer-discipline": { "directory": "layers/discipline", "weight": 10 },
+                "ap-cap-writer": { "directory": "capabilities/writer", "weight": 50 }
             }
-        }))?,
-    )?;
+        }
+    }))?;
     write(&f.repo, "roles/writer/context/ROLE.md", "Role instructions.\n")?;
-    write(
-        &f.repo,
-        "layers/discipline/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-layer-discipline",
-            "version": "0.1.6",
-            "context": { "modules": [{ "path": "SHORT.md" }] },
-            "requires": {}
-        }))?,
-    )?;
+    f.manifest("layers/discipline/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-layer-discipline", "version": "0.1.6",
+        "context": { "modules": [{ "path": "SHORT.md" }] },
+        "requires": {}
+    }))?;
     write(&f.repo, "layers/discipline/context/SHORT.md", "Discipline rules.\n")?;
-    write(
-        &f.repo,
-        "capabilities/writer/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-cap-writer",
-            "version": "1.3.0",
-            "context": { "modules": [{ "path": "CORE.md" }] }
-        }))?,
-    )?;
+    f.manifest("capabilities/writer/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-cap-writer", "version": "1.3.0",
+        "context": { "modules": [{ "path": "CORE.md" }] }
+    }))?;
     write(&f.repo, "capabilities/writer/context/CORE.md", "Writer craft.\n")?;
     let rev = f.commit()?;
 
@@ -1573,16 +1585,10 @@ fn alias_differs_from_root_package_and_legacy_source_json_reads_cleanly() -> Res
     ));
 
     // Negative 3: child dependency name mismatch is still refused strictly.
-    write(
-        &f.repo,
-        "capabilities/writer/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "wrong-child-name",
-            "version": "1.3.0",
-            "context": { "modules": [{ "path": "CORE.md" }] }
-        }))?,
-    )?;
+    f.manifest("capabilities/writer/agent-context.json", json!({
+        "schema_version": 2, "name": "wrong-child-name", "version": "1.3.0",
+        "context": { "modules": [{ "path": "CORE.md" }] }
+    }))?;
     let bad_rev = f.commit()?;
     let mut bad_req = f.request()?;
     bad_req.name = "writer".into();
@@ -1597,14 +1603,10 @@ fn bug008_nameless_skill_manifest_triggers_transitive_skills_and_field_diagnosti
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new()?;
     // Inert v3 skill WITHOUT "name" in agent-skill.json, WITH triggers: in SKILL.md and executable script.
-    write(
-        &f.repo,
-        "skills/rust-testing-tools/agent-skill.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 3,
-            "capabilities": { "network": ["github.com", "crates.io"] }
-        }))?,
-    )?;
+    f.manifest("skills/rust-testing-tools/agent-skill.json", json!({
+        "schema_version": 3,
+        "capabilities": { "network": ["github.com", "crates.io"] }
+    }))?;
     write(
         &f.repo,
         "skills/rust-testing-tools/SKILL.md",
@@ -1619,65 +1621,41 @@ fn bug008_nameless_skill_manifest_triggers_transitive_skills_and_field_diagnosti
         "---\nname: sanctuary\ndescription: Manage sessions.\n---\n\nSession guide.\n",
     )?;
     // Transitive capability requiring rust-testing-tools.
-    write(
-        &f.repo,
-        "capabilities/stack-rust/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-cap-stack-rust",
-            "version": "0.1.7",
-            "context": { "modules": [{ "path": "STACK_RUST.md" }] },
-            "requires": { "skills": { "rust-testing-tools": { "directory": "skills/rust-testing-tools" } } }
-        }))?,
-    )?;
+    f.manifest("capabilities/stack-rust/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-cap-stack-rust", "version": "0.1.7",
+        "context": { "modules": [{ "path": "STACK_RUST.md" }] },
+        "requires": { "skills": { "rust-testing-tools": { "directory": "skills/rust-testing-tools" } } }
+    }))?;
     write(&f.repo, "capabilities/stack-rust/context/STACK_RUST.md", "Rust stack rules.\n")?;
     // Role requiring both skills directly AND composing ap-cap-stack-rust transitively.
-    write(
-        &f.repo,
-        "roles/tech-lead-rust/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-role-tech-lead-rust",
-            "version": "0.2.6",
-            "context": { "modules": [{ "path": "ROLE.md" }] },
-            "requires": {
-                "contexts": { "ap-cap-stack-rust": { "directory": "capabilities/stack-rust", "weight": 58 } },
-                "skills": {
-                    "rust-testing-tools": { "directory": "skills/rust-testing-tools" },
-                    "sanctuary": { "directory": "skills/sanctuary" }
-                }
+    f.manifest("roles/tech-lead-rust/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-role-tech-lead-rust", "version": "0.2.6",
+        "context": { "modules": [{ "path": "ROLE.md" }] },
+        "requires": {
+            "contexts": { "ap-cap-stack-rust": { "directory": "capabilities/stack-rust", "weight": 58 } },
+            "skills": {
+                "rust-testing-tools": { "directory": "skills/rust-testing-tools" },
+                "sanctuary": { "directory": "skills/sanctuary" }
             }
-        }))?,
-    )?;
+        }
+    }))?;
     write(&f.repo, "roles/tech-lead-rust/context/ROLE.md", "Tech lead role.\n")?;
     // Wrapper role composing tech-lead-rust + org overlay.
-    write(
-        &f.repo,
-        "scoped/org/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-scoped-org",
-            "version": "0.1.0",
-            "context": { "modules": [{ "path": "ORG.md" }] }
-        }))?,
-    )?;
+    f.manifest("scoped/org/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-scoped-org", "version": "0.1.0",
+        "context": { "modules": [{ "path": "ORG.md" }] }
+    }))?;
     write(&f.repo, "scoped/org/context/ORG.md", "Org overlay.\n")?;
-    write(
-        &f.repo,
-        "roles/tech-lead-rust-org/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 2,
-            "name": "ap-role-tech-lead-rust-org",
-            "version": "0.1.1",
-            "context": { "modules": [{ "path": "ROLE.md" }] },
-            "requires": {
-                "contexts": {
-                    "ap-role-tech-lead-rust": { "directory": "roles/tech-lead-rust", "weight": 50 },
-                    "ap-scoped-org": { "directory": "scoped/org", "weight": 65 }
-                }
+    f.manifest("roles/tech-lead-rust-org/agent-context.json", json!({
+        "schema_version": 2, "name": "ap-role-tech-lead-rust-org", "version": "0.1.1",
+        "context": { "modules": [{ "path": "ROLE.md" }] },
+        "requires": {
+            "contexts": {
+                "ap-role-tech-lead-rust": { "directory": "roles/tech-lead-rust", "weight": 50 },
+                "ap-scoped-org": { "directory": "scoped/org", "weight": 65 }
             }
-        }))?,
-    )?;
+        }
+    }))?;
     write(&f.repo, "roles/tech-lead-rust-org/context/ROLE.md", "Org tech lead.\n")?;
     let rev = f.commit()?;
 
@@ -1708,22 +1686,14 @@ fn bug008_nameless_skill_manifest_triggers_transitive_skills_and_field_diagnosti
 
     // Negative 1: explicit wrong "name" in agent-skill.json still refuses as skill name mismatch,
     // and non-string "name" returns a field-named Detail diagnostic.
-    write(
-        &f.repo,
-        "skills/rust-testing-tools/agent-skill.json",
-        serde_json::to_vec(&json!({ "schema_version": 3, "name": "wrong-skill" }))?,
-    )?;
+    f.manifest("skills/rust-testing-tools/agent-skill.json", json!({ "schema_version": 3, "name": "wrong-skill" }))?;
     let wrong_rev = f.commit()?;
     let mut bad_req = f.request()?;
     bad_req.name = "bad-skill-name".into();
     bad_req.directory = "roles/tech-lead-rust".into();
     bad_req.ref_spec = wrong_rev;
     assert!(matches!(manager.install_profile(bad_req), Err(ProfileError::Invalid("skill name mismatch"))));
-    write(
-        &f.repo,
-        "skills/rust-testing-tools/agent-skill.json",
-        serde_json::to_vec(&json!({ "schema_version": 3, "name": 42 }))?,
-    )?;
+    f.manifest("skills/rust-testing-tools/agent-skill.json", json!({ "schema_version": 3, "name": 42 }))?;
     let type_rev = f.commit()?;
     let mut type_req = f.request()?;
     type_req.name = "bad-skill-type".into();
@@ -1741,17 +1711,13 @@ fn bug008_nameless_skill_manifest_triggers_transitive_skills_and_field_diagnosti
     // Claim (HW-SKILL-002): default mode=full admits a legacy go-v1 skill inertly, withholding the
     // included `src/` build root while command-less `scripts/` stays context, and reports the command;
     // mode=runtime without a provider refuses 1284 and creates no profile.
-    write(
-        &f.repo,
-        "skills/rust-testing-tools/agent-skill.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 6,
-            "capabilities": {},
-            "include": ["SKILL.md", "scripts", "src"],
-            "build_roots": ["src"],
-            "commands": { "cli": { "type": "build", "driver": "go-v1", "source_dir": "src/cmd/cli" } }
-        }))?,
-    )?;
+    f.manifest("skills/rust-testing-tools/agent-skill.json", json!({
+        "schema_version": 6,
+        "capabilities": {},
+        "include": ["SKILL.md", "scripts", "src"],
+        "build_roots": ["src"],
+        "commands": { "cli": { "type": "build", "driver": "go-v1", "source_dir": "src/cmd/cli" } }
+    }))?;
     write(&f.repo, "skills/rust-testing-tools/src/cmd/cli/main.go", "package main\n")?;
     let mut exec_req = f.request()?;
     exec_req.name = "legacy-build-skill".into();
@@ -2495,26 +2461,18 @@ fn policy_verify_cache_fails_closed_on_signer_or_revocation_change() -> Result {
 #[test]
 fn transitive_context_startup_verification_enforces_floor_and_persists_max() -> Result {
     let f = Fixture::new()?;
-    write(
-        &f.repo,
-        "base/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 3, "name": "base", "version": "1.0.0",
-            "startup_verification": {"level": 3},
-            "context": {"modules": [{"path": "BASE.md"}]}
-        }))?,
-    )?;
+    f.manifest("base/agent-context.json", json!({
+        "schema_version": 3, "name": "base", "version": "1.0.0",
+        "startup_verification": {"level": 3},
+        "context": {"modules": [{"path": "BASE.md"}]}
+    }))?;
     write(&f.repo, "base/BASE.md", "base\n")?;
-    write(
-        &f.repo,
-        "agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 3, "name": "starter", "version": "1.0.0",
-            "startup_verification": {"level": 2},
-            "context": {"modules": [{"path": "ROOT.md"}]},
-            "requires": {"contexts": {"base": {"directory": "base"}}}
-        }))?,
-    )?;
+    f.manifest("agent-context.json", json!({
+        "schema_version": 3, "name": "starter", "version": "1.0.0",
+        "startup_verification": {"level": 2},
+        "context": {"modules": [{"path": "ROOT.md"}]},
+        "requires": {"contexts": {"base": {"directory": "base"}}}
+    }))?;
     write(&f.repo, "ROOT.md", "root\n")?;
     f.commit()?;
     let mut req = f.request()?;
@@ -2523,15 +2481,11 @@ fn transitive_context_startup_verification_enforces_floor_and_persists_max() -> 
     assert_eq!(report.lock.startup_verification_level, Some(3));
 
     // A transitive context level below machine floor (1 < 2) MUST refuse HardenedFloorViolation.
-    write(
-        &f.repo,
-        "base/agent-context.json",
-        serde_json::to_vec(&json!({
-            "schema_version": 3, "name": "base", "version": "1.0.0",
-            "startup_verification": {"level": 1},
-            "context": {"modules": [{"path": "BASE.md"}]}
-        }))?,
-    )?;
+    f.manifest("base/agent-context.json", json!({
+        "schema_version": 3, "name": "base", "version": "1.0.0",
+        "startup_verification": {"level": 1},
+        "context": {"modules": [{"path": "BASE.md"}]}
+    }))?;
     f.commit()?;
     let mut lower = f.request()?;
     lower.config = edit(&f.config()?, &[("/startup_verification", json!({"level": 2}))])?;

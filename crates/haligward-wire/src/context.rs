@@ -12,6 +12,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Stable, collision-free scalar identities within a single closure or lock.
+#[derive(Default)]
+pub struct StringInterner { ids: BTreeMap<String, u64> }
+impl StringInterner {
+    pub fn intern(&mut self, value: &str) -> u64 {
+        let next = self.ids.len() as u64;
+        *self.ids.entry(value.to_owned()).or_insert(next)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockMember {
@@ -151,7 +161,7 @@ impl ContextLock {
             return Err(WireError::InvalidKnobValue);
         }
         let mut previous = None;
-        let mut pins = BTreeMap::new();
+        let (mut pins, mut ids) = (BTreeMap::new(), StringInterner::default());
         for m in &self.members {
             ProfileId::parse(&m.name)?;
             if !["context", "mcp", "skill"].contains(&m.kind.as_str())
@@ -167,13 +177,9 @@ impl ContextLock {
                 {
                     return Err(WireError::InvalidKnobValue);
                 }
-                if let Some(old) = pins.insert(&m.source, &m.commit) {
-                    haligward_core::resolve::admit_same_repo_edge(
-                        0,
-                        0,
-                        0,
-                        u64::from(old != &m.commit),
-                    )?;
+                let (src, commit) = (ids.intern(&m.source), ids.intern(&m.commit));
+                if let Some((root_src, root_commit)) = pins.insert(src, (src, commit)) {
+                    haligward_core::resolve::admit_same_repo_edge(root_src, root_commit, src, commit)?;
                 }
             } else if !digest(&m.state_sha256)
                 || m.kind != "context"

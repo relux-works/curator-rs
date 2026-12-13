@@ -19,6 +19,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn bytes(v: &Value) -> Result<Vec<u8>, WireError> {
     json_ccj::canonical(v)
 }
+macro_rules! machine {
+    ($doc:expr) => { MachineConfig::parse(&bytes($doc)?) };
+}
 fn lock_value(version: u16) -> Value {
     let mut v = json!({"schema_version":version,"root":"root","members":[{"kind":"context","name":"root","version":"1.0.0","state_sha256":"a".repeat(64),"weight":0,"overlay":false,"required_by":[]}]});
     if let Some(o) = v.as_object_mut() {
@@ -26,10 +29,7 @@ fn lock_value(version: u16) -> Value {
             o.insert("hash_version".into(), json!(2));
         }
         if version >= 4 {
-            o.insert(
-                "precedence".into(),
-                json!({"winner":"higher-weight","placement":"winner-last"}),
-            );
+            o.insert("precedence".into(), json!({"winner":"higher-weight","placement":"winner-last"}));
             o.insert("codex_settings".into(), json!({}));
             o.insert("codex_settings_contributions".into(), json!([]));
         }
@@ -50,10 +50,7 @@ fn strict_json_rejects_duplicate_keys_at_any_depth() {
         r#"{"x":[{"a":1,"\u0061":2}]}"#,
         r#"{"x":{"y":{"z":0,"z":1}}}"#,
     ] {
-        assert_eq!(
-            json_ccj::parse(input.as_bytes()),
-            Err(WireError::DuplicateKey)
-        );
+        assert_eq!(json_ccj::parse(input.as_bytes()), Err(WireError::DuplicateKey));
     }
 }
 #[test]
@@ -89,10 +86,7 @@ fn ccj_numbers_are_safe_shortest_integers() -> TestResult {
         assert!(json_ccj::parse(n.as_bytes()).is_err(), "{n}");
     }
     for n in ["0", "9007199254740991", "-9007199254740991"] {
-        assert_eq!(
-            json_ccj::canonical(&json_ccj::parse(n.as_bytes())?)?,
-            n.as_bytes()
-        );
+        assert_eq!(json_ccj::canonical(&json_ccj::parse(n.as_bytes())?)?, n.as_bytes());
     }
     assert!(json_ccj::canonical(&1.5).is_err());
     Ok(())
@@ -102,10 +96,7 @@ fn ccj_depth_limit_counts_containers() -> TestResult {
     let allowed = format!("{}0{}", "[".repeat(64), "]".repeat(64));
     json_ccj::validate(allowed.as_bytes())?;
     let denied = format!("[{allowed}]");
-    assert_eq!(
-        json_ccj::validate(denied.as_bytes()),
-        Err(WireError::DepthExceeded)
-    );
+    assert_eq!(json_ccj::validate(denied.as_bytes()), Err(WireError::DepthExceeded));
     Ok(())
 }
 #[test]
@@ -120,29 +111,20 @@ fn ccj_matches_go_escapes_and_bytewise_unicode_order() -> TestResult {
 }
 #[test]
 fn json_payload_bound() {
-    assert_eq!(
-        json_ccj::parse(&vec![b' '; json_ccj::MAX_JSON_BYTES + 1]),
-        Err(WireError::ProviderResponseOverflow)
-    );
+    assert_eq!(json_ccj::parse(&vec![b' '; json_ccj::MAX_JSON_BYTES + 1]), Err(WireError::ProviderResponseOverflow));
 }
 #[test]
 fn tree_hash_v2_is_length_framed_and_v1_refuses_nul() -> TestResult {
     let files = BTreeMap::from([("a".into(), b"x\0b\0y".to_vec())]);
     assert!(json_ccj::tree_hash(&files, 1).is_err());
     let split = BTreeMap::from([("a".into(), b"x".to_vec()), ("b".into(), b"y".to_vec())]);
-    assert_ne!(
-        json_ccj::tree_hash(&files, 2)?,
-        json_ccj::tree_hash(&split, 2)?
-    );
+    assert_ne!(json_ccj::tree_hash(&files, 2)?, json_ccj::tree_hash(&split, 2)?);
     let mut framing = b"curator-content-v2\0F".to_vec();
     framing.extend(1u64.to_be_bytes());
     framing.extend(b"a");
     framing.extend(5u64.to_be_bytes());
     framing.extend(b"x\0b\0y");
-    assert_eq!(
-        json_ccj::tree_hash(&files, 2)?,
-        format!("sha256:{}", json_ccj::sha256_hex(&framing))
-    );
+    assert_eq!(json_ccj::tree_hash(&files, 2)?, format!("sha256:{}", json_ccj::sha256_hex(&framing)));
     assert_eq!(
         json_ccj::tree_hash(&BTreeMap::new(), 1)?,
         "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -161,10 +143,7 @@ fn source_identity_normalizes_all_go_transports_and_nested_paths() -> TestResult
     ] {
         assert_eq!(SourceId::parse(s)?.as_str(), "github.com/example-org/repo");
     }
-    assert_eq!(
-        SourceId::parse("git@gitlab.example.net:a/b/c.git")?.as_str(),
-        "gitlab.example.net/a/b/c"
-    );
+    assert_eq!(SourceId::parse("git@gitlab.example.net:a/b/c.git")?.as_str(), "gitlab.example.net/a/b/c");
     assert_eq!(SourceId::parse("https://h/A/B")?.as_str(), "h/A/B");
     Ok(())
 }
@@ -199,6 +178,18 @@ fn identity_prefix_is_segment_aware() {
     assert!(!matches_prefix("h/a", ""));
 }
 #[test]
+fn seats_and_slots_refuse_invalid_components_semantically() -> TestResult {
+    for name in ["CON", "con.txt", "prn", "AuX", "nul", "com9.x", "lPt1", "foo.", "a..b", "", &"x".repeat(65)] {
+        assert_eq!(SeatName::parse(name), Err(WireError::InvalidKnobValue));
+        let dto = json!({"version":"launch-spec/v1","seat":name,"harness":"codex_cli"});
+        assert_eq!(LaunchSpec::parse(&bytes(&dto)?), Err(WireError::InvalidKnobValue));
+    }
+    for name in ["haligward-lead", "seat_1.dev"] { assert_eq!(SeatName::parse(name)?.as_str(), name); }
+    assert!(AttachmentSlot::parse("slot_1").is_ok());
+    assert_eq!(AttachmentSlot::parse("Bad"), Err(WireError::InvalidKnobValue));
+    Ok(())
+}
+#[test]
 fn portable_paths_and_profile_ids_are_atomic() -> TestResult {
     for p in [
         "../a", "a/../b", "/a", "a\\b", "C:a", "a\0b", "a//b", "a/.", "a/COM1", "a/b ",
@@ -214,22 +205,14 @@ fn cache_key_is_domain_separated_and_collision_resistant() -> TestResult {
     let a = SourceId::parse("github.com/a_b/c")?;
     let b = SourceId::parse("github.com/a/b_c")?;
     assert_ne!(repo_cache_key(&a), repo_cache_key(&b));
-    assert_eq!(
-        repo_cache_key(&a),
-        json_ccj::sha256_hex(b"hw-repo-cache-v1:github.com/a_b/c")
-    );
+    assert_eq!(repo_cache_key(&a), json_ccj::sha256_hex(b"hw-repo-cache-v1:github.com/a_b/c"));
     Ok(())
 }
 #[test]
 fn source_signer_knobs_do_not_split_dns_or_repo_segments() -> TestResult {
     for s in ["github.com/example-org/repo", "gitlab.example.net/a/b/c"] {
         let k = parse_knob_string(&format!("source_signers.{s}"))?;
-        assert_eq!(
-            k,
-            KnobAddress::SourceSignersFor {
-                source: SourceId::parse(s)?
-            }
-        );
+        assert_eq!(k, KnobAddress::SourceSignersFor { source: SourceId::parse(s)? });
         assert_eq!(parse_knob_path(&render_knob_path(&k))?, k);
     }
     Ok(())
@@ -245,10 +228,7 @@ fn dotted_profile_arrays_roundtrip_and_ambiguous_strings_refuse() -> TestResult 
         let path: Vec<String> = path.into_iter().map(str::to_owned).collect();
         let k = parse_knob_path(&path)?;
         assert_eq!(render_knob_path(&k), path);
-        assert_eq!(
-            parse_knob_string(&path.join(".")),
-            Err(WireError::AmbiguousKnobAddress)
-        );
+        assert_eq!(parse_knob_string(&path.join(".")), Err(WireError::AmbiguousKnobAddress));
     }
     Ok(())
 }
@@ -281,21 +261,12 @@ fn star_isolation_and_all_harness_aliases_normalize() -> TestResult {
 }
 #[test]
 fn knob_values_never_sniff_or_coerce() -> TestResult {
-    assert_eq!(
-        parse_knob_value(&KnobAddress::CurrentProfile, json!("2024"))?,
-        KnobValue::String("2024".into())
-    );
+    assert_eq!(parse_knob_value(&KnobAddress::CurrentProfile, json!("2024"))?, KnobValue::String("2024".into()));
     for v in [json!("banana"), json!("false"), json!(0), Value::Null] {
-        assert_eq!(
-            parse_knob_value(&KnobAddress::RequireSourceSigners, v),
-            Err(WireError::InvalidKnobValue)
-        );
+        assert_eq!(parse_knob_value(&KnobAddress::RequireSourceSigners, v), Err(WireError::InvalidKnobValue));
     }
     assert!(parse_knob_value(&KnobAddress::CurrentProfile, json!(2024)).is_err());
-    assert_eq!(
-        parse_knob_value(&KnobAddress::RequireSourceSigners, json!(false))?,
-        KnobValue::Boolean(false)
-    );
+    assert_eq!(parse_knob_value(&KnobAddress::RequireSourceSigners, json!(false))?, KnobValue::Boolean(false));
     Ok(())
 }
 fn config7() -> Value {
@@ -304,7 +275,7 @@ fn config7() -> Value {
 #[test]
 fn live_shaped_v7_config_is_lossless_including_extensions() -> TestResult {
     let v = config7();
-    let c = MachineConfig::parse(&bytes(&v)?)?;
+    let c = machine!(&v)?;
     assert_eq!(c.raw(), &v);
     assert_eq!(json_ccj::parse(&c.canonical()?)?, v);
     let serde: MachineConfig = serde_json::from_slice(&bytes(&v)?)?;
@@ -315,12 +286,15 @@ fn live_shaped_v7_config_is_lossless_including_extensions() -> TestResult {
 fn all_config_carriers_and_waivers_on_11_12_roundtrip() -> TestResult {
     for schema in [1, 2, 3, 5, 7, 11, 12] {
         let v = json!({"schema_version":schema,"skills_root":"skills","projects":{}});
-        assert_eq!(MachineConfig::parse(&bytes(&v)?)?.raw(), &v);
+        assert_eq!(machine!(&v)?.raw(), &v);
     }
+    let waiver = json!({"pin":"p","file":"file","span":[1,2],"reason":"test","hash_version":2});
+    let v = json!({"schema_version":2,"projects":{},"skills_root":"skills","environments":{"secret_material_waivers":[waiver]}});
+    assert_eq!(machine!(&v), Err(WireError::Core(haligward_core::CoreError::InvalidKnobValue)));
     for schema in [11, 12] {
         let mut v = config7();
         set(&mut v, "/schema_version", json!(schema))?;
-        assert_eq!(MachineConfig::parse(&bytes(&v)?)?.raw(), &v);
+        assert_eq!(machine!(&v)?.raw(), &v);
     }
     for schema in [0, 4, 6, 8, 9, 10, 13] {
         assert!(MachineConfig::parse(&bytes(&json!({"schema_version":schema}))?).is_err());
@@ -343,19 +317,16 @@ fn config_closed_sections_reject_unknown_fields_and_duplicates() -> TestResult {
             .and_then(Value::as_object_mut)
             .ok_or(WireError::InvalidKnobValue)?
             .insert("surprise".into(), json!(true));
-        assert!(MachineConfig::parse(&bytes(&v)?).is_err(), "{pointer}");
+        assert!(machine!(&v).is_err(), "{pointer}");
     }
-    assert!(
-        serde_json::from_str::<MachineConfig>(r#"{"schema_version":7,"schema_version":12}"#)
-            .is_err()
-    );
+    assert!(serde_json::from_str::<MachineConfig>(r#"{"schema_version":7,"schema_version":12}"#).is_err());
     Ok(())
 }
 #[test]
 fn system_schema12_preserves_provider_and_environment_locks() -> TestResult {
     let v = json!({"schema_version":12,"security_posture":"hardened","providers":{"runtime_provider":{"executable":"example-provider"}},"environments":{"require_source_signers":true},"locked":["security_posture","providers.runtime_provider","environments.require_source_signers"]});
     assert_eq!(SystemConfig::parse(&bytes(&v)?)?.raw(), &v);
-    assert!(MachineConfig::parse(&bytes(&v)?).is_err());
+    assert!(machine!(&v).is_err());
     Ok(())
 }
 #[test]
@@ -373,10 +344,7 @@ fn provider_entries_are_closed_typed_and_bounded() -> TestResult {
     p.validate()?;
     assert!(p.is_enabled());
     assert_eq!(p.effective_timeout_seconds(), 30);
-    assert!(
-        serde_json::from_value::<ProviderEntry>(json!({"executable":"example","enabled":"banana"}))
-            .is_err()
-    );
+    assert!(serde_json::from_value::<ProviderEntry>(json!({"executable":"example","enabled":"banana"})).is_err());
     Ok(())
 }
 #[test]
@@ -496,18 +464,9 @@ fn real_security_key_ed25519_roundtrip() -> TestResult {
 fn signature_rejects_wrong_namespace_tamper_and_untrusted_key() -> TestResult {
     let (armor, key) = signed(b"message", "git", "sha512", false)?;
     let sig = SshSig::parse_armor(&armor)?;
-    assert_eq!(
-        sig.verify(b"message", "file", std::slice::from_ref(&key)),
-        Err(WireError::SshSigInvalidNamespace)
-    );
-    assert_eq!(
-        sig.verify(b"tampered", "git", &[key]),
-        Err(WireError::SignatureInvalid)
-    );
-    assert_eq!(
-        sig.verify(b"message", "git", &[]),
-        Err(WireError::SignerNotAuthorized)
-    );
+    assert_eq!(sig.verify(b"message", "file", std::slice::from_ref(&key)), Err(WireError::SshSigInvalidNamespace));
+    assert_eq!(sig.verify(b"tampered", "git", &[key]), Err(WireError::SignatureInvalid));
+    assert_eq!(sig.verify(b"message", "git", &[]), Err(WireError::SignerNotAuthorized));
     Ok(())
 }
 #[test]
@@ -523,10 +482,7 @@ fn strict_verification_refuses_small_order_key_and_signature() -> TestResult {
         *b = 1;
     }
     let sig = SshSig::parse_armor(&armor(&blob, "git", "sha512", &sig, false)?)?;
-    assert_eq!(
-        sig.verify(b"anything", "git", &[key]),
-        Err(WireError::SignatureInvalid)
-    );
+    assert_eq!(sig.verify(b"anything", "git", &[key]), Err(WireError::SignatureInvalid));
     Ok(())
 }
 #[test]
@@ -562,15 +518,9 @@ fn sshsig_rejects_truncation_trailing_data_and_unsupported_algorithms() -> TestR
     tail.push(0);
     assert!(SshSig::parse_binary(&tail).is_err());
     for name in ["ssh-rsa", "reserved-pq-1", "ssh-ml-dsa-65"] {
-        assert_eq!(
-            parse_public_key(&format!("{name} AAAA")),
-            Err(WireError::SignerAlgUnsupported)
-        );
+        assert_eq!(parse_public_key(&format!("{name} AAAA")), Err(WireError::SignerAlgUnsupported));
     }
-    assert!(matches!(
-        SignerAlg::from_name("reserved-pq-1"),
-        SignerAlg::ReservedPq(_)
-    ));
+    assert!(matches!(SignerAlg::from_name("reserved-pq-1"), SignerAlg::ReservedPq(_)));
     Ok(())
 }
 #[test]
@@ -602,17 +552,8 @@ fn signed_tag_is_bound_to_local_immutable_commit_target() -> TestResult {
         Err(WireError::TagCommitBindingMismatch)
     );
     let substituted = tag.replacen(&target, &"b".repeat(40), 1);
-    assert_eq!(
-        verify_git_tag(substituted.as_bytes(), &"b".repeat(40), &[key]),
-        Err(WireError::SignatureInvalid)
-    );
-    assert!(
-        extract_git_tag_signed_payload_and_target(
-            tag.replace("type commit", "type tag").as_bytes(),
-            &target
-        )
-        .is_err()
-    );
+    assert_eq!(verify_git_tag(substituted.as_bytes(), &"b".repeat(40), &[key]), Err(WireError::SignatureInvalid));
+    assert!(extract_git_tag_signed_payload_and_target(tag.replace("type commit", "type tag").as_bytes(), &target).is_err());
     Ok(())
 }
 #[test]
@@ -634,10 +575,7 @@ fn go_v5_lock_plan_fixture_is_byte_and_digest_compatible() -> TestResult {
         lock.skill_plan_sha256.as_deref(),
         Some("sha256:6dc77f7c3464e7c41bce08b6c6a3eb5e4373081ec099eafe47b00067908ff076")
     );
-    assert_eq!(
-        json_ccj::parse(&lock.canonical()?)?,
-        json_ccj::parse(include_bytes!("fixtures/lock5.json"))?
-    );
+    assert_eq!(json_ccj::parse(&lock.canonical()?)?, json_ccj::parse(include_bytes!("fixtures/lock5.json"))?);
     assert!(lock.canonical_v6(vec![]).is_err());
     Ok(())
 }
@@ -655,10 +593,7 @@ fn lock_refuses_successor_fields_wrong_hash_version_and_tampered_plan() -> TestR
         "/skill_plan/nodes/0/content_sha256",
         json!("c".repeat(64)),
     )?;
-    assert_eq!(
-        ContextLock::parse(&bytes(&v)?),
-        Err(WireError::LockDigestMismatch)
-    );
+    assert_eq!(ContextLock::parse(&bytes(&v)?), Err(WireError::LockDigestMismatch));
     Ok(())
 }
 fn member_fixture(name: &str, weight: i64, required_by: &[&str]) -> LockMember {
@@ -677,51 +612,26 @@ fn member_fixture(name: &str, weight: i64, required_by: &[&str]) -> LockMember {
 }
 #[test]
 fn emitted_order_weights_take_priority_over_topology() -> TestResult {
-    let members = vec![
-        member_fixture("dependency", 100, &["root"]),
-        member_fixture("root", 0, &[]),
-    ];
-    let ordered = emitted_order(
-        &members,
-        WinnerRule::HigherWeight,
-        PlacementRule::WinnerLast,
-    )?;
-    assert_eq!(
-        ordered.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
-        vec!["root", "dependency"]
-    );
+    let members = vec![member_fixture("dependency", 100, &["root"]), member_fixture("root", 0, &[])];
+    let ordered = emitted_order(&members, WinnerRule::HigherWeight, PlacementRule::WinnerLast)?;
+    assert_eq!(ordered.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["root", "dependency"]);
     for (w, p) in [
         (WinnerRule::HigherWeight, PlacementRule::WinnerFirst),
         (WinnerRule::LowerWeight, PlacementRule::WinnerLast),
     ] {
-        assert_eq!(
-            emitted_order(&members, w, p)?
-                .first()
-                .map(|m| m.name.as_str()),
-            Some("dependency")
-        );
+        assert_eq!(emitted_order(&members, w, p)?.first().map(|m| m.name.as_str()), Some("dependency"));
     }
     Ok(())
 }
 #[test]
 fn emitted_order_equal_weights_keep_kahn_lexical_ties() -> TestResult {
-    let members = vec![
-        member_fixture("z", 0, &[]),
-        member_fixture("b", 0, &["a"]),
-        member_fixture("a", 0, &[]),
-    ];
+    let members = vec![member_fixture("z", 0, &[]), member_fixture("b", 0, &["a"]), member_fixture("a", 0, &[])];
     let expected = vec!["b", "a", "z"];
     for (w, p) in [
         (WinnerRule::HigherWeight, PlacementRule::WinnerLast),
         (WinnerRule::LowerWeight, PlacementRule::WinnerFirst),
     ] {
-        assert_eq!(
-            emitted_order(&members, w, p)?
-                .iter()
-                .map(|m| m.name.as_str())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(emitted_order(&members, w, p)?.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), expected);
     }
     let mut reverse = members.clone();
     reverse.reverse();
@@ -741,10 +651,7 @@ fn emitted_order_equal_weights_keep_kahn_lexical_ties() -> TestResult {
 }
 #[test]
 fn emitted_order_cycles_and_budgets_fail_closed() {
-    let cycle = vec![
-        member_fixture("a", 0, &["b"]),
-        member_fixture("b", 0, &["a"]),
-    ];
+    let cycle = vec![member_fixture("a", 0, &["b"]), member_fixture("b", 0, &["a"])];
     assert_eq!(
         emitted_order(&cycle, WinnerRule::HigherWeight, PlacementRule::WinnerLast),
         Err(WireError::ClosureCycleDetected)
@@ -769,10 +676,7 @@ fn exact_go_root_header_and_integrity_binding() -> TestResult {
             "<!--\ncurator-root-context-v2\nroot: root 1.0.0 {pin}\nmember: root 1.0.0 {pin} weight 0\nprecedence: winner=higher-weight placement=winner-last\nlock: {hash}\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
         )
     );
-    assert_eq!(
-        render_root_context_v2(&lock, "sha256:bad", &Precedence::default()),
-        Err(WireError::LockDigestMismatch)
-    );
+    assert_eq!(render_root_context_v2(&lock, "sha256:bad", &Precedence::default()), Err(WireError::LockDigestMismatch));
     Ok(())
 }
 #[test]
@@ -780,10 +684,7 @@ fn manifest_relative_requirements_and_nonroot_weights() -> TestResult {
     let manifest = json!({"schema_version":5,"name":"example","version":"1.0.0","weights":{"base":7},"context":{"modules":[{"path":"context/root.md","class":"root","environments":["codex_cli"]}]},"requires":{"contexts":{"base":{"directory":"profiles/base","git":"self","revision":"self"}},"skills":{"helper":{"directory":"skills/helper","mode":"context","files":{"include":["SKILL.md","references/**"]}}}}});
     let parsed = ContextManifest::parse(&bytes(&manifest)?)?;
     parsed.validate_root(true)?;
-    assert_eq!(
-        parsed.validate_root(false),
-        Err(WireError::NonRootWeightsForbidden)
-    );
+    assert_eq!(parsed.validate_root(false), Err(WireError::NonRootWeightsForbidden));
     let mut escaped = manifest;
     set(
         &mut escaped,
@@ -905,10 +806,7 @@ fn requested_marker_v1_through_v4_read_and_current_write() -> TestResult {
         obj.insert("mode".into(), json!("managed-home"));
         obj.insert("passthrough".into(), json!([]));
         obj.insert("seeds".into(), json!([]));
-        obj.insert(
-            "codex_seed_record".into(),
-            json!({"revision": "C", "native_mcp_servers": []}),
-        );
+        obj.insert("codex_seed_record".into(), json!({"revision": "C", "native_mcp_servers": []}));
         obj.insert("codex_settings".into(), json!({}));
         obj.insert("credential_source".into(), json!({"mode": "per-home"}));
     }
@@ -985,26 +883,9 @@ fn skill_filters_reject_symlinks_traversal_and_protected_exclusion() -> TestResu
         .get_mut("SKILL.md")
         .ok_or(WireError::RequiredSkillFileMissing)?
         .symlink = true;
-    assert_eq!(
-        SkillFilter::default().select(&files),
-        Err(WireError::PathEscapeRefused)
-    );
-    assert!(
-        FileSelection {
-            include: vec!["../**".into()],
-            exclude: vec![]
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        FileSelection {
-            include: vec![],
-            exclude: vec!["SKILL.md".into()]
-        }
-        .validate()
-        .is_err()
-    );
+    assert_eq!(SkillFilter::default().select(&files), Err(WireError::PathEscapeRefused));
+    assert!(FileSelection { include: vec!["../**".into()], exclude: vec![] }.validate().is_err());
+    assert!(FileSelection { include: vec![], exclude: vec!["SKILL.md".into()] }.validate().is_err());
     Ok(())
 }
 #[test]
@@ -1052,10 +933,7 @@ fn agentquery_discovery_batch_projection_and_roundtrip() -> TestResult {
     let q =
         agentquery::parse("; guide(); schema(); runtimes(enabled=true) { id, binary models id };")?;
     assert_eq!(q.statements.len(), 3);
-    assert_eq!(
-        q.statements.last().map(|s| s.fields.clone()),
-        Some(vec!["id".into(), "binary".into(), "models".into()])
-    );
+    assert_eq!(q.statements.last().map(|s| s.fields.clone()), Some(vec!["id".into(), "binary".into(), "models".into()]));
     assert_eq!(agentquery::parse(&agentquery::render(&q)?)?, q);
     Ok(())
 }
@@ -1075,10 +953,7 @@ fn agentquery_values_escapes_arrays_objects_and_semicolon_data() -> TestResult {
 }
 #[test]
 fn agentquery_duplicate_arguments_and_invalid_booleans_refuse() {
-    assert_eq!(
-        agentquery::parse("op(x=1,x=2)"),
-        Err(WireError::DuplicateArgument)
-    );
+    assert_eq!(agentquery::parse("op(x=1,x=2)"), Err(WireError::DuplicateArgument));
     for q in [
         "op(enabled=banana)",
         "op(enabled=\"false\")",
@@ -1086,10 +961,7 @@ fn agentquery_duplicate_arguments_and_invalid_booleans_refuse() {
     ] {
         assert_eq!(agentquery::parse(q), Err(WireError::InvalidKnobValue));
     }
-    assert_eq!(
-        agentquery::parse("op(x={a:1,a:2})"),
-        Err(WireError::DuplicateKey)
-    );
+    assert_eq!(agentquery::parse("op(x={a:1,a:2})"), Err(WireError::DuplicateKey));
 }
 #[test]
 fn agentquery_positional_named_collisions_are_detected() -> TestResult {
@@ -1117,14 +989,8 @@ fn agentquery_is_bounded_and_rejects_malformed_input() {
     ] {
         assert!(agentquery::parse(q).is_err(), "{q}");
     }
-    assert_eq!(
-        agentquery::parse(&"x".repeat(agentquery::MAX_QUERY_BYTES + 1)),
-        Err(WireError::QueryBudgetExceeded)
-    );
-    assert_eq!(
-        agentquery::parse(&"guide();".repeat(65)),
-        Err(WireError::QueryBudgetExceeded)
-    );
+    assert_eq!(agentquery::parse(&"x".repeat(agentquery::MAX_QUERY_BYTES + 1)), Err(WireError::QueryBudgetExceeded));
+    assert_eq!(agentquery::parse(&"guide();".repeat(65)), Err(WireError::QueryBudgetExceeded));
     assert_eq!(
         agentquery::parse(&format!("op(x={}0{})", "[".repeat(40), "]".repeat(40))),
         Err(WireError::QueryBudgetExceeded)
@@ -1132,34 +998,16 @@ fn agentquery_is_bounded_and_rejects_malformed_input() {
 }
 #[test]
 fn refusal_and_closure_codes_are_stable() {
-    assert_eq!(
-        WireError::AmbiguousKnobAddress.code(),
-        "ambiguous_knob_address"
-    );
-    assert_eq!(
-        WireError::NonRootWeightsForbidden.code(),
-        "non_root_weights"
-    );
-    assert_eq!(
-        WireError::CcjNumberOutOfBounds.code(),
-        "ccj1_invalid_number"
-    );
-    assert_eq!(
-        WireError::SignerAlgUnsupported.verdict_kind(),
-        VerdictKind::Close
-    );
-    assert_eq!(
-        WireError::TagCommitBindingMismatch.verdict_kind(),
-        VerdictKind::Refuse
-    );
+    assert_eq!(WireError::AmbiguousKnobAddress.code(), "ambiguous_knob_address");
+    assert_eq!(WireError::NonRootWeightsForbidden.code(), "non_root_weights");
+    assert_eq!(WireError::CcjNumberOutOfBounds.code(), "ccj1_invalid_number");
+    assert_eq!(WireError::SignerAlgUnsupported.verdict_kind(), VerdictKind::Close);
+    assert_eq!(WireError::TagCommitBindingMismatch.verdict_kind(), VerdictKind::Refuse);
 }
 #[test]
 fn compact_renderer_matches_go_newlines_projection_csv_and_json_fallback() -> TestResult {
     use agentquery::{OutputFormat::Compact, render_output, render_output_fields};
-    assert_eq!(
-        render_output(&json!({"a":"line\nnext","b":null}), Compact)?,
-        "a:line\\nnext\nb:\n"
-    );
+    assert_eq!(render_output(&json!({"a":"line\nnext","b":null}), Compact)?, "a:line\\nnext\nb:\n");
     assert_eq!(
         render_output_fields(
             &json!([{"a":"x,y","b":2},{"b":3}]),
@@ -1170,16 +1018,13 @@ fn compact_renderer_matches_go_newlines_projection_csv_and_json_fallback() -> Te
     );
     assert_eq!(render_output(&json!([]), Compact)?, "\n");
     assert_eq!(render_output(&json!([1, "x"]), Compact)?, "[1,\"x\"]");
-    assert_eq!(
-        render_output(&json!({"error":"failed"}), Compact)?,
-        "{\"error\":\"failed\"}"
-    );
+    assert_eq!(render_output(&json!({"error":"failed"}), Compact)?, "{\"error\":\"failed\"}");
     Ok(())
 }
 #[test]
 fn configs_validate_legacy_targets_and_closed_credential_references() -> TestResult {
     let v = json!({"schema_version":7,"skills_root":"skills","projects":{},"environments":{"targets":{"codex_cli":{"participation":"auto","consented":true}}},"build_ssh":{"github.com/example-org":{"agent":true}},"build_https":{"github.com/example-org":{"token_env":"EXAMPLE_TOKEN"}}});
-    assert_eq!(MachineConfig::parse(&bytes(&v)?)?.raw(), &v);
+    assert_eq!(machine!(&v)?.raw(), &v);
     assert!(MachineConfig::parse(br#"{"schema_version":7}"#).is_err());
     Ok(())
 }
@@ -1235,10 +1080,7 @@ fn v6_skill_evidence_hash_identity_and_declaration_are_bound() -> TestResult {
         "/skill_integrity/0/manifest/files/0/size",
         json!(5),
     )?;
-    assert_eq!(
-        ContextLock::parse(&bytes(&lock)?),
-        Err(WireError::LockDigestMismatch)
-    );
+    assert_eq!(ContextLock::parse(&bytes(&lock)?), Err(WireError::LockDigestMismatch));
     Ok(())
 }
 #[test]
@@ -1247,10 +1089,7 @@ fn home_plan_probe_optional_fields_and_null_go_arrays() -> TestResult {
         &json!({"protocol":"runtime-provider/v1","harness":"codex_cli","op":"release_probe","result":{"executable":"codex","timeout_ms":5000}}),
     )?)?;
     let v = json!({"protocol":"runtime-provider/v1","system":"codex_cli","binary":"codex","argv":null,"env":null});
-    assert_eq!(
-        serde_json::to_value(LaunchCompileResult::parse(&bytes(&v)?)?)?,
-        v
-    );
+    assert_eq!(serde_json::to_value(LaunchCompileResult::parse(&bytes(&v)?)?)?, v);
     Ok(())
 }
 
@@ -1297,27 +1136,18 @@ fn review_tag_binding_duplicates_and_commit_signature_algorithm() -> TestResult 
 fn review_security_key_requires_presence_and_optional_verification() -> TestResult {
     let signer = SigningKey::from_bytes(&[42; 32]);
     let blob = key_blob(&signer.verifying_key().to_bytes(), true)?;
-    let key = parse_public_key(&format!(
-        "sk-ssh-ed25519@openssh.com {}",
-        STANDARD.encode(&blob)
-    ))?;
+    let key = parse_public_key(&format!("sk-ssh-ed25519@openssh.com {}", STANDARD.encode(&blob)))?;
     for flags in [0u8, 1, 5] {
         let mut data = Sha256::digest(b"ssh:example").to_vec();
         data.push(flags);
         data.extend(7u32.to_be_bytes());
-        data.extend(Sha256::digest(signed_data_blob(
-            b"message", "git", "sha256",
-        )?));
+        data.extend(Sha256::digest(signed_data_blob(b"message", "git", "sha256")?));
         let armor = armor(&blob, "git", "sha256", &signer.sign(&data).to_bytes(), true)?;
         let mut raw = STANDARD.decode(armor.lines().nth(1).ok_or("missing armor")?)?;
         let offset = raw.len().checked_sub(5).ok_or("missing flags")?;
         *raw.get_mut(offset).ok_or("missing flags")? = flags;
         let sig = SshSig::parse_binary(&raw)?;
-        assert_eq!(
-            sig.verify(b"message", "git", std::slice::from_ref(&key))
-                .is_ok(),
-            flags != 0
-        );
+        assert_eq!(sig.verify(b"message", "git", std::slice::from_ref(&key)).is_ok(), flags != 0);
         assert_eq!(
             sig.verify_with_user_verification(b"message", "git", std::slice::from_ref(&key), true)
                 .is_ok(),
@@ -1338,17 +1168,11 @@ fn review_extensions_and_schema_one_reject_invalid_carriers() -> TestResult {
                 json!("permissive")
             },
         );
-        assert_eq!(
-            MachineConfig::parse(&bytes(&v)?),
-            Err(WireError::UnsupportedSchemaVersion)
-        );
+        assert_eq!(machine!(&v), Err(WireError::UnsupportedSchemaVersion));
         v.as_object_mut()
             .ok_or("object")?
             .insert(field.into(), Value::Null);
-        assert_eq!(
-            MachineConfig::parse(&bytes(&v)?),
-            Err(WireError::UnsupportedSchemaVersion)
-        );
+        assert_eq!(machine!(&v), Err(WireError::UnsupportedSchemaVersion));
     }
     for extensions in [
         json!({"proxy":{"profile":""}}),
@@ -1361,7 +1185,7 @@ fn review_extensions_and_schema_one_reject_invalid_carriers() -> TestResult {
         json!({"claude_auth":{"type":"oauth","store":{"type":"keychain","service":"x","account":"x\n"}}}),
     ] {
         let v = json!({"schema_version":7,"skills_root":"/tmp/skills","projects":{},"extensions":extensions});
-        assert!(MachineConfig::parse(&bytes(&v)?).is_err());
+        assert!(machine!(&v).is_err());
     }
     for (endpoint, valid) in [
         ("https:///../x", false),
@@ -1377,11 +1201,7 @@ fn review_extensions_and_schema_one_reject_invalid_carriers() -> TestResult {
         ("https://[::1]:443/x", true),
     ] {
         let v = json!({"schema_version":7,"skills_root":"/tmp/skills","projects":{},"extensions":{"grant_service":{"endpoint":endpoint}}});
-        assert_eq!(
-            MachineConfig::parse(&bytes(&v)?).is_ok(),
-            valid,
-            "{endpoint}"
-        );
+        assert_eq!(machine!(&v).is_ok(), valid, "{endpoint}");
     }
     Ok(())
 }
@@ -1395,10 +1215,7 @@ fn review_network_manifest_and_provider_output_boundaries() -> TestResult {
         "git@example.net:a/b",
     ] {
         let manifest = json!({"schema_version":5,"name":"example","version":"1.0.0","requires":{"skills":{"helper":{"git":git,"tag":"v1"}}}});
-        assert_eq!(
-            ContextManifest::parse(&bytes(&manifest)?).is_ok(),
-            git.contains(':')
-        );
+        assert_eq!(ContextManifest::parse(&bytes(&manifest)?).is_ok(), git.contains(':'));
     }
     for overlay in [
         json!({"argv":["bad\u{0}"]}),
@@ -1433,10 +1250,7 @@ fn review_network_manifest_and_provider_output_boundaries() -> TestResult {
                     json!({key:"x"})
                 },
             );
-            assert!(
-                LaunchCompileResult::parse(&bytes(&v)?).is_err(),
-                "{field} {key}"
-            );
+            assert!(LaunchCompileResult::parse(&bytes(&v)?).is_err(), "{field} {key}");
         }
     }
     Ok(())
@@ -1444,24 +1258,12 @@ fn review_network_manifest_and_provider_output_boundaries() -> TestResult {
 #[test]
 fn review_invalid_json_projection_csv_and_frontmatter() -> TestResult {
     for input in ["", "nul", "banana"] {
-        assert_eq!(
-            json_ccj::parse(input.as_bytes()),
-            Err(WireError::InvalidJson)
-        );
+        assert_eq!(json_ccj::parse(input.as_bytes()), Err(WireError::InvalidJson));
     }
     use agentquery::{OutputFormat::Compact, render_output_fields};
-    assert_eq!(
-        render_output_fields(&json!([{"secret":1}]), Compact, &["typo".into()]),
-        Err(WireError::UnknownField)
-    );
-    assert_eq!(
-        render_output_fields(&json!([{"a,b":1}]), Compact, &[])?,
-        "\"a,b\"\n1\n"
-    );
-    assert_eq!(
-        render_output_fields(&json!({"a,b":1}), Compact, &[])?,
-        "\"a,b\":1\n"
-    );
+    assert_eq!(render_output_fields(&json!([{"secret":1}]), Compact, &["typo".into()]), Err(WireError::UnknownField));
+    assert_eq!(render_output_fields(&json!([{"a,b":1}]), Compact, &[])?, "\"a,b\"\n1\n");
+    assert_eq!(render_output_fields(&json!({"a,b":1}), Compact, &[])?, "\"a,b\":1\n");
     for yaml in [
         "name: example\ndescription:\n  first\n  second",
         "name: example # comment\ndescription: text # comment\nallowed-tools:\n- tool",
@@ -1469,16 +1271,9 @@ fn review_invalid_json_projection_csv_and_frontmatter() -> TestResult {
         "name: rust-testing-tools\ndescription: Verify Rust lanes.\ntriggers:\n  - rust testing\n  - cargo nextest",
         "name: scoped-skill\ndescription: Valid metadata keys.\nversion: 1.0.0\ntools:\n  - cargo\nglobs:\n  - \"*.rs\"",
     ] {
-        assert_eq!(
-            quick_validate(format!("---\n{yaml}\n---\n").as_bytes()),
-            QuickValidateExit::Valid,
-            "{yaml}"
-        );
+        assert_eq!(quick_validate(format!("---\n{yaml}\n---\n").as_bytes()), QuickValidateExit::Valid, "{yaml}");
     }
-    assert_eq!(
-        quick_validate(b"---\nname: example\ndescription: text\nextra: yes\n---\n"),
-        QuickValidateExit::Invalid
-    );
+    assert_eq!(quick_validate(b"---\nname: example\ndescription: text\nextra: yes\n---\n"), QuickValidateExit::Invalid);
     Ok(())
 }
 fn compose_lock(deep_required_by: &[&str]) -> Result<ContextLock, Box<dyn std::error::Error>> {
@@ -1629,15 +1424,15 @@ fn transitive_policy_reads_go_config_spellings() -> TestResult {
     for (spelling, want) in [("drop", TransitiveSystemPolicy::Drop), ("error", TransitiveSystemPolicy::Error)] {
         let v = cfg(json!({"transitive_system_modules":spelling}), "hardened");
         assert_eq!(TransitiveSystemPolicy::from_config(&v)?, want);
-        MachineConfig::parse(&bytes(&v)?)?;
+        machine!(&v)?;
     }
     for bad in [json!("allow"), json!("Drop"), json!({"team.prod":"error"}), Value::Null] {
         let v = cfg(json!({"transitive_system_modules":bad}), "permissive");
         assert_eq!(TransitiveSystemPolicy::from_config(&v), Err(WireError::InvalidKnobValue));
-        assert!(MachineConfig::parse(&bytes(&v)?).is_err(), "{bad}");
+        assert!(machine!(&v).is_err(), "{bad}");
     }
     let v = cfg(json!({"system_module_waivers":[{"package":"deep","reason":"reviewed"}]}), "permissive");
-    MachineConfig::parse(&bytes(&v)?)?;
+    machine!(&v)?;
     assert_eq!(system_module_waivers(&v), std::collections::BTreeSet::from(["deep".to_owned()]));
     Ok(())
 }
@@ -1706,7 +1501,7 @@ fn audit_revocations_follow_go_schema() -> TestResult {
     let cfg = |revocations: Value| json!({"schema_version":7,"skills_root":"/tmp/skills","projects":{},"audit":{"enabled":true,"mode":"strict","backends":{},"grants":[],"revocations":revocations},"build_ssh":{"git.example.net":{"agent":true}},"build_https":{"git.example.net":{"token_env":"EXAMPLE_TOKEN"}},"script_interpreters":{"sh-v1":"/bin/sh"},"extensions":{"proxy":{"profile":"example"}}});
     let ok = [format!("sha256:{}", "a".repeat(64)), "AB".repeat(32), "source:github.com/example-org/*".into(), "source: x".into()];
     let v = cfg(json!(ok));
-    assert_eq!(MachineConfig::parse(&bytes(&v)?)?.raw(), &v);
+    assert_eq!(machine!(&v)?.raw(), &v);
     for bad in [json!("sha256:abc"), json!("source:"), json!("source:   "), json!(format!("md5:{}", "a".repeat(64))), json!("a".repeat(65)), json!("g".repeat(64)), json!(1)] {
         assert_eq!(MachineConfig::parse(&bytes(&cfg(json!([bad.clone()])))?), Err(WireError::InvalidKnobValue), "{bad}");
     }

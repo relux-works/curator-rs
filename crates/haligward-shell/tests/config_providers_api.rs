@@ -5,7 +5,7 @@ use haligward_shell::{
     agentapi::{AgentApi, ApiOptions},
     config_store::{ConfigOp, ConfigPaths, ConfigStore},
     fs_safe::{self, Observation},
-    providers::ProviderRunner,
+    providers::{BoundSkillRuntimeRequest, ProviderRunner},
 };
 use haligward_wire::{
     agentquery::OutputFormat,
@@ -569,6 +569,11 @@ fn provider_exact_cap_is_accepted_and_wrong_protocol_is_closed() -> TestResult {
     refusal(ProviderRunner::new(store).runtime_capabilities(None), "provider_invalid_response");
     Ok(())
 }
+#[path = "../../haligward-conformance/src/mock/signed.rs"]
+mod signed;
+fn bound(req: &SkillRuntimeExecRequest) -> Boxed<BoundSkillRuntimeRequest> {
+    signed::bind(req, &fs::read(Path::new(&req.skill_root).join(&req.script))?)
+}
 const SKILL_RUNNER: &str = env!("CARGO_BIN_EXE_haligward-skill-runtime");
 type Boxed<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn pins(store: &ConfigStore, pins: Value) -> Result<()> {
@@ -604,9 +609,12 @@ fn skill_req(temp: &TempDir, script: &str, patch: Value) -> serde_json::Result<S
 }
 /// The builtin binary's raw `exec` reply, bypassing the shell gate.
 fn raw_exec(temp: &TempDir, req: &SkillRuntimeExecRequest) -> Boxed<Value> {
+    raw_call(temp, "exec", req)
+}
+fn raw_call(temp: &TempDir, op: &str, req: &SkillRuntimeExecRequest) -> Boxed<Value> {
     let path = temp.path().join("request.json");
     fs::write(&path, serde_json::to_vec(req)?)?;
-    let output = Command::new(SKILL_RUNNER).arg("exec").stdin(fs::File::open(path)?).output()?;
+    let output = Command::new(SKILL_RUNNER).arg(op).stdin(fs::File::open(path)?).output()?;
     assert!(output.stdout.len() < 256 && output.stderr.is_empty());
     Ok(serde_json::from_slice(&output.stdout)?)
 }
@@ -619,8 +627,9 @@ fn skill_runtime_is_opt_in_even_when_installed() -> TestResult {
     store.apply_edit(ConfigOp::UnsetProvider(ProviderRole::SkillRuntime), false)?;
     let req = skill_req(&temp, "ok.sh", json!({}))?;
     assert!(!runner.is_skill_runtime_configured()?);
-    refusal(runner.skill_runtime_exec(&req, true, None), "unsupported_executable_skill");
-    refusal(runner.skill_runtime_check(&req, true, None), "unsupported_executable_skill");
+    refusal(runner.skill_runtime_exec(&BoundSkillRuntimeRequest::unverified(req.clone()), None), "unsupported_executable_skill");
+    refusal(runner.skill_runtime_exec(&bound(&req)?, None), "unsupported_executable_skill");
+    refusal(runner.skill_runtime_check(&bound(&req)?, None), "unsupported_executable_skill");
     let status = Command::new(std::env::current_exe()?)
         .args(["--exact", "environment_probe_child"])
         .env("SHELL_CONTRACT_CHILD", temp.path())
@@ -631,8 +640,8 @@ fn skill_runtime_is_opt_in_even_when_installed() -> TestResult {
     assert!(status.success());
     provider(&store, ProviderRole::SkillRuntime, SKILL_RUNNER, 10)?;
     assert!(runner.is_skill_runtime_configured()?);
-    assert_eq!(runner.skill_runtime_exec(&req, true, None)?.stdout, "ok");
-    refusal(runner.skill_runtime_exec(&req, false, None), "signer_not_authorized");
+    assert_eq!(runner.skill_runtime_exec(&bound(&req)?, None)?.stdout, "ok");
+    refusal(runner.skill_runtime_exec(&BoundSkillRuntimeRequest::unverified(req), None), "signer_not_authorized");
     Ok(())
 }
 // Proves `HW-PROV-011` env and argv on the real builtin binary for `sh-v1` and `python3-v1`: an
@@ -654,16 +663,16 @@ fn builtin_runtime_env_allowlist_and_literal_argv() -> TestResult {
         req.args = vec!["; touch pwn".into()];
         req.capabilities.env_read = vec!["ALLOWED_VAR".into()];
         req.env.insert("ALLOWED_VAR".into(), "visible".into());
-        let out = runner.skill_runtime_exec(&req, true, None)?;
+        let out = runner.skill_runtime_exec(&bound(&req)?, None)?;
         assert_eq!((out.stdout.as_str(), out.exit_code, out.timed_out), (expected, Some(0), false));
         assert!(!temp.path().join("project/pwn").exists());
         req.env.insert("UNLISTED".into(), "x".into());
-        refusal(runner.skill_runtime_exec(&req, true, None), "invalid_knob_value");
+        refusal(runner.skill_runtime_exec(&bound(&req)?, None), "invalid_knob_value");
     }
     for key in ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HALIGWARD_PLANT_SECRET", "PYTHONPATH", "PATH", "SHELLOPTS", "PS4", "PERL5OPT"] {
         let mut req = skill_req(&temp, "run.sh", json!({"env":{key:"x"}}))?;
         req.capabilities.env_read = vec![key.into()];
-        refusal(runner.skill_runtime_exec(&req, true, None), "invalid_knob_value");
+        refusal(runner.skill_runtime_exec(&bound(&req)?, None), "invalid_knob_value");
     }
     Ok(())
 }
@@ -678,15 +687,16 @@ fn builtin_runtime_overflow_withholds_output_and_timeout_kills_tree() -> TestRes
         ("hang.sh", "sleep 30 & echo $! > \"$1\"; echo $$ >> \"$1\"; sleep 30"),
     ])?;
     let cap = skill_req(&temp, "cap.sh", json!({}))?;
-    assert_eq!(runner.skill_runtime_exec(&cap, true, None)?.stdout.len(), 131_072);
+    assert_eq!(runner.skill_runtime_exec(&bound(&cap)?, None)?.stdout.len(), 131_072);
     let flood = skill_req(&temp, "flood.sh", json!({}))?;
-    refusal(runner.skill_runtime_exec(&flood, true, None), "skill_exec_bounds_exceeded");
+    refusal(runner.skill_runtime_exec(&bound(&flood)?, None), "skill_exec_bounds_exceeded");
     let reply = raw_exec(&temp, &flood)?;
     assert_eq!(reply.pointer("/error/code"), Some(&json!("skill_exec_bounds_exceeded")));
     let pids = temp.path().join("pids");
     let hang = skill_req(&temp, "hang.sh", json!({"timeout_seconds":1,"args":[pids]}))?;
+    let signed = bound(&hang)?;
     let started = Instant::now();
-    refusal(runner.skill_runtime_exec(&hang, true, None), "provider_timeout");
+    refusal(runner.skill_runtime_exec(&signed, None), "provider_timeout");
     assert!(started.elapsed() < Duration::from_secs(5));
     let listed = fs::read_to_string(&pids)?;
     assert_eq!(listed.split_whitespace().count(), 2);
@@ -729,13 +739,21 @@ fn builtin_runtime_refuses_escapes_digest_unenforceable_caps_and_bounds() -> Tes
         ("big.sh", json!({}), "skill_exec_bounds_exceeded"),
     ] {
         let req = skill_req(&temp, script, patch)?;
-        refusal(runner.skill_runtime_check(&req, true, None), code);
-        refusal(runner.skill_runtime_exec(&req, true, None), code);
+        // Malformed paths and forged digests cannot come from the signed constructor.
+        if script != "ok.sh" && script != "big.sh" || code == "publication_preimage_mismatch" {
+            for op in ["check", "exec"] {
+                assert_eq!(raw_call(&temp, op, &req)?.pointer("/error/code"), Some(&json!(code)));
+            }
+            continue;
+        }
+        let request = bound(&req)?;
+        refusal(runner.skill_runtime_check(&request, None), code);
+        refusal(runner.skill_runtime_exec(&request, None), code);
     }
-    refusal(runner.skill_runtime_exec(&fifo, true, None), "path_escape_refused");
+    assert_eq!(raw_exec(&temp, &fifo)?.pointer("/error/code"), Some(&json!("path_escape_refused")));
     let req = skill_req(&temp, "ok.sh", json!({"cwd": "sub"}))?;
-    assert!(runner.skill_runtime_check(&req, true, None).is_ok());
-    let out = runner.skill_runtime_exec(&req, true, None)?;
+    assert!(runner.skill_runtime_check(&bound(&req)?, None).is_ok());
+    let out = runner.skill_runtime_exec(&bound(&req)?, None)?;
     assert!(out.stdout.trim_end().ends_with("/project/sub"));
     Ok(())
 }
@@ -748,9 +766,10 @@ fn skill_runtime_phase_two_hook_and_handshake_envelope() -> TestResult {
     let (temp, store, runner) = skill_setup(&[("ok.sh", "true")])?;
     for mode in ["go-v1", "cargo-v1"] {
         let req = skill_req(&temp, "ok.sh", json!({"mode": mode}))?;
-        refusal(runner.skill_runtime_exec(&req, true, None), "unsupported_executable_skill");
+        refusal(runner.skill_runtime_exec(&bound(&req)?, None), "unsupported_executable_skill");
         let reply = raw_exec(&temp, &req)?;
         assert_eq!(reply.pointer("/error/code"), Some(&json!("unsupported_executable_skill")));
+        refusal(runner.skill_runtime_exec(&BoundSkillRuntimeRequest::unverified(req), None), "unsupported_executable_skill");
     }
     for mode in ["npm-v1", "swift-v1", "node-v1"] {
         assert!(skill_req(&temp, "ok.sh", json!({"mode": mode})).is_err());
@@ -772,12 +791,12 @@ esac"#
         (mock("skill-runtime/v1", true, "go-v1"), None),
     ] {
         provider(&store, ProviderRole::SkillRuntime, &script(&temp, "mock", &body)?, 10)?;
-        let result = runner.skill_runtime_exec(&go, true, None);
+        let result = runner.skill_runtime_exec(&bound(&go)?, None);
         assert_eq!(result.as_ref().err().map(|e| (e.code(), e.verdict_kind())), outcome);
     }
-    assert_eq!(runner.skill_runtime_exec(&go, true, None)?.stdout, "built");
+    assert_eq!(runner.skill_runtime_exec(&bound(&go)?, None)?.stdout, "built");
     let cargo = skill_req(&temp, "ok.sh", json!({"mode": "cargo-v1"}))?;
-    refusal(runner.skill_runtime_exec(&cargo, true, None), "unsupported_executable_skill");
+    refusal(runner.skill_runtime_exec(&bound(&cargo)?, None), "unsupported_executable_skill");
     Ok(())
 }
 // Proves `HW-PROV-011` pins at the shared library gate: an unpinned interpreter (even one the caller
@@ -787,14 +806,14 @@ esac"#
 fn interpreter_pins_are_mandatory_and_exact_at_the_library_gate() -> TestResult {
     let (temp, store, runner) = skill_setup(&[("ok.sh", "printf ok")])?;
     let req = skill_req(&temp, "ok.sh", json!({"interpreter_path": ""}))?;
-    assert_eq!(runner.skill_runtime_exec(&req, true, None)?.stdout, "ok");
+    assert_eq!(runner.skill_runtime_exec(&bound(&req)?, None)?.stdout, "ok");
     let zsh = skill_req(&temp, "ok.sh", json!({"interpreter_path": fs::canonicalize("/bin/zsh")?}))?;
-    refusal(runner.skill_runtime_exec(&zsh, true, None), "invalid_provider_executable");
+    refusal(runner.skill_runtime_exec(&bound(&zsh)?, None), "invalid_provider_executable");
     fs::write(temp.path().join("plain"), "not executable")?;
     for pin in [json!({}), json!({"sh-v1": "bin/sh"}), json!({"sh-v1": temp.path().join("plain")}), json!({"sh-v1": temp.path()})] {
         pins(&store, pin)?;
-        refusal(runner.skill_runtime_exec(&skill_req(&temp, "ok.sh", json!({}))?, true, None), "invalid_provider_executable");
-        refusal(runner.skill_runtime_check(&req, true, None), "invalid_provider_executable");
+        refusal(runner.skill_runtime_exec(&bound(&skill_req(&temp, "ok.sh", json!({}))?)?, None), "invalid_provider_executable");
+        refusal(runner.skill_runtime_check(&bound(&req)?, None), "invalid_provider_executable");
     }
     Ok(())
 }
@@ -814,15 +833,16 @@ fn host_reaps_stopped_runner_and_detached_grandchild() -> TestResult {
     let stop = "import os,signal,sys,time\nopen(sys.argv[1],'w').write(f'{os.getppid()} {os.getpid()}')\nos.kill(os.getppid(),signal.SIGSTOP)\ntime.sleep(30)";
     let detach = "sleep 60 </dev/null >/dev/null 2>&1 & echo $!; echo ok";
     let (temp, store, runner) = skill_setup(&[("stop.py", stop), ("detach.sh", detach)])?;
-    let out = runner.skill_runtime_exec(&skill_req(&temp, "detach.sh", json!({}))?, true, None)?;
+    let out = runner.skill_runtime_exec(&bound(&skill_req(&temp, "detach.sh", json!({}))?)?, None)?;
     let (pid, rest) = out.stdout.split_once('\n').ok_or("no pid")?;
     assert_eq!((rest, out.exit_code), ("ok\n", Some(0)));
     assert!(gone(pid)?, "detached grandchild {pid} outlived a clean exit");
     provider(&store, ProviderRole::SkillRuntime, SKILL_RUNNER, 2)?;
     let pids = temp.path().join("pids");
     let python = json!({"interpreter":"python3-v1","interpreter_path":"","timeout_seconds":1,"args":[pids]});
+    let signed = bound(&skill_req(&temp, "stop.py", python)?)?;
     let started = Instant::now();
-    refusal(runner.skill_runtime_exec(&skill_req(&temp, "stop.py", python)?, true, None), "provider_timeout");
+    refusal(runner.skill_runtime_exec(&signed, None), "provider_timeout");
     assert!(started.elapsed() < Duration::from_secs(6));
     let listed = fs::read_to_string(&pids)?;
     assert_eq!(listed.split_whitespace().count(), 2);
@@ -915,10 +935,19 @@ fn canonical_origin_lock_preview_and_standalone() -> TestResult {
     fs::write(&lock, b"unchanged")?;
     for mode in [0o400,0o200,0] {
         fs::set_permissions(&lock, fs::Permissions::from_mode(mode))?;
-        check_call(&mut preview("*")?)?;
+        check_call(&mut preview("evidence_unavailable")?)?;
+        check_call(&mut model_call(root, ADD, "evidence_unavailable", false)?)?;
         assert_eq!(fs::metadata(&lock)?.permissions().mode() & 0o777, mode);
     }
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o600))?;
+    check_call(&mut preview("")?)?;
+    assert_eq!(fs::read(&lock)?, b"unchanged");
+    fs::rename(&lock, root.join("real"))?;
+    symlink("real", &lock)?;
+    check_call(&mut preview("evidence_unavailable")?)?;
+    check_call(&mut model_call(root, ADD, "evidence_unavailable", false)?)?;
+    fs::remove_file(&lock)?;
+    fs::rename(root.join("real"), &lock)?;
     fs::hard_link(&lock, root.join("second"))?;
     check_call(&mut preview("*")?)?;
     fs::remove_file(root.join("second"))?;

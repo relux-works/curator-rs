@@ -637,6 +637,7 @@ pub fn skill_advertised(args: &Value) -> WireOp {
     };
     Ok(decoded
         .advertised_mask()
+        .map(haligward_core::skill_support_mask_bits)
         .map(|adv| json!({"advertised": adv, "enforceable": decoded.enforceable_mask()})))
 }
 

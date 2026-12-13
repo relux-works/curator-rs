@@ -2,6 +2,10 @@ use crate::common::*;
 use haligward_core::*;
 use proptest::prelude::*;
 
+fn promote(raw: u16, kind: KnobKind) -> Result<u16, CoreError> {
+    parse_supported_config_schema(raw).map(|s| supported_config_schema_raw(promote_schema_monotone(s, kind)))
+}
+
 // Claim: KNOBS lists every KnobKind exactly once.
 #[test]
 fn knob_catalog_is_complete_and_ordered() {
@@ -51,17 +55,17 @@ fn b2_no_demotion_from_v12() {
         KnobKind::RuntimeEntry,
     ] {
         assert_eq!(
-            promote_schema_monotone(SCHEMA_V12, k),
+            promote(SCHEMA_V12, k),
             Ok(SCHEMA_V12),
             "{k:?}"
         );
         assert_eq!(
-            promote_schema_monotone(SCHEMA_V11, k),
+            promote(SCHEMA_V11, k),
             Ok(SCHEMA_V11),
             "{k:?}"
         );
         assert_eq!(
-            promote_schema_monotone(SCHEMA_V1, k),
+            promote(SCHEMA_V1, k),
             Ok(SCHEMA_V5),
             "{k:?}"
         );
@@ -72,9 +76,9 @@ fn b2_no_demotion_from_v12() {
 #[test]
 fn promote_rejects_unsupported_current() {
     for k in KNOBS {
-        for s in [0u16, 4, 6, 13, u16::MAX] {
+        for s in [0u16, 4, 6, 8, 9, 10, 13, u16::MAX] {
             assert_eq!(
-                promote_schema_monotone(s, k),
+                promote(s, k),
                 Err(CoreError::UnsupportedSchemaVersion),
                 "{k:?} {s}"
             );
@@ -90,7 +94,7 @@ fn b3_system_schema_accepts_v12() {
     for s in SUPPORTED_SCHEMAS {
         assert_eq!(validate_system_schema(s), Ok(()), "{s}");
     }
-    for s in [0u16, 4, 6, 13, u16::MAX] {
+    for s in [0u16, 4, 6, 8, 9, 10, 13, u16::MAX] {
         assert_eq!(
             validate_system_schema(s),
             Err(CoreError::UnsupportedSchemaVersion),
@@ -159,7 +163,7 @@ fn knob_edit_lock_and_promotion() {
                 );
                 assert_eq!(
                     validate_knob_edit(k, s, false, dry).map(supported_config_schema_raw),
-                    promote_schema_monotone(s, k)
+                    promote(s, k)
                 );
             }
         }
@@ -177,12 +181,12 @@ proptest! {
     // stays supported, and is idempotent.
     #[test]
     fn promotion_is_monotone_max(s in any_supported_schema(), k in any_knob()) {
-        let p = promote_schema_monotone(s, k);
+        let p = promote(s, k);
         prop_assert_eq!(p, Ok(s.max(knob_min_schema(k))));
         if let Ok(v) = p {
             prop_assert!(v >= s);
             prop_assert!(is_supported_read_schema(v));
-            prop_assert_eq!(promote_schema_monotone(v, k), Ok(v));
+            prop_assert_eq!(promote(v, k), Ok(v));
         }
     }
 
@@ -190,7 +194,7 @@ proptest! {
     #[test]
     fn promotion_preserves_order(a in any_supported_schema(), b in any_supported_schema(), k in any_knob()) {
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        let (plo, phi) = (promote_schema_monotone(lo, k), promote_schema_monotone(hi, k));
+        let (plo, phi) = (promote(lo, k), promote(hi, k));
         prop_assert!(plo.is_ok() && phi.is_ok());
         prop_assert!(plo.unwrap_or(0) <= phi.unwrap_or(0));
     }
@@ -198,8 +202,8 @@ proptest! {
     // Claim: sequential edits commute in their resulting schema.
     #[test]
     fn promotion_commutes(s in any_supported_schema(), k1 in any_knob(), k2 in any_knob()) {
-        let a = promote_schema_monotone(s, k1).and_then(|v| promote_schema_monotone(v, k2));
-        let b = promote_schema_monotone(s, k2).and_then(|v| promote_schema_monotone(v, k1));
+        let a = promote(s, k1).and_then(|v| promote(v, k2));
+        let b = promote(s, k2).and_then(|v| promote(v, k1));
         prop_assert_eq!(a, b);
     }
 

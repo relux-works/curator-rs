@@ -6,7 +6,7 @@
 //! `combine_verdict` associative. No function in this module turns a `Close`
 //! into an `Admit`.
 
-use crate::types::{CoreError, ObservationKind, VERDICT_ADMIT_CODE, Verdict, VerdictKind};
+use crate::types::{CoreError, ObservationKind, Verdict, VerdictKind};
 
 /// Lattice rank of a verdict kind: `Admit = 0`, `Close = 1`, `Refuse = 2`.
 pub fn verdict_rank(kind: VerdictKind) -> u8 {
@@ -23,14 +23,6 @@ pub fn verdict_kind(v: Verdict) -> VerdictKind {
         Verdict::Admit => VerdictKind::Admit,
         Verdict::Refuse(_) => VerdictKind::Refuse,
         Verdict::Close(_) => VerdictKind::Close,
-    }
-}
-
-/// Extracts the wire code of a verdict (`VERDICT_ADMIT_CODE` for `Admit`).
-pub fn verdict_code(v: Verdict) -> u16 {
-    match v {
-        Verdict::Admit => VERDICT_ADMIT_CODE,
-        Verdict::Refuse(code) | Verdict::Close(code) => code,
     }
 }
 

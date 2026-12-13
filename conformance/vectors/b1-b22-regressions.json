@@ -2195,7 +2195,7 @@
    },
    "expect": {
     "verdict": "Refuse",
-    "code": "unsupported_schema_version"
+    "code": "invalid_knob_value"
    }
   },
   {

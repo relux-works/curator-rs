@@ -76,10 +76,14 @@ fn schema_max(a: u16, b: u16) -> u16 {
     if a >= b { a } else { b }
 }
 
-/// `schema' = max(schema, knob.min_schema())`; never demotes (`B2`).
-pub fn promote_schema_monotone(current: u16, kind: KnobKind) -> Result<u16, CoreError> {
-    check_supported_schema(current)?;
-    Ok(schema_max(current, knob_min_schema(kind)))
+/// `schema' = max(schema, knob.min_schema())`; total over `SupportedConfigSchema`, never demotes (`B2`).
+pub fn promote_schema_monotone(
+    current: SupportedConfigSchema,
+    kind: KnobKind,
+) -> SupportedConfigSchema {
+    SupportedConfigSchema {
+        raw: schema_max(current.raw, knob_min_schema(kind)),
+    }
 }
 
 /// System policy files accept the full supported schema set, including `v12`
@@ -128,6 +132,6 @@ pub fn validate_knob_edit(
     _dry_run: bool,
 ) -> Result<SupportedConfigSchema, CoreError> {
     check_not_locked(locked)?;
-    let promoted = promote_schema_monotone(current_schema, kind)?;
-    Ok(SupportedConfigSchema { raw: promoted })
+    let cur = parse_supported_config_schema(current_schema)?;
+    Ok(promote_schema_monotone(cur, kind))
 }

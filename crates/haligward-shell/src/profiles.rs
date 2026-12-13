@@ -3,7 +3,7 @@
 use crate::{
     ShellError,
     config_store::{ConfigStore, LoadedConfig},
-    gitops, homes,
+    gitops::{self, VerifiedObjectProof}, homes,
     mcp_native::{self, McpBatch, McpBatchReport, McpPolicy, McpRow, McpServerSpec},
     providers::ProviderRunner,
 };
@@ -276,6 +276,11 @@ pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, ProfileError> {
     Ok(bytes)
 }
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ProfileError> {
+    atomic_write_with_sync(path, bytes, Descriptor::sync)
+}
+fn atomic_write_with_sync(
+    path: &Path, bytes: &[u8], sync_parent: impl FnOnce(&Descriptor) -> Result<(), ProfileError>,
+) -> Result<(), ProfileError> {
     use nix::{fcntl::renameat, unistd::{UnlinkatFlags, unlinkat}};
     use rustix::fs::{Mode, OFlags, openat};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -296,7 +301,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ProfileError
         file.sync_all()?;
         drop(file);
         renameat(Some(dir.raw()), temporary.as_str(), Some(dir.raw()), name)?;
-        dir.sync()
+        sync_parent(&dir)
     })();
     if result.is_err() {
         let _ = unlinkat(Some(dir.raw()), temporary.as_str(), UnlinkatFlags::NoRemoveDir);
@@ -475,8 +480,9 @@ struct Closure<'a> {
     request: &'a InstallRequest,
     store: Option<&'a ConfigStore>,
     loaded: Option<&'a LoadedConfig>,
-    source: SourceId,
-    commit: String,
+    ids: context::StringInterner,
+    root_pin: (u64, u64),
+    pins: BTreeMap<u64, u64>,
     members: BTreeMap<String, Member>,
     active: BTreeSet<String>,
     edges: u32,
@@ -589,13 +595,29 @@ fn trust(
     }
     Ok((posture, allowed, required, keys))
 }
+/// Use the same canonical identity for fresh installs and saved CLI sources.
+pub fn source_identity(source: &str) -> Result<(String, SourceId), ProfileError> {
+    if gitops::is_local_source(source) {
+        let path = fs::canonicalize(source)?;
+        let source = path.to_str().ok_or(WireError::InvalidKnobValue)?.to_owned();
+        // No repository configuration participates in local trust or cache keys.
+        let name = path.file_name().and_then(|n| n.to_str()).filter(|n| ProfileId::parse(n).is_ok()).unwrap_or("local");
+        let id = SourceId::parse(&format!("local.invalid/{}/{name}", sha256_hex(source.as_bytes())))?;
+        return Ok((source, id));
+    }
+    let id = SourceId::parse(source)?;
+    if id.as_str().starts_with("local.invalid/") {
+        return Err(WireError::InvalidSourceIdentity.into());
+    }
+    Ok((source.into(), id))
+}
 fn open_source(
     home: &Path,
     raw: &str,
     source: &SourceId,
     reference: &str,
     config: &MachineConfig,
-) -> Result<(PathBuf, String), ProfileError> {
+) -> Result<(PathBuf, String, Option<VerifiedObjectProof>), ProfileError> {
     let (posture, allowed, required, signers) = trust(config, source)?;
     let local = gitops::is_local_source(raw);
     if local && signers.is_empty() {
@@ -604,15 +626,8 @@ fn open_source(
     let repo = gitops::fetch_or_open_repo(&gitops::repo_cache_dir(home, source), raw, source)?;
     gitops::verify_cached_origin(&repo, source)?;
     let resolved = gitops::resolve_reference(&repo, reference)?;
-    gitops::verify_git_object_trust(
-        &repo,
-        &resolved,
-        posture,
-        allowed,
-        required || local,
-        &signers,
-    )?;
-    Ok((repo, resolved.commit))
+    let receipt = gitops::verify_git_object_trust(&repo, &resolved, posture, allowed, required || local, &signers)?;
+    Ok((repo, resolved.commit, receipt.into_proof()))
 }
 /// `HW-PARITY-006` (`P1-3`/`P1-4`): an unsigned `state_sha256` path package is admitted only after
 /// full source admission, under `permissive`, with no signer required or configured for its
@@ -816,6 +831,97 @@ fn skill_tree(repo: &Path, commit: &str, directory: &str) -> Result<BTreeMap<Str
     let tree = gitops::tree_files(repo, commit, directory)?.into_iter();
     Ok(tree.map(|(p, (bytes, executable))| (p.to_string(), SkillFile { bytes, executable, symlink: false })).collect())
 }
+fn skill_hash(files: &BTreeMap<String, SkillFile>) -> Result<String, ProfileError> {
+    Ok(tree_hash(&files.iter().map(|(p, f)| (p.clone(), f.bytes.clone())).collect(), 2)?)
+}
+fn runtime_grant(input: &SkillExecInput, repo: &Path, cm: &LockMember, member: &LockMember) -> Result<Option<Value>, ProfileError> {
+    let files = gitops::tree_files(repo, &cm.commit, &cm.directory)?;
+    let ctx = files.get(&RepoRelPath::parse("agent-context.json")?).ok_or(ProfileError::Invalid("agent-context.json missing"))?;
+    let manifest = json_ccj::parse(&ctx.0)?;
+    if manifest.get("name").and_then(Value::as_str) != Some(cm.name.as_str()) { return Ok(None); }
+    let Some(req) = manifest.get("requires").and_then(|v| v.get("skills")).and_then(|v| v.get(&input.skill)) else { return Ok(None) };
+    let grant = SkillRequirement::parse(req)?;
+    let binds = match req.get("git").and_then(Value::as_str) {
+        None | Some("self") => cm.source == member.source && cm.commit == member.commit,
+        Some(url) => SourceId::parse(url)?.as_str() == member.source,
+    };
+    let allows = grant.mode == SkillInstallMode::Runtime && (grant.commands.is_empty() || grant.commands.contains(&input.command));
+    Ok((binds && allows && req.get("directory").and_then(Value::as_str).unwrap_or("") == member.directory).then(|| req.clone()))
+}
+/// Only a request derived from two verified objects owns a live staging directory.
+pub struct BoundSkillRuntimeRequest {
+    request: SkillRuntimeExecRequest,
+    stage: Option<tempfile::TempDir>,
+    tree_hash: String,
+}
+impl BoundSkillRuntimeRequest {
+    pub fn unverified(request: SkillRuntimeExecRequest) -> Self {
+        Self { request, stage: None, tree_hash: String::new() }
+    }
+    pub(crate) fn request(&self) -> &SkillRuntimeExecRequest { &self.request }
+    pub fn verified(&self) -> bool { self.stage.is_some() }
+    fn from_locked(
+        input: &SkillExecInput, (cm, consumer): (&LockMember, &VerifiedObjectProof),
+        (member, skill): (&LockMember, &VerifiedObjectProof),
+    ) -> Result<Self, ProfileError> {
+        if !consumer.matches(&cm.source, &cm.commit) || !skill.matches(&member.source, &member.commit)
+            || cm.kind != "context" || member.kind != "skill" || member.name != input.skill
+            || !member.required_by.contains(&cm.name) || runtime_grant(input, consumer.repo(), cm, member)?.is_none() {
+            return Err(CoreError::SignerNotAuthorized.into());
+        }
+        let files = skill_tree(skill.repo(), &member.commit, &member.directory)?;
+        let mut request = Self::derive(input, &files)?;
+        let stage = tempfile::Builder::new().prefix("haligward-skill-").tempdir_in(fs::canonicalize(std::env::temp_dir())?)?;
+        for (path, file) in &files {
+            atomic_write(&stage.path().join(path), &file.bytes)?;
+        }
+        request.skill_root = stage.path().to_str().ok_or(ProfileError::Invalid("stage path"))?.into();
+        if !request.script.is_empty() {
+            let bytes = read_file(&stage.path().join(&request.script))?;
+            if files.get(&request.script).is_none_or(|f| f.bytes != bytes) {
+                return Err(CoreError::PublicationPreimageMismatch.into());
+            }
+            request.script_sha256 = sha256_hex(&bytes);
+        }
+        Ok(Self { request, stage: Some(stage), tree_hash: skill_hash(&files)? })
+    }
+    fn derive(input: &SkillExecInput, files: &BTreeMap<String, SkillFile>) -> Result<SkillRuntimeExecRequest, ProfileError> {
+        let (_, spec) = skill_declaration(files, Some(&input.skill))?;
+        let command = spec.commands.iter().find(|c| c.name == input.command);
+        let kind = &command.ok_or(ProfileError::Invalid("skill does not declare the command"))?.kind;
+        let (mode, interpreter, script) = match kind {
+            SkillCommandKind::Script { unix: Some(path), policy: Some(SkillInterpreter::Python3V1), .. } => {
+                (SkillMode::ScriptV1, RuntimeInterpreter::Python3V1, path.as_str())
+            }
+            SkillCommandKind::Script { unix: Some(path), policy: Some(SkillInterpreter::ShV1), .. } => {
+                (SkillMode::ScriptV1, RuntimeInterpreter::ShV1, path.as_str())
+            }
+            // Phase 1 advertises no driver, so core refuses these at admission (`HW-PROV-012`).
+            SkillCommandKind::Compiled { driver: CompiledDriver::CargoV1 } => (SkillMode::BuildCargoV1, RuntimeInterpreter::ShV1, ""),
+            SkillCommandKind::Compiled { .. } => (SkillMode::BuildGoV1, RuntimeInterpreter::ShV1, ""),
+            _ => {
+                let detail = "only script-worker-v1 python3-v1/sh-v1 commands are executable";
+                return Err(refusal(CoreError::UnsupportedExecutableSkill, detail));
+            }
+        };
+        let declared = spec.capabilities.map_or_else(|| SkillCapabilities::parse(&json!({})), Ok)?;
+        Ok(SkillRuntimeExecRequest {
+            mode,
+            interpreter,
+            interpreter_path: String::new(),
+            skill_root: String::new(),
+            script: script.into(),
+            script_sha256: String::new(),
+            args: input.args.clone(),
+            cwd: input.cwd.clone(),
+            project_root: input.project_root.clone(),
+            env: input.env.clone(),
+            capabilities: RuntimeCapabilities::from_declared(declared),
+            timeout_seconds: input.timeout_seconds,
+            max_output_bytes: input.max_output_bytes,
+        })
+    }
+}
 /// `HW-SKILL-001/004`: the one declaration of a skill tree, shared by install, exec and `skill
 /// check`. A named skill's manifest `name` must match first; then every declaration file present
 /// must parse; `agent-skill.json` beside `csk-skill.json` is ambiguous; and a co-present
@@ -845,6 +951,8 @@ fn admit_runtime(
     loaded: Option<&LoadedConfig>,
     spec: &SkillRuntimeSpec,
     req: &SkillRequirement,
+    member: &Pin<'_>,
+    consumer: &Pin<'_>,
 ) -> Result<(), ProfileError> {
     let caps = match store.map(|s| {
         let runner = ProviderRunner::new(s.clone());
@@ -865,11 +973,11 @@ fn admit_runtime(
                 .any(|c| matches!(c.kind, SkillCommandKind::Compiled { .. }));
             core::check_skill_inert(has_commands, has_driver)
                 .map_err(|e| refusal(e, OPT_IN))?;
-            let absent = core::evaluate_skill_admission(SkillRuntimeMode::ScriptV1, ObservationKind::Absent, 0, true);
+            let absent = core::evaluate_skill_admission(SkillRuntimeMode::ScriptV1, ObservationKind::Absent, 0, false);
             return absent.map_err(|e| refusal(e, OPT_IN));
         }
     };
-    let advertised = caps.advertised_mask()?;
+    let advertised = haligward_core::skill_support_mask_bits(caps.advertised_mask()?);
     for command in spec.commands.iter().filter(|c| req.commands.is_empty() || req.commands.contains(&c.name)) {
         let mode = match &command.kind {
             SkillCommandKind::Script { .. } => SkillRuntimeMode::ScriptV1,
@@ -877,13 +985,19 @@ fn admit_runtime(
             SkillCommandKind::Compiled { .. } => SkillRuntimeMode::BuildGoV1,
             SkillCommandKind::System { .. } => SkillRuntimeMode::Inert,
         };
-        core::evaluate_skill_admission(mode, ObservationKind::Present, advertised, true).map_err(|e| {
-            refusal(e, format!("command '{}' needs a mode providers.skill_runtime does not advertise", command.name))
+        let verified = member.verified() && consumer.verified();
+        core::evaluate_skill_admission(mode, ObservationKind::Present, advertised, verified).map_err(|e| match e {
+            CoreError::SignerNotAuthorized => ProfileError::Core(e),
+            _ => refusal(e, format!("command '{}' needs a mode providers.skill_runtime does not advertise", command.name)),
         })?;
     }
     Ok(())
 }
+struct ExternalSource {
+    source: SourceId, commit: String, repo: PathBuf, raw: String, proof: Option<VerifiedObjectProof>,
+}
 struct Pin<'a> {
+    proof: Option<&'a VerifiedObjectProof>,
     directory: &'a str,
     source: &'a SourceId,
     commit: &'a str,
@@ -891,7 +1005,20 @@ struct Pin<'a> {
     /// The clone URL or path as written, a revocation identity beside the canonical source.
     raw: &'a str,
 }
+impl Pin<'_> {
+    fn verified(&self) -> bool { self.proof.is_some_and(|p| p.matches(self.source.as_str(), self.commit)) }
+}
 impl Closure<'_> {
+    fn admit_pin(&mut self, source: &SourceId, commit: &str) -> Result<(), ProfileError> {
+        let (src, rev) = (self.ids.intern(source.as_str()), self.ids.intern(commit));
+        let (root_src, root_rev) = self.root_pin;
+        let nodes = (self.members.len() + self.active.len() + 1) as u32;
+        core::admit_member_pin(src == root_src, root_src, root_rev, src, rev, nodes, self.edges)?;
+        if src != root_src && let Some(first) = self.pins.insert(src, rev) {
+            core::admit_same_repo_edge(src, first, src, rev)?;
+        }
+        Ok(())
+    }
     fn visit(
         &mut self,
         home: &Path,
@@ -919,9 +1046,12 @@ impl Closure<'_> {
                     .as_object()
                     .ok_or(ProfileError::Invalid("requires"))?
                 {
-                    let (source, commit, repo, raw) = self.resolve_child(home, &name, &pin, child, declaration)?;
+                    let external = self.resolve_child(home, &name, &pin, child, declaration)?;
                     let directory = declaration.get("directory").and_then(Value::as_str).unwrap_or("");
-                    let child_pin = Pin { directory, source: &source, commit: &commit, repo: &repo, raw: &raw };
+                    let child_pin = match &external {
+                        Some(e) => Pin { directory, source: &e.source, commit: &e.commit, repo: &e.repo, raw: &e.raw, proof: e.proof.as_ref() },
+                        None => Pin { directory, ..pin },
+                    };
                     match family.as_str() {
                         "contexts" => {
                             if let Some(weight) = declaration.get("weight") {
@@ -930,7 +1060,7 @@ impl Closure<'_> {
                             }
                             self.visit(home, Some(child), child_pin, Some(&name))?;
                         }
-                        "skills" => self.skill(child, child_pin, &name, declaration)?,
+                        "skills" => self.skill(child, child_pin, &name, declaration, &pin)?,
                         _ => self.mcp(child, child_pin, &name)?,
                     }
                 }
@@ -950,15 +1080,7 @@ impl Closure<'_> {
             }
             self.edges += u32::from(consumer.is_some());
         }
-        core::admit_member_pin(
-            source == &self.source,
-            0,
-            0,
-            u64::from(source != &self.source),
-            u64::from(commit != self.commit),
-            (self.members.len() + self.active.len() + 1) as u32,
-            self.edges,
-        )?;
+        self.admit_pin(source, commit)?;
         let Some(member) = expected_name.and_then(|e| self.members.get_mut(&format!("context:{e}"))) else {
             return Ok(None);
         };
@@ -975,7 +1097,7 @@ impl Closure<'_> {
     /// One context package read, validated, revocation-checked and locked. An empty commit is an
     /// unsigned `state_sha256` path package rooted at `repo` (`P1-3`).
     fn read_context(&self, expected_name: Option<&str>, pin: &Pin<'_>, consumer: Option<&str>) -> Result<Member, ProfileError> {
-        let Pin { directory, source, commit, repo, raw: clone_url } = *pin;
+        let Pin { directory, source, commit, repo, raw: clone_url, .. } = *pin;
         let files: BTreeMap<_, _> = if commit.is_empty() {
             if !directory.is_empty() {
                 RepoRelPath::parse(directory)?;
@@ -1025,15 +1147,15 @@ impl Closure<'_> {
     }
     /// The pin of one `requires` entry: a relative selector (a SemVer range included) must name
     /// the parent's own commit; an external one is opened under full source trust.
-    fn resolve_child(&self, home: &Path, parent: &str, pin: &Pin<'_>, child: &str, declaration: &Value) -> Result<(SourceId, String, PathBuf, String), ProfileError> {
+    fn resolve_child(&self, home: &Path, parent: &str, pin: &Pin<'_>, child: &str, declaration: &Value) -> Result<Option<ExternalSource>, ProfileError> {
         let same = declaration.get("git").and_then(Value::as_str).is_none_or(|s| s == "self");
         let reference = declared_reference(declaration)?;
         if !same {
             let url = value_string(declaration, "git", "requires declaration")?;
             let id = SourceId::parse(url)?;
             let reference = reference.ok_or(ProfileError::Invalid("explicit revision, tag or range required"))?;
-            let (repo, commit) = open_source(home, url, &id, &reference, &self.request.config)?;
-            return Ok((id, commit, repo, url.to_owned()));
+            let (repo, commit, proof) = open_source(home, url, &id, &reference, &self.request.config)?;
+            return Ok(Some(ExternalSource { source: id, commit, repo, raw: url.into(), proof }));
         }
         if pin.commit.is_empty() {
             return Err(ProfileError::Detail(format!(
@@ -1045,7 +1167,7 @@ impl Closure<'_> {
         {
             return Err(CoreError::SameRepoCommitMismatch.into());
         }
-        Ok((pin.source.clone(), pin.commit.to_owned(), pin.repo.to_owned(), pin.raw.to_owned()))
+        Ok(None)
     }
     fn skill(
         &mut self,
@@ -1053,19 +1175,12 @@ impl Closure<'_> {
         pin: Pin<'_>,
         consumer: &str,
         declaration: &Value,
+        parent: &Pin<'_>,
     ) -> Result<(), ProfileError> {
         ProfileId::parse(name)?;
-        let Pin { directory, source, commit, repo, raw: clone_url } = pin;
+        let Pin { directory, source, commit, repo, raw: clone_url, .. } = pin;
         self.edges += 1;
-        core::admit_member_pin(
-            source == &self.source,
-            0,
-            0,
-            u64::from(source != &self.source),
-            u64::from(commit != self.commit),
-            (self.members.len() + self.active.len() + 1) as u32,
-            self.edges,
-        )?;
+        self.admit_pin(source, commit)?;
         let files = skill_tree(repo, commit, directory)?;
         let (raw, spec) = skill_declaration(&files, Some(name))?;
         // `HW-PARITY-006` (`P1-10`): a skill-to-skill dependency is never silently dropped.
@@ -1080,7 +1195,7 @@ impl Closure<'_> {
             )));
         }
         if requirement.mode == SkillInstallMode::Runtime || !requirement.commands.is_empty() {
-            admit_runtime(self.store, self.loaded, &spec, &requirement)?;
+            admit_runtime(self.store, self.loaded, &spec, &requirement, &pin, parent)?;
         }
         self.diags.extend(spec.command_diags(name, requirement.mode));
         let filter = SkillFilter {
@@ -1181,17 +1296,9 @@ impl Closure<'_> {
     /// member whose tree is stored for the native writers; allowlist and revocations apply first.
     fn mcp(&mut self, name: &str, pin: Pin<'_>, consumer: &str) -> Result<(), ProfileError> {
         ProfileId::parse(name)?;
-        let Pin { directory, source, commit, repo, raw: clone_url } = pin;
+        let Pin { directory, source, commit, repo, raw: clone_url, .. } = pin;
         self.edges += 1;
-        core::admit_member_pin(
-            source == &self.source,
-            0,
-            0,
-            u64::from(source != &self.source),
-            u64::from(commit != self.commit),
-            (self.members.len() + self.active.len() + 1) as u32,
-            self.edges,
-        )?;
+        self.admit_pin(source, commit)?;
         let config = self.request.config.raw();
         let allowlist: Vec<_> = config
             .pointer("/environments/mcp_package_allowlist")
@@ -1369,18 +1476,22 @@ impl ProfileManager {
         self.install_profile_inner(req, Some((allow_replace, confirmed)), Some(loaded))
     }
     fn install_profile_inner(
-        &self,
-        mut req: InstallRequest,
-        replace_gate: Option<(bool, bool)>,
-        loaded: Option<&LoadedConfig>,
+        &self, req: InstallRequest, replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>,
     ) -> Result<InstallReport, ProfileError> {
-        let _guard = self.guard()?;
+        let guard = self.guard()?;
         self.recover()?;
+        self.install_profile_guarded(guard, req, replace_gate, loaded)
+    }
+    fn install_profile_guarded(
+        &self, _guard: nix::fcntl::Flock<File>, mut req: InstallRequest,
+        replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>,
+    ) -> Result<InstallReport, ProfileError> {
         if loaded.is_none() {
             req.config = effective_profile_config(&req.config)?;
         }
-        let initial_state = if !req.name.is_empty() {
-            let name = ProfileId::parse(&req.name)?;
+        let mask = req.enabled_mask;
+        let snapshot = |raw: &str| -> Result<_, ProfileError> {
+            let name = ProfileId::parse(raw)?;
             if let Some((allow_replace, confirmed)) = replace_gate {
                 let existing = self.home.join("profiles").join(name.as_str());
                 reject_symlinks(&existing)?;
@@ -1396,24 +1507,25 @@ impl ProfileManager {
                 }
             }
             // Validate LIVE surfaces before staging; runtime entries are never read.
-            let targets = self.publication_targets(name.as_str(), req.enabled_mask, None)?;
+            let targets = self.publication_targets(name.as_str(), mask, None)?;
             let preimages = self.preimages(&targets)?;
-            Some((targets, preimages))
-        } else {
-            None
+            Ok((targets, preimages))
         };
+        let initial_state = (!req.name.is_empty()).then(|| snapshot(&req.name)).transpose()?;
         let source = SourceId::parse(&req.source_id)?;
-        let (repo, commit) = if gitops::is_local_source(&req.source) && path_admitted(&req.config, &source)? {
-            (fs::canonicalize(&req.source)?, String::new())
+        let (repo, commit, proof) = if gitops::is_local_source(&req.source) && path_admitted(&req.config, &source)? {
+            (fs::canonicalize(&req.source)?, String::new(), None)
         } else {
             open_source(&self.home, &req.source, &source, &req.ref_spec, &req.config)?
         };
+        let mut ids = context::StringInterner::default();
+        let root_pin = (ids.intern(source.as_str()), ids.intern(&commit));
         let mut closure = Closure {
             request: &req,
             store: self.store.as_ref(),
             loaded,
-            source: source.clone(),
-            commit: commit.clone(),
+            ids, root_pin,
+            pins: BTreeMap::new(),
             members: BTreeMap::new(),
             active: BTreeSet::new(),
             edges: 0,
@@ -1425,6 +1537,7 @@ impl ProfileManager {
             &self.home,
             None,
             Pin {
+                proof: proof.as_ref(),
                 directory: &req.directory,
                 source: &source,
                 commit: &commit,
@@ -1443,28 +1556,9 @@ impl ProfileManager {
         if req.name.is_empty() {
             req.name = root_pkg.clone();
         }
-        let (mut targets, initial_preimages) = match initial_state {
+        let (mut targets, mut initial_preimages) = match initial_state {
             Some(state) => state,
-            None => {
-                let name = ProfileId::parse(&req.name)?;
-                if let Some((allow_replace, confirmed)) = replace_gate {
-                    let existing = self.home.join("profiles").join(name.as_str());
-                    reject_symlinks(&existing)?;
-                    if existing.try_exists()? {
-                        if !allow_replace {
-                            return Err(ProfileError::Invalid(
-                                "profile already exists; pass --replace --confirm",
-                            ));
-                        }
-                        if !confirmed {
-                            return Err(ProfileError::ConfirmationRequired);
-                        }
-                    }
-                }
-                let targets = self.publication_targets(name.as_str(), req.enabled_mask, None)?;
-                let preimages = self.preimages(&targets)?;
-                (targets, preimages)
-            }
+            None => snapshot(&req.name)?,
         };
         core::check_closure_budget(closure_members.len() as u32, closure_edges)?;
         let precedence: Precedence = req
@@ -1577,16 +1671,11 @@ impl ProfileManager {
             .collect::<Result<Vec<_>, _>>()?;
         let (mcp, mcp_targets) = self.stage_mcp(&req.name, &req.config, req.enabled_mask, &servers, &stage)?;
         let mut planned = self.publication_targets(&req.name, req.enabled_mask, Some(&stage))?;
-        for (path, source) in mcp_targets {
-            planned.insert(
-                sha256_hex(path.as_bytes()),
-                PublicationTarget {
-                    path,
-                    source: Some(source),
-                    link: false,
-                    staged_hash: None,
-                },
-            );
+        for (path, source, before) in mcp_targets {
+            let key = sha256_hex(path.as_bytes());
+            core::begin_publication(true, initial_preimages.get(&key).is_none_or(|old| *old == before))?;
+            initial_preimages.insert(key.clone(), before);
+            planned.insert(key, PublicationTarget { path, source: Some(source), link: false, staged_hash: None });
         }
         for (key, target) in planned {
             if !targets.contains_key(&key)
@@ -1597,22 +1686,8 @@ impl ProfileManager {
             }
             targets.insert(key, target);
         }
-        let mut folded = BTreeMap::new();
-        for target in targets.values() {
-            if let Some(previous) = folded.insert(target.path.to_lowercase(), &target.path)
-                && previous != &target.path
-            {
-                return Err(ProfileError::Invalid(
-                    "managed surface case-fold collision refused",
-                ));
-            }
-        }
-        let mut preimages = self.preimages(&targets)?;
-        for (key, value) in initial_preimages {
-            core::begin_publication(true, preimages.get(&key) == Some(&value))?;
-            preimages.insert(key, value);
-        }
-        self.publish(&req.name, req.enabled_mask, targets, preimages)?;
+        let admission = self.admit_publication(PublicationOp::Install, &req.name, mask, targets, initial_preimages)?;
+        self.publish(admission)?;
         Ok(InstallReport {
             name: req.name,
             lock,
@@ -1623,11 +1698,16 @@ impl ProfileManager {
             mcp,
         })
     }
-    /// `HW-CORE-011`/`HW-SKILL-005`: runs one declared command of an installed skill. Authority is
+    pub fn exec_skill_command(&self, input: &SkillExecInput) -> Result<SkillRuntimeExecResponse, ProfileError> {
+        let bound = self.prepare_skill_runtime_exec(input)?;
+        let store = self.store.as_ref().ok_or_else(|| refusal(CoreError::UnsupportedExecutableSkill, OPT_IN))?;
+        ProviderRunner::new(store.clone()).skill_runtime_exec(&bound, None).map_err(shell)
+    }
+    /// `HW-CORE-011`/`HW-SKILL-005`: prepares one declared command of an installed skill. Authority is
     /// the hash-verified lock, a locked consumer's `mode: "runtime"` grant read from its locked Git
     /// tree (never mutable `metadata.stores`), and strict cryptographic source trust (never bypassed
     /// by permissive posture) re-verified at the locked commit or its bound signed tag.
-    pub fn exec_skill_command(&self, input: &SkillExecInput) -> Result<SkillRuntimeExecResponse, ProfileError> {
+    pub fn prepare_skill_runtime_exec(&self, input: &SkillExecInput) -> Result<BoundSkillRuntimeRequest, ProfileError> {
         let store = self.store.as_ref().ok_or_else(|| refusal(CoreError::UnsupportedExecutableSkill, OPT_IN))?;
         let (lock, metadata) = self.load(&input.profile)?;
         let locked = lock.members.iter().find(|m| m.kind == "skill" && m.name == input.skill);
@@ -1646,42 +1726,26 @@ impl ProfileManager {
             gitops::verify_cached_origin(&repo, &src)?;
             Ok((src, repo))
         };
-        let verify_exec_trust = |repo: &Path, src: &SourceId, commit: &str, refs: &[&str]| -> bool {
-            trust(&config, src).is_ok_and(|(_, allowed, _, signers)| {
-                refs.iter().any(|reference| {
-                    gitops::resolve_reference(repo, reference).is_ok_and(|resolved| {
-                        resolved.commit == commit
-                            && gitops::verify_git_object_trust(repo, &resolved, Posture::Hardened, allowed, true, &signers).is_ok()
-                    })
-                })
+        let verify = |repo: &Path, src: &SourceId, commit: &str, refs: &[&str]| {
+            let (_, allowed, _, signers) = trust(&config, src).ok()?;
+            refs.iter().find_map(|reference| {
+                let resolved = gitops::resolve_reference(repo, reference).ok()?;
+                if resolved.commit != commit { return None; }
+                gitops::verify_git_object_trust(repo, &resolved, Posture::Hardened, allowed, true, &signers).ok()?.into_proof()
             })
         };
-        let (mut granted, mut consumer_verified, mut skill_tags) = (false, false, Vec::<String>::new());
+        let (mut granted, mut consumer_proof, mut skill_tags) = (false, None, Vec::new());
         for consumer in &member.required_by {
             let cm = lock.members.iter().find(|m| m.kind == "context" && m.name == *consumer)
                 .ok_or(ProfileError::Invalid("context member missing from lock"))?;
             let (csrc, crepo) = member_repo(cm)?;
-            let cfiles = gitops::tree_files(&crepo, &cm.commit, &cm.directory)?;
-            let ctx_path = RepoRelPath::parse("agent-context.json")?;
-            let raw_ctx = cfiles.get(&ctx_path).ok_or(ProfileError::Invalid("agent-context.json missing"))?;
-            let manifest = json_ccj::parse(&raw_ctx.0)?;
-            let Some(req_val) = manifest.pointer(&format!("/requires/skills/{}", input.skill)) else { continue };
-            let grant = SkillRequirement::parse(req_val)?;
-            let git = req_val.get("git").and_then(Value::as_str);
-            let dir = req_val.get("directory").and_then(Value::as_str).unwrap_or("");
-            let binds = if git.is_none() || git == Some("self") {
-                cm.source == member.source && cm.commit == member.commit && dir == member.directory
-            } else {
-                git.and_then(|g| SourceId::parse(g).ok()).is_some_and(|s| s.as_str() == member.source) && dir == member.directory
-            };
-            if binds && grant.mode == SkillInstallMode::Runtime && (grant.commands.is_empty() || grant.commands.contains(&input.command)) {
-                granted = true;
-                let mut crefs = vec![cm.commit.as_str()];
-                if cm.source == metadata.source_id { crefs.push(metadata.ref_spec.as_str()); }
-                if verify_exec_trust(&crepo, &csrc, &cm.commit, &crefs) {
-                    consumer_verified = true;
-                    if let Some(tag) = req_val.get("tag").and_then(Value::as_str) { skill_tags.push(tag.to_owned()); }
-                }
+            let Some(grant) = runtime_grant(input, &crepo, cm, member)? else { continue };
+            granted = true;
+            let mut crefs = vec![cm.commit.as_str()];
+            if cm.source == metadata.source_id { crefs.push(metadata.ref_spec.as_str()); }
+            if let Some(proof) = verify(&crepo, &csrc, &cm.commit, &crefs) {
+                consumer_proof = Some((cm, proof));
+                if let Some(tag) = grant.get("tag").and_then(Value::as_str) { skill_tags.push(tag.to_owned()); }
             }
         }
         if !granted {
@@ -1692,49 +1756,26 @@ impl ProfileManager {
         let mut refs: Vec<&str> = vec![member.commit.as_str()];
         if member.source == metadata.source_id { refs.push(metadata.ref_spec.as_str()); }
         refs.extend(skill_tags.iter().map(String::as_str));
-        let verified = consumer_verified && verify_exec_trust(&repo, &source, &member.commit, &refs);
-        let files = skill_tree(&repo, &member.commit, &member.directory)?;
-        let whole: BTreeMap<_, _> = files.iter().map(|(p, f)| (p.clone(), f.bytes.clone())).collect();
-        check_member_revoked(&config, member, Some(&metadata), &raws, &[tree_hash(&whole, 2)?])?;
-        let (_, spec) = skill_declaration(&files, Some(&input.skill))?;
-        let command = spec.commands.iter().find(|c| c.name == input.command);
-        let kind = &command.ok_or(ProfileError::Invalid("skill does not declare the command"))?.kind;
-        let (mode, interpreter, script) = match kind {
-            SkillCommandKind::Script { unix: Some(path), policy: Some(SkillInterpreter::Python3V1), .. } => {
-                (SkillMode::ScriptV1, RuntimeInterpreter::Python3V1, path.as_str())
+        let proof = verify(&repo, &source, &member.commit, &refs);
+        let mut bound = match (consumer_proof, proof) {
+            (Some((cm, consumer)), Some(skill)) => {
+                BoundSkillRuntimeRequest::from_locked(input, (cm, &consumer), (member, &skill))?
             }
-            SkillCommandKind::Script { unix: Some(path), policy: Some(SkillInterpreter::ShV1), .. } => {
-                (SkillMode::ScriptV1, RuntimeInterpreter::ShV1, path.as_str())
-            }
-            // Phase 1 advertises no driver, so core refuses these at admission (`HW-PROV-012`).
-            SkillCommandKind::Compiled { driver: CompiledDriver::CargoV1 } => (SkillMode::BuildCargoV1, RuntimeInterpreter::ShV1, ""),
-            SkillCommandKind::Compiled { .. } => (SkillMode::BuildGoV1, RuntimeInterpreter::ShV1, ""),
             _ => {
-                let detail = "only script-worker-v1 python3-v1/sh-v1 commands are executable";
-                return Err(refusal(CoreError::UnsupportedExecutableSkill, detail));
+                let files = skill_tree(&repo, &member.commit, &member.directory)?;
+                let request = BoundSkillRuntimeRequest::derive(input, &files)?;
+                let mut denied = BoundSkillRuntimeRequest::unverified(request);
+                denied.tree_hash = skill_hash(&files)?;
+                denied
             }
         };
-        let stage = tempfile::Builder::new().prefix("haligward-skill-").tempdir()?;
-        for (path, file) in &files {
-            atomic_write(&stage.path().join(path), &file.bytes)?;
+        check_member_revoked(&config, member, Some(&metadata), &raws, std::slice::from_ref(&bound.tree_hash))?;
+        // Preserve the preparing store's pin as a constraint. The runner still resolves its own live pin.
+        let key = format!("/script_interpreters/{}", bound.request.interpreter.id());
+        if let Some(pin) = config.raw().pointer(&key).and_then(Value::as_str) {
+            bound.request.interpreter_path = pin.into();
         }
-        let declared = spec.capabilities.clone().map_or_else(|| SkillCapabilities::parse(&json!({})), Ok)?;
-        let request = SkillRuntimeExecRequest {
-            mode,
-            interpreter,
-            interpreter_path: String::new(),
-            skill_root: stage.path().to_str().ok_or(ProfileError::Invalid("stage path"))?.into(),
-            script: script.into(),
-            script_sha256: files.get(script).map(|f| sha256_hex(&f.bytes)).unwrap_or_default(),
-            args: input.args.clone(),
-            cwd: input.cwd.clone(),
-            project_root: input.project_root.clone(),
-            env: input.env.clone(),
-            capabilities: RuntimeCapabilities::from_declared(declared),
-            timeout_seconds: input.timeout_seconds,
-            max_output_bytes: input.max_output_bytes,
-        };
-        ProviderRunner::new(store.clone()).skill_runtime_exec(&request, verified, None).map_err(shell)
+        Ok(bound)
     }
     fn store(&self, files: &BTreeMap<String, Vec<u8>>) -> Result<String, ProfileError> {
         let digest = tree_hash(files, 2)?;
@@ -1989,9 +2030,9 @@ impl ProfileManager {
     }
     /// `HW-PARITY-005`: stdio `requires.mcp` servers planned against the live homes and ownership
     /// records and staged for the same journaled publication, so S4, the allowlist and foreign
-    /// conflicts refuse before anything is published. Returns rows and `(target, source)` paths.
+    /// conflicts refuse before anything is published. Returns rows and `(target, source, preimage)` paths.
     #[allow(clippy::type_complexity)]
-    fn stage_mcp(&self, name: &str, config: &MachineConfig, mask: u32, servers: &[McpServerSpec], stage: &Path) -> Result<(Vec<McpRow>, Vec<(String, String)>), ProfileError> {
+    fn stage_mcp(&self, name: &str, config: &MachineConfig, mask: u32, servers: &[McpServerSpec], stage: &Path) -> Result<(Vec<McpRow>, Vec<StagedMcpTarget>), ProfileError> {
         if servers.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -2002,7 +2043,7 @@ impl ProfileManager {
         let relative = |path: &Path, base: &Path| -> Result<String, ProfileError> {
             Ok(path.strip_prefix(base).ok().and_then(Path::to_str).ok_or(ProfileError::Invalid("MCP target path"))?.to_owned())
         };
-        let targets = staged.iter().map(|(live, dest)| Ok((relative(live, &self.home)?, relative(dest, stage)?)));
+        let targets = staged.into_iter().map(|(live, dest, before)| Ok((relative(&live, &self.home)?, relative(&dest, stage)?, before)));
         Ok((report.rows, targets.collect::<Result<_, ProfileError>>()?))
     }
     /// `profile mcp status|install|repair`: the locked `mcp` members of an installed profile, each
@@ -2356,13 +2397,44 @@ impl ProfileManager {
         }
         Ok(skills)
     }
+    /// A legacy tier is eligible only when selected before locking and still unshadowed after recovery.
+    pub fn sync_profile_effective(
+        &self, name: &str, ref_override: Option<String>, loaded: &LoadedConfig,
+        enabled_mask: u32, legacy_source_home: Option<&Path>,
+    ) -> Result<InstallReport, ProfileError> {
+        ProfileId::parse(name)?;
+        let guard = self.guard()?;
+        self.recover()?;
+        let present_here = |kind: &str| -> Result<bool, ProfileError> {
+            let path = self.home.join(kind).join(name);
+            reject_symlinks(&path)?;
+            Ok(path.try_exists()?)
+        };
+        let saved = match legacy_source_home {
+            Some(home) if !present_here("profiles")? && !present_here("environments")? => {
+                Self::new(home).saved_install_inputs(name)?
+            }
+            _ => self.saved_install_inputs(name)?,
+        };
+        let (source, source_id) = source_identity(&saved.source)?;
+        let ref_spec = ref_override.unwrap_or(saved.ref_spec);
+        if ref_spec.is_empty() {
+            return Err(ProfileError::Invalid("legacy range profile requires explicit --revision or --tag"));
+        }
+        self.install_profile_guarded(guard, InstallRequest {
+            name: name.into(), source, source_id: source_id.into(), ref_spec, directory: saved.directory,
+            config: loaded.effective.clone(), enabled_mask,
+        }, None, Some(loaded))
+    }
     pub fn sync_profile(
         &self,
         name: &str,
         config: MachineConfig,
     ) -> Result<InstallReport, ProfileError> {
+        let guard = self.guard()?;
+        self.recover()?;
         let (_, m) = self.load(name)?;
-        self.install_profile(InstallRequest {
+        self.install_profile_guarded(guard, InstallRequest {
             name: m.name,
             source: m.source,
             source_id: m.source_id,
@@ -2370,7 +2442,7 @@ impl ProfileManager {
             directory: m.directory,
             enabled_mask: m.enabled_mask,
             config,
-        })
+        }, None, None)
     }
     pub fn list_profiles(&self) -> Result<Vec<String>, ProfileError> {
         let root = self.home.join("profiles");
@@ -2427,7 +2499,8 @@ impl ProfileManager {
         let targets = self.publication_targets(name, metadata.enabled_mask, None)?;
         let preimages = self.preimages(&targets)?;
         private_dir(&self.home.join(".publication"))?;
-        self.publish(name, metadata.enabled_mask, targets, preimages)?;
+        let admission = self.admit_publication(PublicationOp::Remove, name, metadata.enabled_mask, targets, preimages)?;
+        self.publish(admission)?;
         let _ = fs::remove_dir(self.home.join("profiles").join(name));
         let _ = sync_dir(&self.home.join("profiles"));
         Ok(())
@@ -2711,6 +2784,14 @@ struct Journal {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     atomic_noreplace: bool,
 }
+type StagedMcpTarget = (String, String, Option<String>);
+enum PublicationOp { Install, Remove }
+struct PublicationAdmission {
+    op: PublicationOp,
+    journal: Journal,
+    staged: core::StagedPublication,
+    #[cfg(test)] hook: tests::PublishHook,
+}
 impl ProfileManager {
     /// Live managed surfaces and passthrough links (removed unless republished) plus, with a
     /// `stage`, every staged entry: context, marker, Claude settings, seeds, skills and links.
@@ -2752,13 +2833,7 @@ impl ProfileManager {
         } else {
             BTreeSet::new()
         };
-        let parsed_mask = core::parse_harness_mask(mask)?;
-        for h in homes::CATALOG {
-            match core::harness_effect_allowed(parsed_mask, h) {
-                Ok(()) => {}
-                Err(CoreError::HarnessDisabled) => continue,
-                Err(e) => return Err(e.into()),
-            }
+        for h in enabled_harnesses(mask)? {
             let harness = h.canonical();
             let base = format!("environments/{name}/{harness}");
             let home = self.home.join(&base);
@@ -2823,13 +2898,14 @@ impl ProfileManager {
             .map(|(key, target)| Ok((key.clone(), Self::preimage(&self.home.join(&target.path), target.link)?)))
             .collect()
     }
-    fn publish(
-        &self,
-        name: &str,
-        mask: u32,
-        mut targets: BTreeMap<String, PublicationTarget>,
-        preimages: BTreeMap<String, Option<String>>,
-    ) -> Result<(), ProfileError> {
+    fn admit_publication(
+        &self, op: PublicationOp, name: &str, mask: u32, mut targets: BTreeMap<String, PublicationTarget>,
+        initial: BTreeMap<String, Option<String>>,
+    ) -> Result<PublicationAdmission, ProfileError> {
+        let mut folded = BTreeSet::new();
+        if targets.values().any(|t| !folded.insert(t.path.to_lowercase())) {
+            return Err(ProfileError::Invalid("managed surface case-fold collision refused"));
+        }
         let stage = self.home.join(".publication");
         private_dir(&stage.join("backup"))?;
         private_dir(&stage.join("graveyard"))?;
@@ -2846,39 +2922,44 @@ impl ProfileManager {
         sync_tree(&stage)?;
         for target in targets.values_mut() {
             if let Some(source) = &target.source {
-                target.staged_hash = Self::preimage(&stage.join(source), target.link)?;
+                target.staged_hash = Some(Self::preimage(&stage.join(source), target.link)?
+                    .ok_or(CoreError::PublicationPreimageMismatch)?);
             }
         }
         let parsed_mask = core::parse_harness_mask(mask)?;
-        let staged = core::begin_staged_publication(true, preimages == self.preimages(&targets)?)?;
-        let mut journal = Journal {
-            name: name.into(),
-            enabled_mask: core::harness_mask_bits(parsed_mask),
-            committed: false,
-            preimages,
-            targets,
-            track_touched: true,
-            touched: BTreeSet::new(),
-            atomic_noreplace: true,
+        let preimages = self.preimages(&targets)?;
+        let matched = initial.iter().all(|(key, value)| preimages.get(key) == Some(value));
+        core::begin_publication(true, matched)?;
+        let staged = core::begin_staged_publication(true, matched)?;
+        let journal = Journal {
+            name: name.into(), enabled_mask: core::harness_mask_bits(parsed_mask), committed: false,
+            preimages, targets, track_touched: true, touched: BTreeSet::new(), atomic_noreplace: true,
         };
-        atomic_write(
-            &self.home.join(".publication.json"),
-            &json_ccj::canonical(&journal)?,
-        )?;
+        Ok(PublicationAdmission { op, journal, staged, #[cfg(test)] hook: Default::default() })
+    }
+    fn publish(&self, admission: PublicationAdmission) -> Result<(), ProfileError> {
+        if matches!(admission.op, PublicationOp::Install) != admission.journal.targets.values().any(|t| t.source.is_some()) {
+            return Err(CoreError::PublicationNotAdmitted.into());
+        }
+        self.publish_with_hook(admission)
+    }
+    fn publish_with_hook(&self, admission: PublicationAdmission) -> Result<(), ProfileError> {
+        #[cfg(test)] let hook = admission.hook;
+        let (mut journal, staged) = (admission.journal, admission.staged);
+        let stage = self.home.join(".publication");
+        let journal_path = self.home.join(".publication.json");
+        let atomic_write_journal = |journal: &Journal| {
+            atomic_write_with_sync(&journal_path, &json_ccj::canonical(journal)?, |parent| {
+                #[cfg(test)] if journal.committed { hook.sync_journal()?; }
+                parent.sync()
+            })
+        };
+        atomic_write_journal(&journal)?;
         let result = (|| {
-            let mut all_targets_match = true;
-            for (key, target) in &journal.targets {
-                let path = self.home.join(&target.path);
-                if journal.preimages.get(key) != Some(&Self::preimage(&path, target.link)?) {
-                    all_targets_match = false;
-                    break;
-                }
-            }
-            let phase = core::commit_staged_publication(staged, all_targets_match)?;
-            if phase != PublicationPhase::Committed {
-                return Err(CoreError::PublicationNotAdmitted.into());
-            }
-            let keys: Vec<String> = journal.targets.keys().cloned().collect();
+            #[cfg(test)] hook.before_loop(&self.home)?;
+            let all_targets_match = self.preimages(&journal.targets)? == journal.preimages;
+            if !all_targets_match { return Err(CoreError::PublicationPreimageMismatch.into()); }
+            let keys: Vec<_> = journal.targets.keys().cloned().collect();
             for key in keys {
                 let (path_rel, source, link) = {
                     let target = journal
@@ -2897,10 +2978,7 @@ impl ProfileManager {
                     continue;
                 }
                 journal.touched.insert(key.clone());
-                atomic_write(
-                    &self.home.join(".publication.json"),
-                    &json_ccj::canonical(&journal)?,
-                )?;
+                atomic_write_journal(&journal)?;
                 if live_preimage.is_some() {
                     let backup = stage.join("backup").join(&key);
                     rename_entry(&path, &backup, link)?;
@@ -2910,16 +2988,21 @@ impl ProfileManager {
                 }
                 if let Some(source) = source {
                     rename_entry_noreplace(&stage.join(source), &path, link)?;
+                    #[cfg(test)] hook.renamed(&key)?;
                 }
             }
-            journal.committed = phase == PublicationPhase::Committed;
-            atomic_write(
-                &self.home.join(".publication.json"),
-                &json_ccj::canonical(&journal)?,
-            )?;
+            // A: only a completed swap loop can consume the linear witness.
+            let phase = core::commit_staged_publication(staged, true)?;
+            if phase != PublicationPhase::Committed { return Err(CoreError::PublicationNotAdmitted.into()); }
+            #[cfg(test)] hook.witness(phase)?;
+            // B: after rename a failed directory sync is indeterminate. Recover from disk on either result.
+            journal.committed = true;
+            atomic_write_journal(&journal)?;
+            #[cfg(test)] hook.before_cleanup()?;
             self.recover()
         })();
         if result.is_err() {
+            #[cfg(test)] if hook.before_recovery(&journal_path)? { return result; }
             self.recover()?;
         }
         result
@@ -3088,11 +3171,203 @@ impl ProfileManager {
 mod tests {
     use super::{
         BTreeMap, ContextLock, CoreError, LockMember, MachineConfig, Metadata, ProfileError,
-        ProfileManager, core, enabled_harnesses, glob, glob_valid, json, json_ccj, read_file,
+        ProfileManager, PublicationOp, PublicationTarget, atomic_write, core, enabled_harnesses, glob, glob_valid, json, json_ccj, read_file,
         reject_symlinks,
     };
     use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
 
+    #[test]
+    fn mismatched_runtime_proof_refuses_either_member() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{BoundSkillRuntimeRequest, Posture, SkillExecInput, gitops, parse_public_key, source_identity};
+        use std::process::Command;
+        let dir = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir())?)?;
+        let (repo, key) = (dir.path().join("repo"), dir.path().join("key"));
+        fs::create_dir_all(repo.join("skill"))?;
+        assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f"]).arg(&key).status()?.success());
+        let keys = [parse_public_key(fs::read_to_string(key.with_extension("pub"))?.trim())?];
+        let git = |args: &[&str]| -> std::io::Result<()> {
+            let status = Command::new("git").current_dir(&repo).args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").status()?;
+            assert!(status.success(), "{args:?}");
+            Ok(())
+        };
+        git(&["init", "-q", "--initial-branch=main"])?;
+        git(&["config", "user.name", "Fixture"])?;
+        git(&["config", "user.email", "fixture@example.invalid"])?;
+        git(&["config", "gpg.format", "ssh"])?;
+        git(&["config", "user.signingkey", key.to_str().ok_or("key")?])?;
+        let grant = json!({"schema_version":2,"name":"root","version":"1.0.0",
+            "requires":{"skills":{"tool":{"directory":"skill","mode":"runtime","commands":["run"]}}}});
+        let manifest = json!({"schema_version":8,"name":"tool","capabilities":{},"commands":{"run":
+            {"type":"script","unix_path":"run.sh","execution_policy":"script-worker-v1","interpreter":"sh-v1"}}});
+        fs::write(repo.join("agent-context.json"), serde_json::to_vec(&grant)?)?;
+        fs::write(repo.join("skill/agent-skill.json"), serde_json::to_vec(&manifest)?)?;
+        fs::write(repo.join("skill/run.sh"), "exit 0")?;
+        git(&["add", "."])?;
+        let (raw, source) = source_identity(repo.to_str().ok_or("repo")?)?;
+        let sign = || -> Result<_, Box<dyn std::error::Error>> {
+            git(&["commit", "-q", "--allow-empty", "-S", "-m", "fixture"])?;
+            let cache = gitops::fetch_or_open_repo(&gitops::repo_cache_dir(dir.path(), &source), &raw, &source)?;
+            let head = gitops::resolve_commit(&cache, "refs/heads/main")?;
+            let trust = gitops::verify_git_object_trust(&cache, &head, Posture::Hardened, true, true, &keys)?;
+            Ok((head.commit, trust.into_proof().ok_or("signed proof")?))
+        };
+        let ((commit, proof), (_, other)) = (sign()?, sign()?);
+        let cm: LockMember = serde_json::from_value(json!({"kind":"context","name":"root","source":source,
+            "commit":commit,"version":"1.0.0","required_by":[],"weight":0,"overlay":false}))?;
+        let skill = LockMember { kind:"skill".into(), name:"tool".into(), directory:"skill".into(),
+            required_by:vec![cm.name.clone()], ..cm.clone() };
+        let input = SkillExecInput { skill: skill.name.clone(), command: "run".into(), ..Default::default() };
+        assert!(BoundSkillRuntimeRequest::from_locked(&input, (&cm, &proof), (&skill, &proof))?.verified());
+        for (consumer, selected) in [(&proof, &other), (&other, &proof)] {
+            let result = BoundSkillRuntimeRequest::from_locked(&input, (&cm, consumer), (&skill, selected));
+            assert!(matches!(result, Err(ProfileError::Core(CoreError::SignerNotAuthorized))));
+        }
+        Ok(())
+    }
+    const NATIVE: &str = "environments/demo/codex_cli/config.toml";
+    const OWNER: &str = "mcp-native-v1/ownership/demo.json";
+    fn stage_pair(manager: &ProfileManager) -> Result<BTreeMap<String, PublicationTarget>, ProfileError> {
+        let mut targets = BTreeMap::new();
+        for (key, path) in [("a", NATIVE), ("b", OWNER)] {
+            atomic_write(&manager.home.join(path), b"old")?;
+            atomic_write(&manager.home.join(".publication").join(key), b"new")?;
+            let t = PublicationTarget { path: path.into(), source: Some(key.into()), link: false, staged_hash: None };
+            targets.insert(key.to_owned(), t);
+        }
+        Ok(targets)
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Fault {
+        DriftBeforeLoop, FailAfterFirstRename, FailAfterCommitWitnessBeforeJournalWrite,
+        FailJournalSyncAfterRename, FailAfterCommitJournalBeforeCleanup,
+    }
+    use Fault::*;
+    #[derive(Default)]
+    pub(super) struct PublishHook {
+        fault: Option<Fault>,
+        crash: bool,
+        trace: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+    impl PublishHook {
+        pub(super) fn before_loop(&self, home: &std::path::Path) -> Result<(), ProfileError> {
+            if self.fault == Some(DriftBeforeLoop) { atomic_write(&home.join(OWNER), b"drift")?; }
+            Ok(())
+        }
+        fn record(&self, event: &str, fault: Fault) -> Result<(), ProfileError> {
+            self.trace.borrow_mut().push(event.into());
+            if self.fault == Some(fault) {
+                let reason = if fault == FailJournalSyncAfterRename { "injected sync_dir failure" } else { event };
+                return Err(std::io::Error::other(reason.to_owned()).into());
+            }
+            Ok(())
+        }
+        pub(super) fn renamed(&self, key: &str) -> Result<(), ProfileError> { self.record(key, FailAfterFirstRename) }
+        pub(super) fn witness(&self, phase: core::PublicationPhase) -> Result<(), ProfileError> {
+            assert_eq!(phase, core::PublicationPhase::Committed);
+            self.record("commit", FailAfterCommitWitnessBeforeJournalWrite)
+        }
+        pub(super) fn sync_journal(&self) -> Result<(), ProfileError> { self.record("sync", FailJournalSyncAfterRename) }
+        pub(super) fn before_cleanup(&self) -> Result<(), ProfileError> { self.record("cleanup", FailAfterCommitJournalBeforeCleanup) }
+        pub(super) fn before_recovery(&self, path: &std::path::Path) -> Result<bool, ProfileError> {
+            if let Some(fault) = self.fault {
+                let disk: super::Journal = json_ccj::decode(&read_file(path)?)?;
+                assert_eq!(disk.committed, matches!(fault, FailJournalSyncAfterRename | FailAfterCommitJournalBeforeCleanup));
+                assert_eq!(disk.touched.len(), match fault { DriftBeforeLoop => 0, FailAfterFirstRename => 1, _ => 2 });
+                if fault == FailAfterFirstRename {
+                    let home = path.parent().ok_or(ProfileError::Invalid("journal parent"))?;
+                    assert_eq!(read_file(&home.join(NATIVE))?, b"new");
+                    assert_eq!(read_file(&home.join(OWNER))?, b"old");
+                }
+            }
+            Ok(self.crash)
+        }
+    }
+    #[test]
+    fn publication_linear_commit_and_dual_side_journal_recovery() -> Result<(), ProfileError> {
+        for (fault, crash, events, error, committed) in [
+            (DriftBeforeLoop, false, "", "", false),
+            (FailAfterFirstRename, false, "a", "a", false),
+            (FailAfterCommitWitnessBeforeJournalWrite, true, "a b commit", "commit", false),
+            (FailJournalSyncAfterRename, false, "a b commit sync", "injected sync_dir failure", true),
+            (FailJournalSyncAfterRename, true, "a b commit sync", "injected sync_dir failure", true),
+            (FailAfterCommitJournalBeforeCleanup, true, "a b commit sync cleanup", "cleanup", true),
+        ] {
+            let dir = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir())?)?;
+            let manager = ProfileManager::new(dir.path());
+            let guard = manager.guard()?;
+            let targets = stage_pair(&manager)?;
+            let before = manager.preimages(&targets)?;
+            let mut plan = manager.admit_publication(PublicationOp::Install, "demo", core::HARNESS_CODEX_CLI_BIT, targets, before)?;
+            plan.hook = PublishHook { fault: Some(fault), crash, ..Default::default() };
+            let trace = plan.hook.trace.clone();
+            let result = manager.publish(plan);
+            drop(guard);
+            assert_eq!(trace.borrow().join(" "), events, "{fault:?}");
+            if fault == DriftBeforeLoop {
+                assert!(matches!(result, Err(ProfileError::Core(CoreError::PublicationPreimageMismatch))));
+            } else {
+                assert!(matches!(result, Err(ProfileError::Io(e)) if e.to_string() == error), "{fault:?}");
+            }
+            let (stage, journal) = (dir.path().join(".publication"), dir.path().join(".publication.json"));
+            let check = |new: bool| -> Result<(), ProfileError> {
+                let expected = if new { "new" } else { "old" };
+                assert_eq!(fs::read_to_string(dir.path().join(NATIVE))?, expected, "{fault:?}");
+                assert_eq!(fs::read_to_string(dir.path().join(OWNER))?, if fault == DriftBeforeLoop { "drift" } else { expected });
+                Ok(())
+            };
+            if crash {
+                assert_eq!(json_ccj::decode::<super::Journal>(&read_file(&journal)?)?.committed, committed);
+            } else {
+                assert!(!stage.exists() && !journal.exists());
+            }
+            check(crash || committed)?;
+            let fresh = ProfileManager::new(dir.path());
+            for _ in 0..2 {
+                fresh.recover_publication()?;
+                check(committed)?;
+                assert!(!stage.exists() && !journal.exists());
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn publication_refuses_mcp_drift_before_admission_and_before_swaps() -> Result<(), ProfileError> {
+        use std::os::unix::fs::MetadataExt;
+        for fault in ["native", "ownership", "after-admission", "mid-loop"] {
+            let root = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir())?)?;
+            let manager = ProfileManager::new(root.path());
+            let _guard = manager.guard()?;
+            manager.recover()?;
+            let stage = root.path().join(".publication");
+            let targets = stage_pair(&manager)?;
+            let before = manager.preimages(&targets)?;
+            let first = root.path().join(NATIVE);
+            let second = root.path().join(OWNER);
+            let original = fs::metadata(&first)?.ino();
+            if fault == "native" { atomic_write(&first, b"foreign")?; }
+            if fault == "ownership" { atomic_write(&second, b"foreign")?; }
+            let plan = manager.admit_publication(PublicationOp::Install, "demo", core::HARNESS_CODEX_CLI_BIT, targets, before);
+            if matches!(fault, "native" | "ownership") {
+                assert!(matches!(plan, Err(ProfileError::Core(CoreError::PublicationPreimageMismatch))));
+                assert!(!root.path().join(".publication.json").exists());
+                continue;
+            }
+            if fault == "mid-loop" { fs::remove_file(stage.join("b"))?; } else { atomic_write(&second, b"foreign")?; }
+            let result = manager.publish(plan?);
+            if fault == "mid-loop" {
+                assert!(matches!(result, Err(ProfileError::Io(_))));
+                assert_eq!(fs::read(&second)?, b"old");
+            } else {
+                assert!(matches!(result, Err(ProfileError::Core(CoreError::PublicationPreimageMismatch))));
+                assert_eq!(fs::read(&second)?, b"foreign");
+            }
+            assert_eq!(fs::metadata(&first)?.ino(), original);
+            assert_eq!(fs::read(&first)?, b"old");
+            assert!(!stage.exists() && !root.path().join(".publication.json").exists());
+        }
+        Ok(())
+    }
     #[test]
     fn reject_symlinks_and_read_file_refuse_symlinks_and_traverse_search_only_parent()
     -> std::result::Result<(), Box<dyn std::error::Error>> {

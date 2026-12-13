@@ -136,24 +136,29 @@ spec-sync:
 	axiloom spec sync --commit
 
 RUST_TEST ?= rust-test
-REMOTE ?= work-mac
-RUST_TEST_WORKER_SHA256 ?= a933bb3225dfb694dd06e7d9337d4e11ee9e685b470e13eb97a60680b6cebf25
-PROOF_REV ?= $(shell sed -n 's/.*"source_rev": *"\([0-9a-f]\{40,64\}\)".*/\1/p' lean/proof-attestation.json | head -n 1)
+REMOTE ?=
+RUST_TEST_TIMEOUT ?= 300
+SSH_FORWARD_AGENT ?= 0
+PROOF_REV ?= $(shell jq -r .source_rev lean/proof-attestation.json)
+ifneq ($(strip $(RUST_TEST_WORKER_MANIFEST)),)
+export RUST_TEST_WORKER_MANIFEST
+MANIFEST_ENV = RUST_TEST_WORKER_MANIFEST="$(RUST_TEST_WORKER_MANIFEST)"
+endif
+WORKER_SHA ?= $(shell $(MANIFEST_ENV) $(RUST_TEST) proof-tree --print-verifier-sha256)
+RUST_REMOTE = $(RUST_TEST) --remote $(REMOTE) --worker-sha256 $(WORKER_SHA) --timeout $(RUST_TEST_TIMEOUT) $(if $(filter 1,$(SSH_FORWARD_AGENT)),--ssh-forward-agent)
 
-rust-lint:
-	$(RUST_TEST) --remote $(REMOTE) --ssh-forward-agent lint
+ifneq ($(filter rust-%,$(MAKECMDGOALS)),)
+ifeq ($(strip $(REMOTE)),)
+$(error REMOTE=<ssh-alias> is required; see AGENTS.md)
+endif
+WORKER_SHA := $(strip $(WORKER_SHA))
+ifeq ($(strip $(WORKER_SHA)),)
+$(error Cannot determine verifier SHA-256. Set WORKER_SHA or RUST_TEST_WORKER_MANIFEST)
+endif
+endif
 
-rust-test:
-	$(RUST_TEST) --remote $(REMOTE) --ssh-forward-agent test
-
-rust-prop:
-	$(RUST_TEST) --remote $(REMOTE) --ssh-forward-agent prop
-
-rust-security:
-	$(RUST_TEST) --remote $(REMOTE) --ssh-forward-agent security
-
-rust-proof:
-	$(RUST_TEST) --remote $(REMOTE) --ssh-forward-agent proof
+rust-lint rust-test rust-prop rust-security rust-proof:
+	$(RUST_REMOTE) $(patsubst rust-%,%,$@)
 
 rust-proof-tree:
 	@test -n "$(PROOF_REV)" || { echo 'missing source_rev in lean/proof-attestation.json'; exit 1; }
@@ -179,6 +184,6 @@ rust-proof-tree:
 		exit 1; \
 	}
 	$(RUST_TEST) proof-tree --validate-attestation-stdin < lean/proof-attestation.json
-	$(RUST_TEST) --remote $(REMOTE) --worker-sha256 $(RUST_TEST_WORKER_SHA256) --rev $(PROOF_REV) proof-tree --strict-fspec --strict-shell-seam --compare-attestation lean/proof-attestation.json
+	$(RUST_REMOTE) --rev $(PROOF_REV) proof-tree --strict-fspec --strict-shell-seam --compare-attestation lean/proof-attestation.json
 
 rust-verify: rust-lint rust-test rust-prop rust-security rust-proof-tree

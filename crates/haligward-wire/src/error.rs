@@ -4,6 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum WireError {
+    #[error("{}", WireError::from_core(*.0).code())]
+    Core(CoreError),
     #[error("locked_by_system")]
     LockedBySystem,
     #[error("hardened_floor_violation")]
@@ -129,6 +131,7 @@ pub enum WireError {
 impl WireError {
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::Core(e) => Self::from_core(*e).code(),
             Self::LockedBySystem => "locked_by_system",
             Self::HardenedFloorViolation => "hardened_floor_violation",
             Self::PolicyPathUntrusted => "policy_path_untrusted",
@@ -193,6 +196,7 @@ impl WireError {
 
     pub const fn core_error(&self) -> CoreError {
         match self {
+            Self::Core(e) => *e,
             Self::LockedBySystem => CoreError::LockedBySystem,
             Self::HardenedFloorViolation | Self::PackageRevoked | Self::McpPolicyRefused => {
                 CoreError::HardenedFloorViolation
@@ -275,7 +279,10 @@ impl From<serde_json::Error> for WireError {
 pub type Result<T> = std::result::Result<T, WireError>;
 
 impl From<CoreError> for WireError {
-    fn from(error: CoreError) -> Self {
+    fn from(error: CoreError) -> Self { Self::from_core(error) }
+}
+impl WireError {
+    const fn from_core(error: CoreError) -> Self {
         match error {
             CoreError::LockedBySystem => Self::LockedBySystem,
             CoreError::HardenedFloorViolation => Self::HardenedFloorViolation,

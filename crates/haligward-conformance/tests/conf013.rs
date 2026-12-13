@@ -285,6 +285,8 @@ fn plant_tree(root: &Path, plant: Plant) -> TestResult {
     }
     put("lean/HaligwardCore/Proofs.lean", plant.lean, "")?;
     put("lean/HaligwardCore/CheckAxioms.lean", 1, "")?;
+    put("lean/HaligwardCore/SpecModel.lean", 1, "")?;
+    put("lean/HaligwardCore/Refinement.lean", 1, "")?;
     // Generated extraction output is excluded by contract.
     put("lean/HaligwardCore/HaligwardCore.lean", 100_000, "")?;
     if plant.core_tests > 0 {
@@ -351,7 +353,7 @@ fn gate4_control_ceilings_detect_overflow() -> TestResult {
             core: 28,
             shell: 30,
             wire: 9,
-            lean: 29,
+            lean: 27,
             ..Plant::default()
         })?,
         ["loc-total"]
@@ -369,7 +371,7 @@ fn gate4_control_ceilings_detect_overflow() -> TestResult {
         plant_failures(Plant {
             core: 28,
             shell: 30,
-            lean: 29,
+            lean: 27,
             wire: 0,
             core_tests: 40,
             ..Plant::default()
@@ -402,7 +404,7 @@ fn gate4_control_partitions_production_tests_and_runner() -> TestResult {
     assert_eq!(m.core, 12, "{m:?}"); // no_std + forbid(unsafe_code) head + 10
     assert_eq!(m.shell, 5, "inline tests must not be production: {m:?}");
     assert_eq!(m.std_other, 7 + 1 + 1, "{m:?}");
-    assert_eq!(m.lean, 9 + 1, "{m:?}");
+    assert_eq!(m.lean, 9 + 1 + 1 + 1, "{m:?}");
     assert_eq!(m.tests, 100 + 50 + 40, "{m:?}");
     assert_eq!(m.conformance, 1_000, "{m:?}");
     assert_eq!(m.grand_total(), m.production() + 190);

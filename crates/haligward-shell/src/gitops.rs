@@ -384,9 +384,11 @@ fn verify_cached_origin_inner(
     }
     Ok(())
 }
-fn verify_origin(repo: &Path) -> Result<(), ProfileError> {
+fn verify_origin(repo: &Path) -> Result<SourceId, ProfileError> {
     let source = text(git(Some(repo), &["config", "--get", "haligward.sourceId"])?)?;
-    verify_cached_origin_inner(repo, &SourceId::parse(&source)?, Some(&source))
+    let id = SourceId::parse(&source)?;
+    verify_cached_origin_inner(repo, &id, Some(&source))?;
+    Ok(id)
 }
 /// Network admission and local signer requirements are checked by the caller.
 /// Explicit local paths always use a separate canonical-path cache.
@@ -643,6 +645,24 @@ pub fn resolve_semver_range(repo_dir: &Path, range: &str) -> Result<ResolvedGitR
         )),
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum SourcePolicyOutcome { PermissiveUnsigned, Verified }
+#[derive(Debug)]
+pub struct VerifiedObjectProof { source: SourceId, commit: String, repo: PathBuf }
+impl VerifiedObjectProof {
+    pub fn matches(&self, source: &str, commit: &str) -> bool {
+        self.source.as_str() == source && self.commit == commit
+    }
+    pub(crate) fn repo(&self) -> &Path { &self.repo }
+}
+#[derive(Debug)]
+pub struct SourceTrustReceipt {
+    pub outcome: SourcePolicyOutcome,
+    proof: Option<VerifiedObjectProof>,
+}
+impl SourceTrustReceipt {
+    pub fn into_proof(self) -> Option<VerifiedObjectProof> { self.proof }
+}
 pub fn verify_git_object_trust(
     repo_dir: &Path,
     resolved: &ResolvedGitRef,
@@ -650,8 +670,8 @@ pub fn verify_git_object_trust(
     source_allowed: bool,
     require_signers: bool,
     trusted_signers: &[PublicKey],
-) -> Result<(), ProfileError> {
-    verify_origin(repo_dir)?;
+) -> Result<SourceTrustReceipt, ProfileError> {
+    let source = verify_origin(repo_dir)?;
     oid(&resolved.object)?;
     oid(&resolved.commit)?;
     let kind = text(git(Some(repo_dir), &["cat-file", "-t", &resolved.object])?)?;
@@ -674,7 +694,6 @@ pub fn verify_git_object_trust(
     const SSH_ARMOR: &[u8] = b"-----BEGIN SSH SIGNATURE-----";
     let signed = if resolved.is_tag {
         let target = tag_target(&raw, resolved.expected_tag.as_deref())?;
-        binding = target == resolved.commit;
         let has_signature = raw
             .windows(b"-----BEGIN ".len())
             .any(|w| w == b"-----BEGIN ");
@@ -682,11 +701,14 @@ pub fn verify_git_object_trust(
             .windows(SSH_ARMOR.len() + 2)
             .any(|w| w.strip_prefix(b"\n").and_then(|w| w.strip_suffix(b"\n")) == Some(SSH_ARMOR));
         if !verifying || !has_signature {
+            binding = target == resolved.commit;
             None
         } else if !ssh_armor {
             return Err(WireError::UnsupportedSignatureFormat.into());
         } else {
-            Some(sshsig::extract_git_tag_signed_payload_and_target(&raw, target)?.0)
+            let (signed, target) = sshsig::extract_git_tag_parts(&raw)?;
+            binding = target == resolved.commit;
+            Some(signed)
         }
     } else {
         let signatures: Vec<_> = lines
@@ -747,7 +769,9 @@ pub fn verify_git_object_trust(
         is_tag: resolved.is_tag,
         tag_target_matches: binding,
     })?;
-    Ok(())
+    let proof = verified.then(|| VerifiedObjectProof { source, commit: resolved.commit.clone(), repo: repo_dir.into() });
+    let outcome = if verified { SourcePolicyOutcome::Verified } else { SourcePolicyOutcome::PermissiveUnsigned };
+    Ok(SourceTrustReceipt { outcome, proof })
 }
 /// Immutable files, with executable bits retained for the skill guards.
 pub(crate) fn tree_files(

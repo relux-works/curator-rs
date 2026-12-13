@@ -763,14 +763,14 @@ fn ownership_path(manager_home: &Path, profile: &str, env: &str, rel: &str) -> R
     let key = sha256_hex(&json_ccj::canonical(&[profile, env, rel])?);
     Ok(manager_home.join("mcp-native-v1/ownership").join(format!("{key}.json")))
 }
-fn read_ownership(path: &Path, profile: &str, env: &str, rel: &str) -> Result<BTreeMap<String, Value>, ProfileError> {
+fn read_ownership(path: &Path, bytes: Option<&[u8]>, profile: &str, env: &str, rel: &str) -> Result<BTreeMap<String, Value>, ProfileError> {
     use std::os::unix::fs::MetadataExt;
     let invalid = || ProfileError::Invalid("invalid protected MCP ownership");
-    let Some(bytes) = read_optional(path)? else { return Ok(BTreeMap::new()) };
+    let Some(bytes) = bytes else { return Ok(BTreeMap::new()) };
     if std::fs::symlink_metadata(path)?.mode() & 0o077 != 0 {
         return Err(CoreError::PathEscapeRefused.into());
     }
-    let v = json_ccj::require_canonical(&bytes).map_err(|_| invalid())?;
+    let v = json_ccj::require_canonical(bytes).map_err(|_| invalid())?;
     let header = json!({"schema_version":1,"capability":CAPABILITY,"scope":"profile","profile_id":profile,"environment":env,"path":rel});
     let records = v.get("records").and_then(Value::as_array).ok_or_else(invalid)?;
     let mut fields = v.as_object().cloned().ok_or_else(invalid)?;
@@ -798,10 +798,11 @@ fn read_ownership(path: &Path, profile: &str, env: &str, rel: &str) -> Result<BT
     Ok(out)
 }
 
+type PlannedWrite = (PathBuf, Vec<u8>, Option<String>);
 struct Plan {
     rows: Vec<McpRow>,
-    native: Option<(PathBuf, Vec<u8>)>,
-    ownership: Option<(PathBuf, Vec<u8>)>,
+    native: Option<PlannedWrite>,
+    ownership: Option<PlannedWrite>,
 }
 fn plan(batch: &McpBatch, h: Harness, mode: Mode) -> Result<Plan, ProfileError> {
     let env = h.canonical();
@@ -809,7 +810,11 @@ fn plan(batch: &McpBatch, h: Harness, mode: Mode) -> Result<Plan, ProfileError> 
     let home = batch.env_root.join(env);
     reject_symlinks(&home)?;
     let native_path = home.join(rel);
-    let mut doc = read_optional(&native_path)?.unwrap_or_default();
+    // Hash the exact two inputs used to plan the write, before editing either document.
+    let preimage = |bytes: &[u8]| format!("file:{}", sha256_hex(bytes));
+    let native = read_optional(&native_path)?;
+    let native_before = native.as_deref().map(preimage);
+    let mut doc = native.unwrap_or_default();
     let current = entries(h, &doc)?;
     let base = match h {
         Harness::CodexCli => match read_optional(&home.join("config.toml"))? {
@@ -819,7 +824,8 @@ fn plan(batch: &McpBatch, h: Harness, mode: Mode) -> Result<Plan, ProfileError> 
         _ => BTreeSet::new(),
     };
     let ownership_path = ownership_path(batch.manager_home, batch.profile, env, rel)?;
-    let mut owned = read_ownership(&ownership_path, batch.profile, env, rel)?;
+    let ownership = read_optional(&ownership_path)?;
+    let mut owned = read_ownership(&ownership_path, ownership.as_deref(), batch.profile, env, rel)?;
     let desired: BTreeMap<_, _> = batch
         .servers
         .iter()
@@ -866,11 +872,12 @@ fn plan(batch: &McpBatch, h: Harness, mode: Mode) -> Result<Plan, ProfileError> 
     }
     let record = json!({"schema_version":1,"capability":CAPABILITY,"scope":"profile","profile_id":batch.profile,
         "environment":env,"path":rel,"records":owned.into_values().collect::<Vec<_>>()});
-    Ok(Plan { rows, native: Some((native_path, doc)), ownership: Some((ownership_path, json_ccj::canonical(&record)?)) })
+    let owner = (ownership_path, json_ccj::canonical(&record)?, ownership.as_deref().map(preimage));
+    Ok(Plan { rows, native: Some((native_path, doc, native_before)), ownership: Some(owner) })
 }
 /// `stage` redirects writes to `(env_root, manager_home)` stand-ins; every written live path is
 /// returned beside the path its bytes went to.
-type Staged = Vec<(PathBuf, PathBuf)>;
+type Staged = Vec<(PathBuf, PathBuf, Option<String>)>;
 fn run(batch: &McpBatch, mode: Mode, stage: Option<(&Path, &Path)>) -> Result<(McpBatchReport, Staged), ProfileError> {
     ProfileId::parse(batch.profile)?;
     if mode != Mode::Status {
@@ -887,7 +894,7 @@ fn run(batch: &McpBatch, mode: Mode, stage: Option<(&Path, &Path)>) -> Result<(M
     for plan in plans {
         if publish {
             // Ownership first: an interrupted publish leaves a `missing` row that repair restores.
-            for (path, bytes) in plan.ownership.iter().chain(plan.native.iter()) {
+            for (path, bytes, before) in plan.ownership.iter().chain(plan.native.iter()) {
                 let dest = match stage {
                     None => path.clone(),
                     Some((env, manager)) => match (path.strip_prefix(batch.env_root), path.strip_prefix(batch.manager_home)) {
@@ -900,7 +907,7 @@ fn run(batch: &McpBatch, mode: Mode, stage: Option<(&Path, &Path)>) -> Result<(M
                     private_dir(parent)?;
                 }
                 atomic_write(&dest, bytes)?;
-                staged.push((path.clone(), dest));
+                staged.push((path.clone(), dest, before.clone()));
             }
         }
         rows.extend(plan.rows);
@@ -919,7 +926,7 @@ pub fn install_mcp_batch(batch: &McpBatch) -> Result<McpBatchReport, ProfileErro
     Ok(run(batch, Mode::Install, None)?.0)
 }
 /// First install planned against the live homes and ownership, written into `(stage_env,
-/// stage_manager)` for one journaled profile publication; returns `(live, staged)` path pairs.
+/// stage_manager)` for one journaled profile publication; returns `(live, staged, initial preimage)` triples.
 pub(crate) fn stage_install_mcp_batch(batch: &McpBatch, stage_env: &Path, stage_manager: &Path) -> Result<(McpBatchReport, Staged), ProfileError> {
     run(batch, Mode::Install, Some((stage_env, stage_manager)))
 }

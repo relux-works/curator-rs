@@ -1,4 +1,5 @@
 //! Closed provider registry. Executables are replaceable; policy decisions remain in core.
+pub use crate::profiles::BoundSkillRuntimeRequest;
 use crate::{
     Result, ShellError,
     config_store::{ConfigStore, LoadedConfig},
@@ -15,7 +16,7 @@ use haligward_wire::{
     providers_wire::{
         DriftReport, HomePlanRequest, HomePlanResult, LaunchCompileRequest, LaunchCompileResult,
         ProviderEntry, RUNTIME_PROVIDER_PROTOCOL, SKILL_RUNTIME_PROTOCOL,
-        SkillRuntimeCapabilities, SkillRuntimeCheckRequest, SkillRuntimeErrorBody,
+        SkillRuntimeCapabilities, SkillRuntimeErrorBody,
         SkillMode, SkillRuntimeExecRequest, SkillRuntimeExecResponse,
     },
 };
@@ -244,20 +245,18 @@ impl ProviderRunner {
     }
     pub fn skill_runtime_check(
         &self,
-        req: &SkillRuntimeCheckRequest,
-        source_verified: bool,
+        req: &BoundSkillRuntimeRequest,
         explicit: Option<&str>,
     ) -> Result<Value> {
-        let (entry, req) = self.skill_gate(req, source_verified, explicit)?;
+        let (entry, req) = self.skill_gate(req, explicit)?;
         skill_call(&entry, "check", &serde_json::to_vec(&req)?)
     }
     pub fn skill_runtime_exec(
         &self,
-        req: &SkillRuntimeExecRequest,
-        source_verified: bool,
+        req: &BoundSkillRuntimeRequest,
         explicit: Option<&str>,
     ) -> Result<SkillRuntimeExecResponse> {
-        let (entry, req) = self.skill_gate(req, source_verified, explicit)?;
+        let (entry, req) = self.skill_gate(req, explicit)?;
         let value = skill_call(&entry, "exec", &serde_json::to_vec(&req)?)?;
         let response: SkillRuntimeExecResponse =
             serde_json::from_value(value).map_err(|_| WireError::ProviderInvalidResponse)?;
@@ -270,8 +269,7 @@ impl ProviderRunner {
     /// every op (`HW-CORE-011`, `HW-PROV-011`); the request returned carries the canonical pin.
     fn skill_gate(
         &self,
-        req: &SkillRuntimeExecRequest,
-        src: bool,
+        bound: &BoundSkillRuntimeRequest,
         exe: Option<&str>,
     ) -> Result<(ProviderEntry, SkillRuntimeExecRequest)> {
         let found = match self.resolve(ProviderRole::SkillRuntime, exe) {
@@ -280,10 +278,11 @@ impl ProviderRunner {
             Err(e) => return Err(e),
         };
         let (observation, advertised) = match &found {
-            Some((caps, _)) => (ObservationKind::Present, caps.advertised_mask()?),
+            Some((caps, _)) => (ObservationKind::Present, haligward_core::skill_support_mask_bits(caps.advertised_mask()?)),
             None => (ObservationKind::Absent, 0),
         };
-        evaluate_skill_admission(req.mode.to_core(), observation, advertised, src)?;
+        let req = bound.request();
+        evaluate_skill_admission(req.mode.to_core(), observation, advertised, bound.verified())?;
         let (caps, entry) = found.ok_or(CoreError::UnsupportedExecutableSkill)?;
         req.validate()?;
         if req.mode == SkillMode::ScriptV1 && !caps.interpreters.iter().any(|i| i == req.interpreter.id()) {

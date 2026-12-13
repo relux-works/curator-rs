@@ -134,9 +134,7 @@ pub fn parse_knob_path(segments: &[String]) -> Result<KnobAddress> {
             role: provider_role(role)?,
         },
         ["attachments", slot] => {
-            if !crate::providers_wire::valid_attachment_slot(slot) {
-                return Err(WireError::InvalidKnobValue);
-            }
+            crate::ident::AttachmentSlot::parse(slot)?;
             Attachment {
                 slot: (*slot).to_owned(),
             }

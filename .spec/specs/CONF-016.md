@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-016 type=conformance state=accepted rev_no=1 rev_id=rev_kykumtyj6lh7eaqxtvmmiohoju -->
+<!-- axiloom-spec-sync: key=CONF-016 type=conformance state=accepted rev_no=4 rev_id=rev_6tqrsynq23twlvuynudxxitdim -->
 
-> **Key:** `CONF-016` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r1` (`rev_kykumtyj6lh7eaqxtvmmiohoju`)
+> **Key:** `CONF-016` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_6tqrsynq23twlvuynudxxitdim`)
 > **Grounded On:** [SPEC-025](./SPEC-025.md)
 
 # CONF-016: Executable Conformance Vectors for SPEC-025 (Attachment Provider v1, Launch Env Policy & Live Doctor)

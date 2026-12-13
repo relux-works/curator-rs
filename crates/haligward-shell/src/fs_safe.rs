@@ -139,7 +139,7 @@ fn open_private(path: &Path, write: bool, create: bool) -> Result<Option<File>> 
     }
 }
 pub fn check_lock_path_readonly(path: &Path) -> Result<()> {
-    if let Some(file) = open_private(path, true, false)? { validate_lock_meta(&file.metadata()?)?; }
+    if let Some(file) = open_private(path, false, false)? { validate_lock_meta(&file.metadata()?)?; }
     Ok(())
 }
 pub fn acquire_lock_file(path: &Path) -> Result<Flock<File>> {

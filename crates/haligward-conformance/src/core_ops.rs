@@ -196,6 +196,11 @@ fn knob_kind(name: &str) -> Result<KnobKind, String> {
     })
 }
 
+fn promote(raw: u16, kind: KnobKind) -> Result<u16, CoreError> {
+    hc::parse_supported_config_schema(raw)
+        .map(|s| hc::supported_config_schema_raw(hc::promote_schema_monotone(s, kind)))
+}
+
 fn unit(result: Result<(), CoreError>) -> Op {
     result?;
     Ok(Value::Null)
@@ -373,7 +378,7 @@ fn run(op: &str, args: &Value) -> Op {
             a.bool("verified")?,
             observation(a.str("obs")?)?,
         )),
-        "promote_schema" => Ok(json!(hc::promote_schema_monotone(
+        "promote_schema" => Ok(json!(promote(
             a.u16("current")?,
             knob_kind(a.str("knob")?)?
         )?)),
@@ -405,7 +410,12 @@ fn run(op: &str, args: &Value) -> Op {
                     "dry-run and apply validation diverged".into(),
                 ));
             }
-            Ok(json!(hc::supported_config_schema_raw(apply?)))
+            let validated = hc::supported_config_schema_raw(apply?);
+            let promoted = promote(schema, kind)?;
+            if validated != promoted {
+                return Err(OpError::Malformed("edit and schema promotion diverged".into()));
+            }
+            Ok(json!(promoted))
         }
         "verdict_combine" => {
             let pick = |key: &str| -> Result<Verdict, String> {
