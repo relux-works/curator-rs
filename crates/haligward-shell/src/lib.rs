@@ -10,6 +10,7 @@ pub mod error;
 pub mod fs_safe;
 pub mod gitops;
 pub mod homes;
+pub mod human;
 pub mod launch;
 pub mod mcp_native;
 pub mod profiles;

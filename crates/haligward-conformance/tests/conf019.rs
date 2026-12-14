@@ -407,8 +407,17 @@ fn hw_preset_004_seat_list_and_preset_filter() -> Result<()> {
     let compact = f.run(CLI, &["seat","list","--preset=alpha"])?;
     assert!(compact.status.success());
     let display = String::from_utf8(compact.stdout)?;
-    assert!(display.contains("seat-b"));
-    assert!(!display.contains(['\x1b','\u{202e}','\u{200b}']));
+    assert!(display.starts_with("Preset: alpha\nSEAT"));
+    assert!(display.contains("seat-b") && display.contains("Missing seats: gamma, beta"));
+    assert!(!display.contains("seats:[") && !display.contains(['\x1b','\u{202e}','\u{200b}']));
+    let preset_cli = String::from_utf8(f.run(CLI, &["preset","get","alpha"])?.stdout)?;
+    let preset_cfg = String::from_utf8(f.run(CFG, &["preset","get","alpha"])?.stdout)?;
+    assert_eq!(preset_cli, preset_cfg);
+    assert!(preset_cli.starts_with("Preset: alpha\nSeats (4):\n  1. seat-b\n"));
+    let list_cli = String::from_utf8(f.run(CLI, &["preset","list"])?.stdout)?;
+    let list_cfg = String::from_utf8(f.run(CFG, &["preset","list"])?.stdout)?;
+    assert_eq!(list_cli, list_cfg);
+    assert!(list_cli.starts_with("PRESET  SEATS  DESCRIPTION\nalpha   4      -"));
     f.refuse(CLI, &["seat","list","--preset=bad.name"], 2, "invalid_knob_value")?;
     f.refuse(CLI, &["seat","list","--preset=unknown"], 3, "evidence_unavailable")?;
     let filter = ["seat","list","--preset=alpha","--json"];
@@ -670,6 +679,11 @@ fn hw_preset_006_ordered_launch_rollback_and_aggregation() -> Result<()> {
     assert_eq!(retry.pointer("/seats/1/action"), Some(&json!("started")));
     assert_eq!(f.calls()?, "seat-b\nseat-a\nseat-b\nseat-a\n");
     assert_eq!(read_json(&f.root.join("seat-a.input"))?, json!({"launch_specs":[headless("seat-a")]}));
+    let dry_human = f.run(CLI, &["up","--preset=alpha","--dry-run"])?;
+    assert!(dry_human.status.success());
+    let dry_text = String::from_utf8(dry_human.stdout)?;
+    assert!(dry_text.starts_with("Preset: alpha (2 seats, dry-run)\nSEAT"));
+    assert!(dry_text.contains("seat-b") && dry_text.contains("already_running") && !dry_text.contains("seats:["));
 
     for (exit, action, code) in [(1,"started","daemon_start_failed"), (0,"restarted","daemon_start_failed"),
                                   (1,"restarted","daemon_start_failed"), (1,"error","headless_plan_not_found")] {

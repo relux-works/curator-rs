@@ -18,7 +18,7 @@ use haligward_shell::{
     providers::ProviderRunner,
 };
 use haligward_wire::{
-    PresetName, WireError, sanitize_display,
+    PresetName, WireError,
     agentquery::OutputFormat,
     context::{FileSelection, QuickValidateExit, SkillFile, SkillFilter, quick_validate},
     ident::{AttachmentSlot, HarnessExt, ProfileId, RepoRelPath, SeatName, provider_role},
@@ -734,7 +734,6 @@ impl Cli {
     fn seat_list(&self, tail: &[String]) -> Result<Value> {
         let args = Args::parse(tail, "", "preset home", "json")?;
         self.force_json.set(args.has("json"));
-        let compact = !args.has("json") && matches!(self.options.format, OutputFormat::Compact);
         let preset = args.get("preset").map(PresetName::parse).transpose()?;
         let (cfg, store) = self.seat_stores(args.get("home"))?;
         let names = match &preset {
@@ -744,16 +743,8 @@ impl Cli {
         let (mut seats, mut missing) = (Vec::new(), Vec::new());
         for name in names {
             match store.read_launch_in_active(&name) {
-                Ok((spec, _)) => {
-                    let mut row = json!({"seat":spec.seat, "environment":spec.environment,
-                        "harness":spec.harness, "mode":spec.mode, "cwd":spec.cwd});
-                    if compact && let Some(obj) = row.as_object_mut() {
-                        for field in obj.values_mut() {
-                            if let Value::String(s) = field { *s = sanitize_display(s); }
-                        }
-                    }
-                    seats.push(row);
-                }
+                Ok((spec, _)) => seats.push(json!({"seat":spec.seat, "environment":spec.environment,
+                    "harness":spec.harness, "mode":spec.mode, "cwd":spec.cwd})),
                 Err(ProfileError::Io(e)) if preset.is_some() && e.kind() == io::ErrorKind::NotFound => missing.push(name),
                 Err(e) => return Err(profile_error(e)),
             }
@@ -1065,7 +1056,7 @@ impl Cli {
                 "replace force confirm resolve use",
             ),
             "sync" => ("name", "ref revision tag range", "resolve"),
-            "list" => ("", "", ""),
+            "list" => ("", "", "json"),
             "remove" => ("name", "", "confirm"),
             "status" => ("name", "", "check"),
             "compose" => ("name", "harness", ""),
@@ -1084,6 +1075,7 @@ impl Cli {
         }
         let mut manager = self.manager();
         if action == "list" {
+            if args.has("json") { self.force_json.set(true); }
             return Ok(json!(self.profile_names()?));
         }
         if action == "mcp" {
@@ -2065,7 +2057,12 @@ impl Cli {
                 if options.dry_run { seen.insert("--dry-run".into()); }
                 let (query, mutation) = haligward_shell::preset_query(action, rest, &mut options, &mut seen)?;
                 self.force_json.set(matches!(options.format, OutputFormat::Json));
-                let (_, rendered) = self.api.execute_rendered(&query, mutation, options)?;
+                let (value, rendered) = self.api.execute_rendered(&query, mutation, options)?;
+                let rendered = if matches!(options.format, OutputFormat::Compact) {
+                    haligward_shell::human::format_preset(&query, &value)
+                } else {
+                    rendered
+                };
                 self.raw.set(true);
                 Ok(Value::String(rendered))
             }
@@ -2774,7 +2771,21 @@ fn run() -> Result<u8> {
     } else {
         cli.options.format
     };
-    if let Some(text) = value.as_str().or_else(|| text(&value, "/human_report"))
+    let (command, tail) = split(&cli.args, "guide");
+    let action = if matches!(command, "preset" | "seat") && tail.first().is_some_and(|s| s.starts_with('-')) {
+        "list"
+    } else {
+        split(tail, "list").0
+    };
+    let human = matches!(format, OutputFormat::Compact).then(|| match (command, action) {
+        ("seat", "list") => Some(haligward_shell::human::format_seat_list(&value)),
+        ("up", _) => Some(haligward_shell::human::format_up(&value)),
+        ("profile", "list") => Some(haligward_shell::human::format_profile_list(&value)),
+        _ => None,
+    }).flatten();
+    if let Some(text) = human {
+        output(&mut io::stdout().lock(), text)?;
+    } else if let Some(text) = value.as_str().or_else(|| text(&value, "/human_report"))
         .filter(|_| cli.raw.get() || matches!(format, OutputFormat::Compact)) {
         output(&mut io::stdout().lock(), text)?;
     } else if is_repo_validation(&cli.args) {

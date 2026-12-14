@@ -229,9 +229,18 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     let api = AgentApi::new(ConfigStore::new(paths));
-    let output = if args.is_empty() { api.render(&api.guide()?, flags.options.format)? } else {
+    let output = if args.is_empty() {
+        api.render(&api.guide()?, flags.options.format)?
+    } else {
         let (query, mutation) = adapt(&args, &mut flags)?;
-        api.execute_rendered(&query, mutation, flags.options)?.1
+        let (value, rendered) = api.execute_rendered(&query, mutation, flags.options)?;
+        if args.first().map(String::as_str) == Some("preset")
+            && matches!(flags.options.format, OutputFormat::Compact)
+        {
+            haligward_shell::human::format_preset(&query, &value)
+        } else {
+            rendered
+        }
     };
     writeln!(io::stdout().lock(), "{output}")?;
     Ok(())

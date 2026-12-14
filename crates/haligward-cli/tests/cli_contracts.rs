@@ -2255,3 +2255,41 @@ fn marker_only_home_refuses_under_hardened_startup_verification() -> Result {
     )?;
     Ok(())
 }
+
+#[test]
+fn human_output_renders_profile_list_lines_and_single_seat_up_table() -> Result {
+    let f = Fixture::new()?;
+    f.signed(&["codex_cli"])?;
+    f.providers()?;
+    let run_human = |args: &[&str]| -> Result<String> {
+        let out = Command::new(BINARY)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", f.home())
+            .args(["--home"]).arg(f.home()).args(args).output()?;
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    assert_eq!(run_human(&["profile", "list"])?.trim(), "(none)");
+    f.install()?;
+    assert_eq!(run_human(&["profile", "list"])?.trim(), "starter");
+    let json_list = Command::new(BINARY)
+        .env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", f.home())
+        .args(["--home"]).arg(f.home()).args(["profile", "list", "--json"]).output()?;
+    assert_eq!(serde_json::from_slice::<Value>(&json_list.stdout)?, json!(["starter"]));
+    script(
+        &f.root.join("figantuary"),
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"ok\":true,\"seats\":[{\"seat\":\"desk\",\"mode\":\"headless\",\"action\":\"started\",\"ok\":true,\"pid\":4242,\"sanctuary_args\":[\"start\"]}]}'\n",
+    )?;
+    let seats = haligward_shell::launch::SeatStore::new(f.state().join("sanctuary"));
+    seats.write_launch(&haligward_wire::providers_wire::LaunchSpec::parse(&serde_json::to_vec(
+        &json!({"version":"launch-spec/v1","seat":"desk","harness":"codex_cli","environment":"starter"}),
+    )?)?)?;
+    let up_text = run_human(&["up", "desk"])?;
+    assert!(
+        up_text.starts_with("SEAT") && up_text.contains("desk") && up_text.contains("pid 4242")
+            && !up_text.contains("sanctuary_args") && !up_text.contains("seats:["),
+        "{up_text}"
+    );
+    Ok(())
+}
