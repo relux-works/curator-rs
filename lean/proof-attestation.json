@@ -1,6 +1,6 @@
 {
   "conformance_tests": {
-    "discovered_count": 8,
+    "discovered_count": 15,
     "executed": true,
     "executed_tests": [
       {
@@ -10,6 +10,69 @@
           "package": "haligward-conformance",
           "target_kind": "test",
           "target_name": "conf015"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_001_schema_compat_locks_and_merge",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_002_refined_types_and_bounds",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_003_crud_and_configurator_parity",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_004_seat_list_and_preset_filter",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_005_up_exclusivity_and_preflight",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_006_ordered_launch_rollback_and_aggregation",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_preset_007_amended_gate4_ceilings",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
         }
       },
       {
@@ -76,8 +139,8 @@
         }
       }
     ],
-    "passed_count": 8,
-    "required_count": 8,
+    "passed_count": 15,
+    "required_count": 15,
     "rule_edges": [
       {
         "kind": "conformance_only",
@@ -166,6 +229,83 @@
           "target_kind": "test",
           "target_name": "conf015"
         }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-001",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_001_schema_compat_locks_and_merge",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-002",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_002_refined_types_and_bounds",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-003",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_003_crud_and_configurator_parity",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-004",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_004_seat_list_and_preset_filter",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-005",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_005_up_exclusivity_and_preflight",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-006",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_006_ordered_launch_rollback_and_aggregation",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-PRESET-007",
+        "spec_key": "SPEC-028",
+        "test": {
+          "full_path": "hw_preset_007_amended_gate4_ceilings",
+          "package": "haligward-conformance",
+          "target_kind": "test",
+          "target_name": "conf019"
+        }
       }
     ],
     "skipped_count": 0
@@ -173,11 +313,11 @@
   "conformance_tests_executed": true,
   "controller_sha256": "fac3b1540b4358ec53bf70e05c3ce2c7fdc482a16c185afe51ac7963dcd4d6d7",
   "counts": {
-    "conformance_only": 8,
+    "conformance_only": 15,
     "gap": 0,
     "proven": 63,
-    "rules_total": 71,
-    "specs": 2,
+    "rules_total": 78,
+    "specs": 3,
     "theorems_check_axioms_gated": 52
   },
   "dirty": false,
@@ -191,16 +331,16 @@
   "leaves": {
     "aeneas_lean_sha256": "9bf425febea3650dc225a38222bf60daa567820e35e984804f68091f0431af69",
     "check_axioms_sha256": "7e3d61ff11d6764dda2c7bd514af44fc5cb1c9b0ca1f0231f4dc80c9f1ef0903",
-    "inputs_sha256": "909596b9e25b21d8e38cbb095f5a4c5b33fa563a560f962f8e3129f6c94b2bd6",
-    "manifest_rules_sha256": "e8ce4dc337e313adcdf4eb661bae608df414233eb2b088542047c2abca70bc23",
+    "inputs_sha256": "b22e309b463b8c3b48e701d51b2cdfef5e5f9df0f92640116a829c1d0756035f",
+    "manifest_rules_sha256": "f33696bb8733378acd5d9b43dd300bae7b192cbcfe9ee56586d127073c14cda6",
     "proofs_lean_sha256": "f6550201227a2b5511a141e6c9048cd948b1c198b0d9f92b46c578302c0a25db",
     "rust_core_files_sha256": "d8a694659d1aa1a49f8d215b29cfb8123cc5a3f638fc7914a350e799cbab071c",
-    "shell_crates_sha256": "10679ec76454b63a899b4e5b0be551adf38128435456ca7409fbc0811d551408",
-    "spec_revs_sha256": "aea40ddc791b9de93d9c35f63977f2c06eb93e991d09299d02f81f410496c28e",
-    "test_crates_sha256": "04738bac342a3471db9697506b32fbc1ed8c293864f5a3348a102c3c3f9ab412"
+    "shell_crates_sha256": "7feb8742459b25a7548801eb7cda233debd82c07a5b855bb7447692ee5242953",
+    "spec_revs_sha256": "f851a35f5b4f17ed1ea73a993990daea79be9e7dcf1f6fc69d9de9846d174580",
+    "test_crates_sha256": "983695194e7ddec02a54217792e37b3b9e86ef6a6563b7358ba8bb2db63edac3"
   },
   "project": "haligward",
-  "proof_tree_sha256": "bb73030164af574cb9abe0f297d814881b809fec5d424823b0cb38d0dcfdbc71",
+  "proof_tree_sha256": "170e20c423f530355508722d2e688000d84e76da8dcaba82e55732f25a5fb588",
   "schema_version": 3,
   "shell_seam_audit": {
     "audited_targets": [
@@ -242,7 +382,7 @@
         "col": 37,
         "core_symbol": "haligward_core::homes_txn::harness_bit",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 481,
+        "line": 487,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -252,7 +392,7 @@
         "col": 9,
         "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 487,
+        "line": 493,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -262,7 +402,7 @@
         "col": 32,
         "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 487,
+        "line": 493,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -272,7 +412,7 @@
         "col": 20,
         "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 800,
+        "line": 840,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -282,7 +422,7 @@
         "col": 15,
         "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 801,
+        "line": 841,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -292,7 +432,7 @@
         "col": 24,
         "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 860,
+        "line": 900,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -302,7 +442,7 @@
         "col": 46,
         "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 865,
+        "line": 905,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -312,7 +452,7 @@
         "col": 38,
         "core_symbol": "haligward_core::policy::evaluate_require_signers",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 911,
+        "line": 951,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -322,7 +462,7 @@
         "col": 27,
         "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 936,
+        "line": 976,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -332,7 +472,27 @@
         "col": 9,
         "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 937,
+        "line": 977,
+        "package": "haligward-cli",
+        "resolution_kind": "lexical_import",
+        "target_kind": "bin",
+        "target_name": "haligward"
+      },
+      {
+        "col": 23,
+        "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
+        "file": "crates/haligward-cli/src/main.rs",
+        "line": 1515,
+        "package": "haligward-cli",
+        "resolution_kind": "lexical_import",
+        "target_kind": "bin",
+        "target_name": "haligward"
+      },
+      {
+        "col": 13,
+        "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
+        "file": "crates/haligward-cli/src/main.rs",
+        "line": 1518,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -342,7 +502,7 @@
         "col": 30,
         "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 1818,
+        "line": 1919,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -352,7 +512,7 @@
         "col": 25,
         "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 1822,
+        "line": 1923,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -362,7 +522,7 @@
         "col": 26,
         "core_symbol": "haligward_core::homes_txn::parse_harness_mask",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 2429,
+        "line": 2623,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -372,7 +532,7 @@
         "col": 20,
         "core_symbol": "haligward_core::homes_txn::harness_effect_allowed",
         "file": "crates/haligward-cli/src/main.rs",
-        "line": 2431,
+        "line": 2625,
         "package": "haligward-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -382,7 +542,7 @@
         "col": 28,
         "core_symbol": "haligward_core::homes_txn::harness_from_index",
         "file": "crates/haligward-shell/src/agentapi.rs",
-        "line": 234,
+        "line": 292,
         "package": "haligward-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -392,7 +552,7 @@
         "col": 29,
         "core_symbol": "haligward_core::policy::effective_posture",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 249,
+        "line": 252,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -402,7 +562,7 @@
         "col": 5,
         "core_symbol": "haligward_core::policy::evaluate_require_signers",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 257,
+        "line": 260,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -412,7 +572,7 @@
         "col": 24,
         "core_symbol": "haligward_core::policy::evaluate_require_signers",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 280,
+        "line": 289,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -422,7 +582,7 @@
         "col": 23,
         "core_symbol": "haligward_core::homes_txn::harness_from_index",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 289,
+        "line": 298,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -432,7 +592,7 @@
         "col": 28,
         "core_symbol": "haligward_core::policy::system_policy_gate",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 320,
+        "line": 329,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -442,7 +602,7 @@
         "col": 13,
         "core_symbol": "haligward_core::policy::system_policy_gate",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 324,
+        "line": 333,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -452,7 +612,7 @@
         "col": 17,
         "core_symbol": "haligward_core::policy::system_policy_gate",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 335,
+        "line": 344,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -462,7 +622,7 @@
         "col": 21,
         "core_symbol": "haligward_core::knob::validate_system_schema",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 345,
+        "line": 354,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -472,7 +632,7 @@
         "col": 31,
         "core_symbol": "haligward_core::policy::effective_posture",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 396,
+        "line": 405,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -482,7 +642,7 @@
         "col": 5,
         "core_symbol": "haligward_core::policy::evaluate_system_path_override",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 403,
+        "line": 412,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -492,7 +652,7 @@
         "col": 21,
         "core_symbol": "haligward_core::knob::validate_knob_edit",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 768,
+        "line": 810,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -502,7 +662,7 @@
         "col": 19,
         "core_symbol": "haligward_core::knob::parse_supported_config_schema",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 769,
+        "line": 811,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -512,7 +672,7 @@
         "col": 20,
         "core_symbol": "haligward_core::knob::supported_config_schema_raw",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 770,
+        "line": 812,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -522,7 +682,7 @@
         "col": 54,
         "core_symbol": "haligward_core::knob::promote_schema_monotone",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 770,
+        "line": 812,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -532,7 +692,7 @@
         "col": 20,
         "core_symbol": "haligward_core::knob::supported_config_schema_raw",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 771,
+        "line": 813,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -542,7 +702,7 @@
         "col": 9,
         "core_symbol": "haligward_core::knob::validate_isolation_profile_sel",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 868,
+        "line": 912,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -552,7 +712,7 @@
         "col": 9,
         "core_symbol": "haligward_core::policy::evaluate_locked_override",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 910,
+        "line": 954,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -562,7 +722,7 @@
         "col": 5,
         "core_symbol": "haligward_core::policy::evaluate_locked_override",
         "file": "crates/haligward-shell/src/config_store.rs",
-        "line": 933,
+        "line": 977,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1062,7 +1222,7 @@
         "col": 59,
         "core_symbol": "haligward_core::skills::skill_support_mask_bits",
         "file": "crates/haligward-shell/src/providers.rs",
-        "line": 281,
+        "line": 293,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1072,7 +1232,7 @@
         "col": 9,
         "core_symbol": "haligward_core::skills::evaluate_skill_admission",
         "file": "crates/haligward-shell/src/providers.rs",
-        "line": 285,
+        "line": 297,
         "package": "haligward-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -1082,7 +1242,7 @@
         "col": 24,
         "core_symbol": "haligward_core::skills::parse_skill_capability_set",
         "file": "crates/haligward-shell/src/providers.rs",
-        "line": 301,
+        "line": 313,
         "package": "haligward-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -1092,7 +1252,7 @@
         "col": 9,
         "core_symbol": "haligward_core::skills::evaluate_skill_capability",
         "file": "crates/haligward-shell/src/providers.rs",
-        "line": 302,
+        "line": 314,
         "package": "haligward-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -1102,7 +1262,7 @@
         "col": 17,
         "core_symbol": "haligward_core::policy::evaluate_provider_response_cap",
         "file": "crates/haligward-shell/src/providers.rs",
-        "line": 387,
+        "line": 411,
         "package": "haligward-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1142,7 +1302,7 @@
         "col": 25,
         "core_symbol": "haligward_core::knob::parse_supported_config_schema",
         "file": "crates/haligward-wire/src/config.rs",
-        "line": 456,
+        "line": 460,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1152,7 +1312,7 @@
         "col": 28,
         "core_symbol": "haligward_core::knob::supported_config_schema_raw",
         "file": "crates/haligward-wire/src/config.rs",
-        "line": 457,
+        "line": 461,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1292,7 +1452,7 @@
         "col": 5,
         "core_symbol": "haligward_core::ident::validate_repo_rel_component",
         "file": "crates/haligward-wire/src/ident.rs",
-        "line": 65,
+        "line": 72,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1302,7 +1462,7 @@
         "col": 12,
         "core_symbol": "haligward_core::ident::validate_canonical_length",
         "file": "crates/haligward-wire/src/ident.rs",
-        "line": 76,
+        "line": 83,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1312,7 +1472,7 @@
         "col": 17,
         "core_symbol": "haligward_core::ident::is_valid_component_byte",
         "file": "crates/haligward-wire/src/ident.rs",
-        "line": 93,
+        "line": 100,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1322,7 +1482,7 @@
         "col": 13,
         "core_symbol": "haligward_core::ident::is_valid_host_byte",
         "file": "crates/haligward-wire/src/ident.rs",
-        "line": 105,
+        "line": 112,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1332,7 +1492,7 @@
         "col": 9,
         "core_symbol": "haligward_core::ident::validate_canonical_length",
         "file": "crates/haligward-wire/src/ident.rs",
-        "line": 154,
+        "line": 161,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1342,7 +1502,7 @@
         "col": 5,
         "core_symbol": "haligward_core::ident::prefix_match_boundary",
         "file": "crates/haligward-wire/src/ident.rs",
-        "line": 182,
+        "line": 189,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1372,7 +1532,7 @@
         "col": 9,
         "core_symbol": "haligward_core::knob::knob_min_schema",
         "file": "crates/haligward-wire/src/knob.rs",
-        "line": 216,
+        "line": 220,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1382,7 +1542,7 @@
         "col": 9,
         "core_symbol": "haligward_core::homes_txn::validate_provider_timeout",
         "file": "crates/haligward-wire/src/providers_wire.rs",
-        "line": 355,
+        "line": 412,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1392,7 +1552,7 @@
         "col": 9,
         "core_symbol": "haligward_core::skills::parse_skill_support_mask",
         "file": "crates/haligward-wire/src/providers_wire.rs",
-        "line": 580,
+        "line": 637,
         "package": "haligward-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1466,8 +1626,8 @@
     "unresolved_possible_calls": [],
     "waived_unresolved_calls": []
   },
-  "snapshot_sha256": "9ead90c11d95e0f8f669cb2ba44084e9e63d37c276f6e4ce41d4af3fc94ab0b9",
-  "source_rev": "0788cb4ec26bc8028568279f6251a98b3524cf94",
+  "snapshot_sha256": "d4989e3a8b95154d890dfb03dab693d38321d243182150b83a8d1adf116e45dd",
+  "source_rev": "55cff9a6246de4d571e3cf110a0d8d161cc99f4c",
   "strict_fspec": true,
   "strict_shell_seam": true,
   "theorem_bindings": [
@@ -1848,7 +2008,7 @@
       ]
     },
     "SPEC-027": {
-      "head_revision_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "head_revision_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "rule_ids": [
         "HW-VREPO-001",
         "HW-VREPO-002",
@@ -1858,6 +2018,18 @@
         "HW-VREPO-006",
         "HW-VREPO-007",
         "HW-VREPO-008"
+      ]
+    },
+    "SPEC-028": {
+      "head_revision_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "rule_ids": [
+        "HW-PRESET-001",
+        "HW-PRESET-002",
+        "HW-PRESET-003",
+        "HW-PRESET-004",
+        "HW-PRESET-005",
+        "HW-PRESET-006",
+        "HW-PRESET-007"
       ]
     }
   },
