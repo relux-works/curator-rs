@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-026 type=spec state=accepted rev_no=4 rev_id=rev_a6t4o44dtnfjyh2mta4q6uofry -->
+<!-- axiloom-spec-sync: key=SPEC-026 type=spec state=accepted rev_no=5 rev_id=rev_xg5zpbbb3joz5kggymit2r3xny -->
 
-> **Key:** `SPEC-026` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_a6t4o44dtnfjyh2mta4q6uofry`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-025](./SPEC-025.md)
+> **Key:** `SPEC-026` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_xg5zpbbb3joz5kggymit2r3xny`)
+> **Grounded On:** [SPEC-025](./SPEC-025.md)
 > **Supports:** [CONF-017](./CONF-017.md)
 
 # SPEC-026: Decoupled Push Ingress (`attachment-ingress/v1`) & Host Attachment Resolution (`haligward-attachments-resolved/v1`) (HW-ATT-007..009)

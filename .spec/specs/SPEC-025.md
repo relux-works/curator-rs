@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-025 type=spec state=accepted rev_no=4 rev_id=rev_pdtdffro7snisx5qggpydr6wey -->
+<!-- axiloom-spec-sync: key=SPEC-025 type=spec state=accepted rev_no=5 rev_id=rev_npezh54s3tolg36odikv2eydnm -->
 
-> **Key:** `SPEC-025` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_pdtdffro7snisx5qggpydr6wey`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md), [SPEC-024](./SPEC-024.md)
+> **Key:** `SPEC-025` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_npezh54s3tolg36odikv2eydnm`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md), [SPEC-024](./SPEC-024.md)
 > **Supports:** [CONF-016](./CONF-016.md), [SPEC-026](./SPEC-026.md)
 
 # SPEC-025: Abstract Seat Attachments (`attachment-provider/v1`), Launch Environment Policy & One-Command Seat Lifecycle (HW-ATT-001..006)

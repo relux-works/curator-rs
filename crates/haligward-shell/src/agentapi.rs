@@ -5,7 +5,7 @@ use crate::{
 };
 use haligward_core::{Harness, VerdictKind, homes_txn::harness_from_index};
 use haligward_wire::{
-    WireError,
+    PresetEntry, PresetName, WireError,
     agentquery::{self, OutputFormat, Query, Statement},
     ident::{AttachmentSlot, HarnessExt, SourceId, provider_role},
     knob::{KnobAddress, ProfileSel, parse_knob_path, parse_knob_string, parse_knob_value},
@@ -50,6 +50,10 @@ const OPS: &[OpSpec] = &[
     op("source_signers", &["source"], false, false, false),
     op("get_source_signers", &["source"], false, false, false),
     op("runtimes", &[], false, false, false),
+    op("presets", &[], false, false, false),
+    op("get_preset", &["name"], false, false, false),
+    op("set_preset", &["name", "seats", "description"], true, false, false),
+    op("unset_preset", &["name"], true, true, false),
     op("providers", &[], false, false, false),
     op("attachments", &[], false, false, false),
     op("set_env", &["knob", "value", "path"], true, false, false),
@@ -74,6 +78,57 @@ const OPS: &[OpSpec] = &[
     op("remove_runtime_model", &["harness", "id", "vendor"], true, true, true),
 ];
 pub fn is_mutation_op(name: &str) -> Result<bool> { Ok(operation(name)?.mutation) }
+/// Consume values in order, including descriptions that happen to spell switches.
+pub fn preset_query(action: &str, tail: &[String], options: &mut ApiOptions,
+    seen: &mut std::collections::BTreeSet<String>) -> Result<(Query, bool)> {
+    let op = match action {
+        "list" => "presets", "get" => "get_preset", "set" => "set_preset", "unset" => "unset_preset",
+        _ => return Err(WireError::InvalidKnobValue.into()),
+    };
+    let mut input = tail.iter().map(String::as_str);
+    let (mut name, mut description, mut seats) = (None, None, Vec::new());
+    while let Some(arg) = input.next() {
+        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(f, v)| (f, Some(v)));
+        let key = if flag == "--json" { "--format" } else { flag };
+        if key.starts_with("--") && key != "--seat" && !seen.insert(key.into()) {
+            return Err(WireError::DuplicateArgument.into());
+        }
+        let mut value = || inline.or_else(|| input.next()).ok_or(WireError::InvalidKnobValue);
+        match flag {
+            "--json" if inline.is_none() => options.format = OutputFormat::Json,
+            "--dry-run" if inline.is_none() => options.dry_run = true,
+            "--confirm" if inline.is_none() => options.confirm = true,
+            "--format" => options.format = match value()? {
+                "json" => OutputFormat::Json, "compact" => OutputFormat::Compact,
+                _ => return Err(WireError::InvalidKnobValue.into()),
+            },
+            "--description" if action == "set" => description = Some(value()?.to_owned()),
+            "--seats" | "--seat" if action == "set" => {
+                if flag == "--seats" {
+                    if !seats.is_empty() { return Err(WireError::DuplicateArgument.into()); }
+                    seats.extend(value()?.split(',').map(str::to_owned));
+                } else {
+                    if seen.contains("--seats") { return Err(WireError::DuplicateArgument.into()); }
+                    seats.push(value()?.to_owned());
+                }
+            }
+            _ if arg.starts_with("--") => return Err(WireError::UnknownField.into()),
+            _ if action != "list" && name.is_none() => name = Some(PresetName::parse(arg)?),
+            _ => return Err(WireError::InvalidKnobValue.into()),
+        }
+    }
+    let mut args = Vec::new();
+    let mut add = |key: &str, value| args.push(agentquery::Argument { key: Some(key.into()), value });
+    if action != "list" { add("name", json!(name.ok_or(WireError::InvalidKnobValue)?)); }
+    if action == "set" {
+        let entry = PresetEntry { seats, description };
+        entry.validate()?;
+        add("seats", json!(entry.seats));
+        if let Some(d) = entry.description { add("description", Value::String(d)); }
+    }
+    let stmt = Statement { operation: op.into(), args, fields: vec![] };
+    Ok((Query { statements: vec![stmt] }, is_mutation_op(op)?))
+}
 type Arguments = BTreeMap<String, Value>;
 fn operation(name: &str) -> Result<&'static OpSpec> {
     OPS.iter().find(|o| o.name == name).ok_or_else(|| WireError::UnknownKnob.into())
@@ -164,6 +219,9 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
                 window: args.get("context_window").map(|v| v.as_u64().filter(|n| *n > 0).ok_or(WireError::InvalidKnobValue)).transpose()?,
             })
         }
+        "set_preset" => ConfigOp::SetPreset(PresetName::parse(string(args, "name")?)?,
+            PresetEntry::parse(json!({"seats":required(args, "seats")?, "description":args.get("description")}))?),
+        "unset_preset" => ConfigOp::UnsetPreset(PresetName::parse(string(args, "name")?)?),
         "set_provider" => {
             let role = provider_role(string(args, "role")?)?;
             let value = if let Some(entry) = args.get("entry") {
@@ -234,7 +292,7 @@ impl AgentApi {
             harnesses.push(harness_from_index(index)?.canonical());
         }
         Ok(
-            json!({"schema":"haligward-configurator-guide/v1","host":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},"config":self.store.show_status()?,"vocabularies":{"harnesses":harnesses,"credential_stores":["native","file","keychain"],"postures":["permissive","hardened"],"isolation":["shared","isolated"],"schemas":[1,2,3,5,7,11,12],"startup_verification":[0,1,2,3]},"api":self.schema(),"examples":["m 'set_env(path=[\"isolation\",\"*\",\"codex\"], value=\"isolated\")' --dry-run","q 'env_configured(knob=\"source_signers.github.com/example-org/repo\")'","m 'unset_source_signer(source=\"github.com/example-org/repo\")' --confirm"]}),
+            json!({"schema":"haligward-configurator-guide/v1","host":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},"config":self.store.show_status()?,"vocabularies":{"harnesses":harnesses,"credential_stores":["native","file","keychain"],"postures":["permissive","hardened"],"isolation":["shared","isolated"],"schemas":[1,2,3,5,7,11,12],"startup_verification":[0,1,2,3]},"api":self.schema(),"examples":["q 'presets()'","m 'set_preset(name=\"alpha\",seats=[\"seat-a\",\"seat-b\"])' --dry-run","m 'set_env(path=[\"isolation\",\"*\",\"codex\"], value=\"isolated\")' --dry-run","q 'env_configured(knob=\"source_signers.github.com/example-org/repo\")'","m 'unset_source_signer(source=\"github.com/example-org/repo\")' --confirm"]}),
         )
     }
     pub fn query(&self, dsl: &str, options: ApiOptions) -> Result<Value> {
@@ -309,6 +367,8 @@ impl AgentApi {
                 self.store.show_source_signers(source)
             }
             "runtimes" => self.store.show_runtimes(),
+            "presets" => self.store.show_presets(),
+            "get_preset" => self.store.show_preset(&PresetName::parse(string(args, "name")?)?),
             "providers" => self.store.show_providers(),
             "attachments" => self.store.show_attachments(),
             "config" => Ok(redact(self.store.load_effective()?.effective.raw().clone())),

@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-019 type=spec state=accepted rev_no=3 rev_id=rev_5h6wjux4vkgrbmqebmwqkagsri -->
+<!-- axiloom-spec-sync: key=SPEC-019 type=spec state=accepted rev_no=4 rev_id=rev_eumhlek7ud5lk6syr5sobysa6u -->
 
-> **Key:** `SPEC-019` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_5h6wjux4vkgrbmqebmwqkagsri`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
+> **Key:** `SPEC-019` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_eumhlek7ud5lk6syr5sobysa6u`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
 > **Supports:** [CONF-011](./CONF-011.md), [REG-001](./REG-001.md)
 
 # SPEC-019: Per-Seat Egress Firewall (haligward-firewall) — Host-VPN Safe PF & nftables Dry-Run / Anchor Coexistence (HW-FW-001..008)

@@ -64,7 +64,7 @@ pub struct Ceilings {
     /// Owned production ceiling (`core + std_side + lean`).
     pub total: usize,
     pub core: usize,
-    /// `haligward-shell`, budget under SPEC-027.
+    /// `haligward-shell`, budget under SPEC-028.
     pub shell: usize,
     pub lean: usize,
     /// Owned Rust test ceiling, enforced separately and in the grand total.
@@ -74,15 +74,14 @@ pub struct Ceilings {
 }
 
 impl Ceilings {
-    /// Ceilings fixed by `HW-CORE-002` and amended by `SPEC-027` `HW-VREPO-008`
-    /// (superseding `SPEC-024` `HW-PARITY-008`).
+    /// Owned LOC limits under SPEC-028 HW-PRESET-007.
     pub const SPEC: Self = Self {
-        total: 25_000,
+        total: 25_800,
         core: 7_490,
-        shell: 10_800,
+        shell: 11_050,
         lean: 5_200,
-        tests: 16_500,
-        grand_total: 41_500,
+        tests: 17_000,
+        grand_total: 42_800,
     };
 }
 

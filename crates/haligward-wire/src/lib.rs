@@ -14,3 +14,5 @@ pub mod skill;
 pub mod sshsig;
 pub mod toml;
 pub use error::{Result, WireError};
+pub use ident::PresetName;
+pub use providers_wire::{MAX_PRESET_DESCRIPTION_BYTES, MAX_PRESET_SEATS, MAX_PRESETS, PresetEntry, sanitize_display};

@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-011 type=spec state=accepted rev_no=3 rev_id=rev_awrvvrj3vgfuacb7cvtvjhl2dq -->
+<!-- axiloom-spec-sync: key=SPEC-011 type=spec state=accepted rev_no=4 rev_id=rev_qijim5upamrrilcasjg2wvf47y -->
 
-> **Key:** `SPEC-011` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_awrvvrj3vgfuacb7cvtvjhl2dq`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md)
+> **Key:** `SPEC-011` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_qijim5upamrrilcasjg2wvf47y`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md)
 > **Supports:** [CONF-005](./CONF-005.md), [SPEC-022](./SPEC-022.md)
 
 # SPEC-011: Separate Self-Describing haligward-configurator CLI, Shared Machine Config Engine & Provider Registry Admin (HW-CFG-001..009)

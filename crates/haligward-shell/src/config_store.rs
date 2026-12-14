@@ -8,7 +8,7 @@ use haligward_core::{
     SystemPolicyDecision, knob, policy,
 };
 use haligward_wire::{
-    WireError,
+    PresetEntry, PresetName, WireError,
     config::{MachineConfig, SystemConfig},
     ident::{AttachmentSlot, HarnessExt, ProfileId, SourceId},
     json_ccj,
@@ -160,6 +160,8 @@ pub enum ConfigOp {
         notes: Option<String>,
     },
     UnsetRuntime(Harness),
+    SetPreset(PresetName, PresetEntry),
+    UnsetPreset(PresetName),
     SetProvider(ProviderRole, ProviderEntry),
     UnsetProvider(ProviderRole),
     SetAttachment {
@@ -244,7 +246,8 @@ fn merge(base: &mut Value, overlay: &Value) {
         *base = overlay.clone();
     }
 }
-pub(crate) fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineConfig> {
+/// Combine validated config layers for an effective view. Does not authorize system files.
+pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineConfig> {
     let present = system.get("schema_version").is_some();
     let effective_posture = policy::effective_posture(
         posture(user),
@@ -264,6 +267,12 @@ pub(crate) fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<M
         obj.remove("locked");
     }
     merge(&mut raw, user);
+    // A preset is one declaration, including the absence of a description.
+    if let Some(entries) = user.get("presets").and_then(Value::as_object) {
+        for (name, entry) in entries {
+            put(&mut raw, &segments(&["presets", name]), Some(entry.clone()))?;
+        }
+    }
     for key in locks {
         let path = lock_path(key);
         put(&mut raw, &path, at(system, &path).cloned())?;
@@ -488,6 +497,9 @@ impl ConfigStore {
             system_config_path: sys.selected_path,
         })
     }
+    pub fn verify_loaded_preimages(&self, loaded: &LoadedConfig) -> Result<()> {
+        self.verify_preimages(loaded)
+    }
     pub fn verify_preimages(&self, loaded: &LoadedConfig) -> Result<()> {
         for (path, expected) in &loaded.preimage_sha256 {
             let current = match fs_safe::sha256_file_observation(path) {
@@ -542,6 +554,15 @@ impl ConfigStore {
         if edits.iter().any(|(_, d, _)| *d != dry) { return Err(WireError::InvalidKnobValue.into()); }
         let mut loaded = self.load_effective()?;
         let destination = loaded.source_path.clone().unwrap_or_else(|| self.paths.write_path());
+        let primary = self.paths.home_dir.join(".haligward/config.json");
+        if self.paths.config_path.is_none() && destination != primary
+            && edits.iter().any(|(op, ..)| matches!(op,
+                ConfigOp::SetPreset(..) | ConfigOp::UnsetPreset(_)
+                | ConfigOp::SetEnv(KnobAddress::Preset { .. }, _)
+                | ConfigOp::UnsetEnv(KnobAddress::Preset { .. }))) {
+            return Err(crate::ShellError::from(CoreError::EvidenceUnavailable)
+                .with_detail("preset mutations require primary ~/.haligward/config.json; migrate legacy config first"));
+        }
         path_text(&destination)?;
         let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
         let managed = self.paths.managed_parent(parent);
@@ -631,6 +652,24 @@ impl ConfigStore {
         Ok(redact(self.load_effective()?.effective.raw().clone()).get("providers").cloned()
             .unwrap_or_else(|| json!({})))
     }
+    pub fn show_presets(&self) -> Result<Value> {
+        let loaded = self.load_effective()?;
+        let mut out = serde_json::Map::new();
+        if let Some(map) = loaded.effective.raw().get("presets").and_then(Value::as_object) {
+            for (name, value) in map {
+                out.insert(name.clone(), serde_json::to_value(PresetEntry::parse(value.clone())?)?);
+            }
+        }
+        Ok(Value::Object(out))
+    }
+    pub fn preset_from_loaded(loaded: &LoadedConfig, name: &PresetName) -> Result<PresetEntry> {
+        let entry = loaded.effective.raw().get("presets").and_then(|m| m.get(name.as_str()))
+            .ok_or(CoreError::EvidenceUnavailable)?;
+        Ok(PresetEntry::parse(entry.clone())?)
+    }
+    pub fn show_preset(&self, name: &PresetName) -> Result<Value> {
+        Ok(serde_json::to_value(Self::preset_from_loaded(&self.load_effective()?, name)?)?)
+    }
     pub fn show_attachments(&self) -> Result<Value> {
         Ok(self.load_effective()?.effective.raw().get("attachments").cloned().unwrap_or_else(|| json!({})))
     }
@@ -684,6 +723,7 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
         | ConfigOp::UnsetTop(_)
         | ConfigOp::UnsetSourceSigner(_)
         | ConfigOp::UnsetCredentialStore(_, _)
+        | ConfigOp::UnsetPreset(_)
         | ConfigOp::UnsetProvider(_)
         | ConfigOp::UnsetAttachment(_)
         | ConfigOp::UnsetRuntime(_) => return Ok(true),
@@ -721,6 +761,7 @@ pub fn address_path(address: &KnobAddress) -> Vec<String> {
         address,
         KnobAddress::AllowedSources
             | KnobAddress::SecurityPosture
+            | KnobAddress::Preset { .. }
             | KnobAddress::Provider { .. }
             | KnobAddress::Attachment { .. }
             | KnobAddress::Runtime { .. }
@@ -737,6 +778,7 @@ pub fn knob_value(value: KnobValue) -> Result<Value> {
         KnobValue::Strings(v) => json!(v),
         KnobValue::Null => Value::Null,
         KnobValue::SourceSigners(v) | KnobValue::Overlays(v) | KnobValue::Runtime(v) => v,
+        KnobValue::Preset(v) => serde_json::to_value(v)?,
         KnobValue::Provider(v) => serde_json::to_value(v)?,
         KnobValue::Attachment(v) => serde_json::to_value(v)?,
         KnobValue::StartupVerification(v) => json!({"level":v}),
@@ -816,6 +858,8 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             (a, Some(entry))
         }
         ConfigOp::UnsetRuntime(harness) => (KnobAddress::Runtime { harness }, None),
+        ConfigOp::SetPreset(name, entry) => (KnobAddress::Preset { name }, Some(serde_json::to_value(entry)?)),
+        ConfigOp::UnsetPreset(name) => (KnobAddress::Preset { name }, None),
         ConfigOp::SetProvider(role, entry) => (
             KnobAddress::Provider { role },
             Some(serde_json::to_value(entry)?),
@@ -1310,6 +1354,32 @@ mod tests {
             merged(&invalid, &system, &loaded.system_locks),
             Err(crate::ShellError::Core(CoreError::HardenedFloorViolation))
         ));
+        Ok(())
+    }
+    #[test]
+    fn preset_edits_obey_parent_and_entry_locks_and_confirmation() -> Result<()> {
+        let (_tmp, store) = fixture(base(), ".haligward")?;
+        let mut loaded = store.load_effective()?;
+        let name = PresetName::parse("alpha")?;
+        let address = KnobAddress::Preset { name: name.clone() };
+        let entry = PresetEntry::parse(json!({"seats":["seat-b"]}))?;
+        let unset = ConfigOp::UnsetPreset(name.clone());
+        assert!(requires_confirmation(&loaded, &unset)?);
+        for lock in ["presets", "presets.alpha"] {
+            loaded.system_raw = json!({"schema_version":12,"presets":{"alpha":{"seats":["seat-a"]}},"locked":[lock]});
+            loaded.system_locks = system_locks_from(&loaded.system_raw);
+            loaded.effective = merged(&loaded.user_raw, &loaded.system_raw, &loaded.system_locks)?;
+            for op in [
+                ConfigOp::SetPreset(name.clone(), entry.clone()), unset.clone(),
+                ConfigOp::SetEnv(address.clone(), KnobValue::Preset(entry.clone())),
+                ConfigOp::UnsetEnv(address.clone()),
+            ] {
+                for dry in [true, false] {
+                    assert!(matches!(candidate(&loaded, op.clone(), dry),
+                        Err(crate::ShellError::Core(CoreError::LockedBySystem))));
+                }
+            }
+        }
         Ok(())
     }
     #[test]

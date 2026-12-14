@@ -1,8 +1,9 @@
 //! Closed addresses with schema-directed values. Strings are never JSON-sniffed.
 use crate::{
     Result, WireError,
-    ident::{HarnessExt, ProfileId, SourceId, provider_name, provider_role},
+    ident::{HarnessExt, PresetName, ProfileId, SourceId, provider_name, provider_role},
     json_ccj,
+    providers_wire::PresetEntry,
 };
 use haligward_core::types::{Harness, ProviderRole};
 use serde_json::Value;
@@ -60,6 +61,7 @@ pub enum KnobAddress {
     NativeHome {
         harness: Harness,
     },
+    Preset { name: PresetName },
     Provider {
         role: ProviderRole,
     },
@@ -80,7 +82,7 @@ pub fn parse_knob_string(s: &str) -> Result<KnobAddress> {
     }
     let parts: Vec<String> = s.split('.').map(str::to_owned).collect();
     let limit = match parts.first().map(String::as_str) {
-        Some("permissions" | "overlays") => 2,
+        Some("permissions" | "overlays" | "presets") => 2,
         Some("credential_store" | "isolation") => 3,
         _ => usize::MAX,
     };
@@ -130,6 +132,7 @@ pub fn parse_knob_path(segments: &[String]) -> Result<KnobAddress> {
         ["native_home", h] => NativeHome {
             harness: Harness::parse(h)?,
         },
+        ["presets", name] => Preset { name: PresetName::parse(name)? },
         ["providers", role] => Provider {
             role: provider_role(role)?,
         },
@@ -169,6 +172,7 @@ pub fn render_knob_path(address: &KnobAddress) -> Vec<String> {
             ]
         }
         NativeHome { harness } => vec!["native_home".into(), harness.canonical().into()],
+        Preset { name } => vec!["presets".into(), name.to_string()],
         Provider { role } => vec!["providers".into(), provider_name(*role).into()],
         Attachment { slot } => vec!["attachments".into(), slot.clone()],
         Runtime { harness } => vec!["runtimes".into(), harness.canonical().into()],
@@ -207,7 +211,7 @@ impl KnobAddress {
             Self::CredentialStoreDefault { .. } => KnobKind::CredentialStoreDefault,
             Self::CredentialStoreProfile { .. } => KnobKind::CredentialStoreProfile,
             Self::NativeHome { .. } => KnobKind::NativeHomeFor,
-            Self::Provider { .. } | Self::Attachment { .. } => KnobKind::ProviderRoleEntry,
+            Self::Preset { .. } | Self::Provider { .. } | Self::Attachment { .. } => KnobKind::ProviderRoleEntry,
             Self::Runtime { .. } => KnobKind::RuntimeEntry,
             Self::StartupVerification => KnobKind::StartupVerification,
         }
@@ -224,6 +228,7 @@ pub enum KnobValue {
     Null,
     SourceSigners(Value),
     Overlays(Value),
+    Preset(PresetEntry),
     Provider(crate::providers_wire::ProviderEntry),
     Attachment(crate::providers_wire::AttachmentEntry),
     Runtime(Value),
@@ -252,6 +257,7 @@ pub fn parse_knob_value(address: &KnobAddress, value: Value) -> Result<KnobValue
             crate::config::validate_overlays(&value)?;
             Ok(KnobValue::Overlays(value))
         }
+        Preset { .. } => Ok(KnobValue::Preset(PresetEntry::parse(value)?)),
         Provider { .. } => {
             let p: crate::providers_wire::ProviderEntry =
                 serde_json::from_value(value).map_err(|_| invalid)?;

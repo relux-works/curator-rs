@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-004 type=conformance state=accepted rev_no=4 rev_id=rev_kondnlh7pedbxhy37kqmuwwiei -->
+<!-- axiloom-spec-sync: key=CONF-004 type=conformance state=accepted rev_no=5 rev_id=rev_caejy6w2eseqchsjtmtmxzmpu4 -->
 
-> **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_kondnlh7pedbxhy37kqmuwwiei`)
+> **Key:** `CONF-004` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_caejy6w2eseqchsjtmtmxzmpu4`)
 > **Grounded On:** [SPEC-010](./SPEC-010.md)
 
 # CONF-004: Host Harness & Model Availability Registry Conformance Suite (SPEC-010)

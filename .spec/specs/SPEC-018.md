@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-018 type=spec state=accepted rev_no=3 rev_id=rev_hyjykk7wxmrcxvp2ykuc6nlhmu -->
+<!-- axiloom-spec-sync: key=SPEC-018 type=spec state=accepted rev_no=4 rev_id=rev_eoo7bftb4ecoeetyoan4y463fm -->
 
-> **Key:** `SPEC-018` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_hyjykk7wxmrcxvp2ykuc6nlhmu`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
+> **Key:** `SPEC-018` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_eoo7bftb4ecoeetyoan4y463fm`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
 > **Supports:** [CONF-011](./CONF-011.md), [REG-001](./REG-001.md)
 
 # SPEC-018: Universal Zero-Secret Capability Proxy & Host-Side sign.sock (haligward-proxy) (HW-PROXY-001..010)

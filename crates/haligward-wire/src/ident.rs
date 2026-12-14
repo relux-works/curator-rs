@@ -43,6 +43,13 @@ identifier!(RepoRelPath);
 identifier!(ProfileId);
 identifier!(SeatName);
 identifier!(AttachmentSlot);
+identifier!(PresetName);
+impl PresetName {
+    pub fn parse(s: &str) -> Result<Self> {
+        if s.contains('.') { return Err(WireError::InvalidKnobValue); }
+        SeatName::parse(s).map(|id| Self(id.into()))
+    }
+}
 impl SeatName {
     pub fn parse(s: &str) -> Result<Self> {
         if s.len() > 64 || s.contains("..") { return Err(WireError::InvalidKnobValue); }

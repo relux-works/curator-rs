@@ -905,7 +905,7 @@ Project command collision and legacy-shim ownership rules are documented in
 | 1 | Replays `dir036-rust-lean-parity.json`, `d617-meta-keeper.json` and `b1-b22-regressions.json`. |
 | 2 | Spawns executable mock scripts for the five provider roles and checks envelopes, disabled-role refusal, hardened env-override refusal and the 1 MiB response cap. |
 | 3 | Every defect `B1`..`B14`, `B16`, `B17`, `B18` and `B22` has at least one passing witness vector. |
-| 4 | Owned production Rust and Lean LOC stay within the ceilings (production <= 25,000, shell <= 10,800, tests <= 16,500, combined <= 41,500) and no deleted subsystem is referenced. |
+| 4 | Owned production Rust and Lean LOC stay within the ceilings (production <= 25,800, core <= 7,490, shell <= 11,050, Lean <= 5,200, tests <= 17,000, combined <= 42,800) and no deleted subsystem is referenced. |
 | 5 | Optional live Go-vs-Rust configurator differential (skipped unless both binaries are configured). |
 
 ```sh

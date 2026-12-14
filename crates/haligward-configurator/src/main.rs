@@ -176,11 +176,12 @@ fn adapt(args: &[String], flags: &mut Flags) -> Result<(Query, bool), ShellError
     if let [dsl] = tail && matches!(cmd.as_str(), "q" | "m") {
         return Ok((agentquery::parse(dsl)?, cmd == "m"));
     }
-    let action = if matches!(cmd.as_str(), "env" | "source-signers" | "runtime" | "provider" | "credential-store") {
-        if let Some((a, rest)) = tail.split_first() { tail = rest; a.as_str() }
+    let action = if matches!(cmd.as_str(), "env" | "source-signers" | "runtime" | "provider" | "credential-store" | "preset") {
+        if let Some((a, rest)) = tail.split_first() && (cmd != "preset" || !a.starts_with('-')) { tail = rest; a.as_str() }
         else { match cmd.as_str() { "env" => "show", "credential-store" => "get", _ => "list" } }
     } else { "" };
     let (op, positional, allowed) = match (cmd.as_str(), action) {
+        ("preset", _) => return haligward_shell::preset_query(action, tail, &mut flags.options, &mut flags.seen),
         ("guide" | "help" | "--help" | "-h", _) | ("runtime", "guide") => ("guide", "", "topic"),
         ("schema", _) => ("schema", "", ""),
         ("status" | "validate", _) => ("status", "", ""),

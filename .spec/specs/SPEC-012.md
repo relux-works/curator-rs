@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-012 type=spec state=accepted rev_no=5 rev_id=rev_44fqb7763tfnlj4qboahckfbyu -->
+<!-- axiloom-spec-sync: key=SPEC-012 type=spec state=accepted rev_no=6 rev_id=rev_2hl53akur7uqbnr4lwjzyzutni -->
 
-> **Key:** `SPEC-012` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_44fqb7763tfnlj4qboahckfbyu`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md)
+> **Key:** `SPEC-012` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_2hl53akur7uqbnr4lwjzyzutni`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md)
 > **Supports:** [CONF-006](./CONF-006.md)
 
 # SPEC-012: Standard Agent-Facing API (agentquery guide/schema/q/m) for haligward & haligward-configurator (HW-API-001..009)
@@ -11,7 +11,7 @@ This specification standardizes the Agent-Facing API (`guide`, `schema()`, `q <d
 Scope:
 - Zero-dependency standard `agentquery` engine (parsing, AST execution, field projection, presets, semicolon batching, `--format compact|json`, `schema()` introspection, progressive `guide(topic=...)`, `--dry-run`, `--confirm`, structured refusal errors).
 - Everyday `haligward` Agent-Facing API (`haligward guide`, `haligward schema`, `haligward q <dsl>`, `haligward m <dsl>`) exposing read-only operational entities (`runtimes()`, `tiers()`, `profiles()`, `environments()`, `sessions()`, `summary()`, `schema()`, `guide()`) and safe everyday profile mutations (`use_profile()`).
-- Dedicated `haligward-configurator` Agent-Facing API (`haligward-configurator guide`, `haligward-configurator schema`, `haligward-configurator q <dsl>`, `haligward-configurator m <dsl>`) exposing machine config introspection (`status()`, `vocabularies()`, `knobs()`, `runtimes()`, `credential_stores()`, `env()`, `top()`, `validate()`, `schema()`, `guide()`) and validated mutations (`set_credential_store`, `unset_credential_store`, `set_runtime`, `enable_runtime`, `disable_runtime`, `unset_runtime`, `add_runtime_model`, `remove_runtime_model`, `set_env`, `unset_env`, `set_top`, `unset_top`, `set_startup_verification`) backed by `config_store`.
+- Dedicated `haligward-configurator` Agent-Facing API (`haligward-configurator guide`, `haligward-configurator schema`, `haligward-configurator q <dsl>`, `haligward-configurator m <dsl>`) exposing machine config introspection (`status()`, `vocabularies()`, `knobs()`, `runtimes()`, `presets()`, `get_preset(name)`, `credential_stores()`, `env()`, `top()`, `validate()`, `schema()`, `guide()`) and validated mutations (`set_credential_store`, `unset_credential_store`, `set_runtime`, `enable_runtime`, `disable_runtime`, `unset_runtime`, `add_runtime_model`, `remove_runtime_model`, `set_preset`, `unset_preset`, `set_env`, `unset_env`, `set_top`, `unset_top`, `set_startup_verification`) backed by `config_store`.
 - Full backwards compatibility for `haligward env config ...`, `haligward runtime ...`, and `haligward-configurator env|runtime|get|set|unset|show|validate`.
 - Updated thin `skills/haligward-configurator/SKILL.md` (<= 45 lines) targeting `haligward-configurator guide`, `q 'schema()'`, `q`, and `m`.
 
@@ -26,7 +26,7 @@ Keywords MUST, MUST NOT, REQUIRED, SHALL, SHOULD, and MAY follow RFC 2119 and RF
 - `HW-API-001` (decided): Canonical `agentquery` Engine — Both `haligward` and `haligward-configurator` MUST parse, project, batch, introspect, and execute `q` and `m` queries through the canonical `agentquery` engine rather than ad-hoc string splitters or ad-hoc `--json` formats.
 - `HW-API-002` (decided): Uniform CLI Surface — Both `haligward` and `haligward-configurator` MUST expose `guide [--topic <name>] [--format compact|json]`, `schema [--format compact|json]`, `q <dsl> [--format compact|json]`, and `m <dsl> [--format compact|json] [--dry-run] [--confirm]`. Default `--format` MUST be `compact`, while `--format json` MUST emit canonical JSON.
 - `HW-API-003` (decided): Everyday `haligward q` Discovery — `haligward q 'runtimes()'` MUST return locally enabled harnesses, binaries, availability, effective credential store, models, tiers, and notes with field projection and presets. Semicolon batching MUST work in a single call.
-- `HW-API-004` (decided): Dedicated `haligward-configurator` DSL — `haligward-configurator q` MUST expose `schema()`, `guide()`, `status()`, `vocabularies()`, `knobs()`, `runtimes()`, `credential_stores()`, `env()`, `top()`, and `validate()`. `haligward-configurator m` MUST expose validated mutations with Layer-1 `Enum`/`Required` checks, structured errors, `--dry-run` preview without mutating live config state, and `--confirm` enforcement on ALL `destructive: true` mutations (`unset_credential_store`, `unset_runtime`, `remove_runtime_model`, `unset_env`, `unset_top`).
+- `HW-API-004` (decided): Dedicated `haligward-configurator` DSL — `haligward-configurator q` MUST expose `schema()`, `guide()`, `status()`, `vocabularies()`, `knobs()`, `runtimes()`, `credential_stores()`, `env()`, `top()`, and `validate()`. `haligward-configurator m` MUST expose validated mutations with Layer-1 `Enum`/`Required` checks, structured errors, `--dry-run` preview without mutating live config state, and `--confirm` enforcement on ALL `destructive: true` mutations (`unset_credential_store`, `unset_runtime`, `remove_runtime_model`, `unset_preset`, `unset_env`, `unset_top`).
 - `HW-API-005` (decided): Zero-Config & Read-Only Safety — `guide`, `schema`, and `q` MUST perform zero disk writes, MUST NOT execute probed binaries, MUST NOT leak secrets (`build_ssh`/`build_https`), and `guide`/`schema`/`status`/`vocabularies`/`knobs` MUST succeed even when no machine config file exists yet.
 - `HW-API-006` (decided): Zero Harness-Boundary Drift — Production files MUST NOT duplicate concrete external provider internals; runtime capabilities and validation cross only the replaceable `runtime-provider/v1` CLI seam.
 - `HW-API-007` (decided): Backwards Compatibility — Every registered subcommand (`guide`, `schema`, `q`, `m`) MUST support zero-write help, and existing `haligward env config` and `haligward runtime` flows MUST remain intact.
@@ -49,6 +49,7 @@ Keywords MUST, MUST NOT, REQUIRED, SHALL, SHOULD, and MAY follow RFC 2119 and RF
 - `haligward-configurator [--config <path>] q '<dsl>' [--format compact|json]`
 - `haligward-configurator [--config <path>] m '<dsl>' [--format compact|json] [--dry-run] [--confirm]`
 - `haligward-configurator runtime add-model <harness> <id> [--tiers ...] [--efforts ...|--reasoning ...] [--recommended ...] [--context-window N] [--vendor V] [--notes TEXT] [--dry-run] [--json|--format compact|json]`
+- `haligward-configurator preset [list|get <name>|set <name> (--seats ...|--seat ...) [--description TEXT]|unset <name> --confirm] [--dry-run] [--json|--format compact|json]` (`SPEC-028 HW-PRESET-003`)
 - `haligward-configurator runtime remove-model <harness> <id> [--vendor V] [--dry-run] [--confirm] [--json|--format compact|json]`
 
 ## 5. Honest Threat Model, Security & Access Control Invariants

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use crate::{
     Result, ShellError,
-    config_store::ConfigStore,
+    config_store::{ConfigStore, LoadedConfig},
     mcp_native::is_s4_forbidden_env_name,
     profiles::private_dir,
     providers::run_bounded_split_cap,
@@ -235,8 +235,7 @@ pub fn render_degraded_banner(
     }
     Some(lines.join("\n"))
 }
-fn registered_attachments(store: &ConfigStore) -> Result<BTreeMap<String, AttachmentEntry>> {
-    let loaded = store.load_effective()?;
+fn registered_attachments(loaded: &LoadedConfig) -> Result<BTreeMap<String, AttachmentEntry>> {
     let mut out = BTreeMap::new();
     if let Some(map) = loaded.effective.raw().get("attachments").and_then(Value::as_object) {
         for (slot, raw) in map {
@@ -447,18 +446,14 @@ fn probe_one(
         ingress,
     )
 }
-pub fn check_owned_private_dir(dir: &Path) -> Result<()> {
-    let euid = Uid::effective().as_raw();
-    let meta = fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid || meta.mode() & 0o022 != 0 {
-        return Err(CoreError::PathEscapeRefused.into());
-    }
-    Ok(())
-}
+pub use crate::fs_safe::check_owned_private_dir;
 /// Validates `seat_dir` (and its parent) as operator-owned private non-symlink directories,
 /// verifies `<seat_dir>/<filename>` is a regular, operator-owned, single-link file, snapshots
 /// its bytes for rollback, and removes it (`HW-ATT-006`).
 pub fn remove_owned_seat_file(seat_dir: &Path, filename: &str) -> Result<Option<(PathBuf, Vec<u8>)>> {
+    if Path::new(filename).file_name() != Some(std::ffi::OsStr::new(filename)) {
+        return Err(CoreError::PathEscapeRefused.into());
+    }
     if !seat_dir.try_exists()? {
         return Ok(None);
     }
@@ -475,8 +470,29 @@ pub fn remove_owned_seat_file(seat_dir: &Path, filename: &str) -> Result<Option<
             if meta.file_type().is_symlink() || !meta.is_file() || meta.uid() != euid || meta.nlink() != 1 {
                 return Err(CoreError::PathEscapeRefused.into());
             }
-            let bytes = fs::read(&path)?;
-            fs::remove_file(&path)?;
+            let staged = tempfile::NamedTempFile::new_in(seat_dir)?.into_temp_path();
+            fs::rename(&path, &staged)?;
+            // Read the inode we removed, never an intervening publication at path.
+            let bytes = match crate::profiles::read_file(&staged) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    if let Err(e) = fs::hard_link(&staged, &path)
+                        && e.kind() != std::io::ErrorKind::AlreadyExists {
+                        staged.keep().map_err(|e| e.error)?;
+                        return Err(ShellError::from(e).with_detail("runtime_restore_failed"));
+                    }
+                    staged.close().map_err(ShellError::from)
+                        .and_then(|()| crate::fs_safe::sync_dir(seat_dir))
+                        .map_err(|e| ShellError::from(CoreError::EvidenceUnavailable)
+                            .with_detail(format!("runtime_restore_failed: {e}")))?;
+                    return Err(CoreError::EvidenceUnavailable.into());
+                }
+            };
+            if let Err(e) = staged.close().map_err(ShellError::from).and_then(|_| crate::fs_safe::sync_dir(seat_dir)) {
+                crate::fs_safe::restore_file_if_absent(&path, &bytes, 0o600)
+                    .map_err(|restore| e.with_detail(format!("runtime_restore_failed: {restore}")))?;
+                return Err(CoreError::EvidenceUnavailable.into());
+            }
             Ok(Some((path, bytes)))
         }
     }
@@ -529,7 +545,12 @@ pub fn run_seat_attachments(
     declarations: &[SeatAttachment],
     write_log: bool,
 ) -> Result<SeatAttachmentRun> {
-    let registry = registered_attachments(store)?;
+    run_seat_attachments_with_loaded(&store.load_effective()?, ctx, declarations, write_log)
+}
+pub fn run_seat_attachments_with_loaded(
+    loaded: &LoadedConfig, ctx: &AttachmentContext<'_>, declarations: &[SeatAttachment], write_log: bool,
+) -> Result<SeatAttachmentRun> {
+    let registry = if declarations.is_empty() { BTreeMap::new() } else { registered_attachments(loaded)? };
     let mut entries = Vec::with_capacity(declarations.len());
     let mut env = BTreeMap::new();
     let mut ingress = Vec::new();
@@ -581,7 +602,7 @@ pub fn check_registered_attachments(
     slot: Option<&str>,
     ctx: &AttachmentContext<'_>,
 ) -> Result<SeatAttachmentSnapshot> {
-    let registry = registered_attachments(store)?;
+    let registry = registered_attachments(&store.load_effective()?)?;
     let decls: Vec<SeatAttachment> = match slot {
         Some(slot) => {
             AttachmentSlot::parse(slot)?;

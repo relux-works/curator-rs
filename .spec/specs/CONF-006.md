@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-006 type=conformance state=accepted rev_no=4 rev_id=rev_xbl24xygwv33xjje7p2fbj4txi -->
+<!-- axiloom-spec-sync: key=CONF-006 type=conformance state=accepted rev_no=5 rev_id=rev_rqlv5zyaveyfofbuxecsziyudi -->
 
-> **Key:** `CONF-006` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_xbl24xygwv33xjje7p2fbj4txi`)
+> **Key:** `CONF-006` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_rqlv5zyaveyfofbuxecsziyudi`)
 > **Grounded On:** [SPEC-012](./SPEC-012.md)
 
 # CONF-006: Agent-Facing API (agentquery) Conformance Suite for haligward & haligward-configurator (SPEC-012)

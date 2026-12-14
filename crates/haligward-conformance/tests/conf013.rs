@@ -217,11 +217,12 @@ fn gate4_owned_loc_ceiling_and_strip_boundary() -> TestResult {
         m.core > 0 && m.std_side() > 0 && m.lean > 0,
         "measured {m:?}"
     );
+    let c = loc::Ceilings::SPEC;
     assert!(
-        m.production() <= 25_000 && m.core <= 7_490 && m.tests <= 16_500,
+        m.production() <= c.total && m.core <= c.core && m.shell <= c.shell && m.lean <= c.lean && m.tests <= c.tests,
         "measured {m:?}"
     );
-    assert!(m.grand_total() <= 41_500, "measured {m:?}");
+    assert!(m.grand_total() <= c.grand_total, "measured {m:?}");
     // The partition is real: tests are measured separately and are not production.
     assert!(m.tests > 0 && m.conformance > 0, "measured {m:?}");
     assert_eq!(m.production() + m.tests, m.grand_total());

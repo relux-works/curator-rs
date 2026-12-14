@@ -3,9 +3,9 @@
 //! Only provider-owned audit backends/grants are open JSON sections.
 use crate::{
     Result, WireError,
-    ident::{HarnessExt, ProfileId, SourceId, provider_role},
+    ident::{HarnessExt, PresetName, ProfileId, SourceId, provider_role},
     json_ccj,
-    providers_wire::ProviderEntry,
+    providers_wire::{MAX_PRESETS, PresetEntry, ProviderEntry},
 };
 use haligward_core::types::Harness;
 use serde::{Deserialize, Serialize};
@@ -440,6 +440,10 @@ fn validate_environments(v: &Value, schema: u64) -> Result<()> {
 }
 fn validate_config(v: &Value, system: bool) -> Result<()> {
     json_ccj::canonical(v)?;
+    // Preset shape errors precede even the schema-one posture restriction.
+    if v.get("presets").is_some_and(|p| !p.is_object()) {
+        return Err(WireError::InvalidKnobValue);
+    }
     if v.get("schema_version").and_then(Value::as_u64) == Some(1)
         && (v.get("security_posture").is_some() || v.get("environments").is_some())
     {
@@ -447,7 +451,7 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
     }
     let obj = shape(
         v,
-        "schema_version!:n skills_root:s default_agents:l preferred_locale:s? adapter_mode:s worktree_alias_pattern:s projects:o allowed_sources:l audit:o? security_posture:s audit_registries:a? disable_builtin_registries:b execution:o? build_ssh:o? build_https:o? script_interpreters:o? script_diagnostics_dir:s? environments:o extensions:o runtimes:o providers:o attachments:o startup_verification:o locked:l",
+        "schema_version!:n skills_root:s default_agents:l preferred_locale:s? adapter_mode:s worktree_alias_pattern:s projects:o allowed_sources:l audit:o? security_posture:s audit_registries:a? disable_builtin_registries:b execution:o? build_ssh:o? build_https:o? script_interpreters:o? script_diagnostics_dir:s? environments:o extensions:o runtimes:o providers:o attachments:o presets:o startup_verification:o locked:l",
     )?;
     let raw_schema = member(v, "schema_version")?
         .as_u64()
@@ -488,6 +492,15 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                     return Err(WireError::UnsupportedSchemaVersion);
                 }
                 validate_startup(value)?;
+            }
+            "presets" => {
+                if schema < 12 { return Err(WireError::UnsupportedSchemaVersion); }
+                let map = object(value)?;
+                if map.len() > MAX_PRESETS { return Err(WireError::InvalidKnobValue); }
+                for (name, entry) in map {
+                    PresetName::parse(name)?;
+                    PresetEntry::parse(entry.clone())?;
+                }
             }
             "runtimes" | "providers" | "attachments" => {
                 if schema < 5 {
@@ -591,6 +604,9 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
     Ok(())
 }
 fn lockable(key: &str) -> bool {
+    if key == "presets" || key.strip_prefix("presets.").is_some_and(|n| PresetName::parse(n).is_ok()) {
+        return true;
+    }
     if let Some(role) = key.strip_prefix("providers.") {
         return provider_role(role).is_ok();
     }

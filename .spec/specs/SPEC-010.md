@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-010 type=spec state=accepted rev_no=5 rev_id=rev_mjzhr3c2ebzrrsegtgompyz4qa -->
+<!-- axiloom-spec-sync: key=SPEC-010 type=spec state=accepted rev_no=6 rev_id=rev_nc3y2evua7dcm4lzwbzrlpcyri -->
 
-> **Key:** `SPEC-010` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_mjzhr3c2ebzrrsegtgompyz4qa`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md)
+> **Key:** `SPEC-010` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_nc3y2evua7dcm4lzwbzrlpcyri`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md)
 > **Supports:** [CONF-004](./CONF-004.md)
 
 # SPEC-010: Dynamic Global Host Harness & Model Availability Registry (haligward runtime guide) (HW-RUN-001..009)

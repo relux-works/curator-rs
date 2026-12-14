@@ -13,7 +13,8 @@
   "llbc_stem": "haligward_core",
   "specs": {
     "FSPEC-001": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
-    "SPEC-027": "rev_5ihffq54hp7au2qwxrivwndmjq"
+    "SPEC-027": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+    "SPEC-028": "rev_bwyniz7ylchsgvzg7mxe5bp2zy"
   },
   "fspecs": [
     "FSPEC-001"
@@ -27,7 +28,8 @@
     "haligward-configurator"
   ],
   "prebuild_bins_crates": [
-    "haligward-cli"
+    "haligward-cli",
+    "haligward-configurator"
   ],
   "excluded_targets": [
     {
@@ -803,7 +805,7 @@
     {
       "rule_id": "HW-VREPO-001",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "cli",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -814,7 +816,7 @@
     {
       "rule_id": "HW-VREPO-002",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -825,7 +827,7 @@
     {
       "rule_id": "HW-VREPO-003",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -836,7 +838,7 @@
     {
       "rule_id": "HW-VREPO-004",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -847,7 +849,7 @@
     {
       "rule_id": "HW-VREPO-005",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -858,7 +860,7 @@
     {
       "rule_id": "HW-VREPO-006",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "os",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -869,7 +871,7 @@
     {
       "rule_id": "HW-VREPO-007",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "haligward-shell",
@@ -880,13 +882,90 @@
     {
       "rule_id": "HW-VREPO-008",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_5ihffq54hp7au2qwxrivwndmjq",
+      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "haligward-conformance",
       "target_kind": "test",
       "target_name": "conf015",
       "test_symbol": "conf015_gate4_amended_ceilings_and_strip_boundary"
+    },
+    {
+      "rule_id": "HW-PRESET-001",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "io",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_001_schema_compat_locks_and_merge"
+    },
+    {
+      "rule_id": "HW-PRESET-002",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_002_refined_types_and_bounds"
+    },
+    {
+      "rule_id": "HW-PRESET-003",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_003_crud_and_configurator_parity"
+    },
+    {
+      "rule_id": "HW-PRESET-004",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "io",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_004_seat_list_and_preset_filter"
+    },
+    {
+      "rule_id": "HW-PRESET-005",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "os",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_005_up_exclusivity_and_preflight"
+    },
+    {
+      "rule_id": "HW-PRESET-006",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "os",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_006_ordered_launch_rollback_and_aggregation"
+    },
+    {
+      "rule_id": "HW-PRESET-007",
+      "spec_key": "SPEC-028",
+      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "boundary_reason": "io",
+      "conf_key": "CONF-019",
+      "test_crate": "haligward-conformance",
+      "target_kind": "test",
+      "target_name": "conf019",
+      "test_symbol": "hw_preset_007_amended_gate4_ceilings"
     }
   ],
   "gap": []

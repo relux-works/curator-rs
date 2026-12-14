@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-015 type=spec state=accepted rev_no=5 rev_id=rev_is6oe2e4lnbn2sgu7fzh4ikjw4 -->
+<!-- axiloom-spec-sync: key=SPEC-015 type=spec state=accepted rev_no=6 rev_id=rev_nv6ij573gadpqf2knecpwq3z7y -->
 
-> **Key:** `SPEC-015` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_is6oe2e4lnbn2sgu7fzh4ikjw4`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md)
+> **Key:** `SPEC-015` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_nv6ij573gadpqf2knecpwq3z7y`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md)
 > **Supports:** [CONF-008](./CONF-008.md)
 
 # SPEC-015: Harness-Neutral Interactive Launch Flags on haligward run via RuntimeProvider Contract (HW-RUN-001..007)

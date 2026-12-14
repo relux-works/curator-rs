@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-022 type=spec state=accepted rev_no=4 rev_id=rev_c5qmn3ug3zftt6ueizmqaakeza -->
+<!-- axiloom-spec-sync: key=SPEC-022 type=spec state=accepted rev_no=6 rev_id=rev_7mqrsvkv5ejqv6a7mknen3tlbm -->
 
-> **Key:** `SPEC-022` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_c5qmn3ug3zftt6ueizmqaakeza`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-011](./SPEC-011.md), [SPEC-021](./SPEC-021.md)
+> **Key:** `SPEC-022` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_7mqrsvkv5ejqv6a7mknen3tlbm`)
+> **Grounded On:** [SPEC-011](./SPEC-011.md), [SPEC-021](./SPEC-021.md)
 > **Supports:** [CONF-013](./CONF-013.md)
 
 # SPEC-022: Typed Machine Config Knob Addressing, Transactional Edits, Non-Downgradeable Hardening & Bounded AgentQuery Subset (HW-KNOB-001..010)
@@ -48,7 +48,10 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
       CredentialStoreProfile { profile: ProfileId, harness: Harness },
       NativeHome { harness: Harness },
       Provider { role: ProviderRole },
+      Attachment { slot: String },
+      Preset { name: PresetName },
       Runtime { harness: Harness },
+      StartupVerification,
   }
   ```
 - **Monotone Schema Invariant:** Each `KnobAddress` exposes `fn min_schema(&self) -> u16`; every mutation sets `schema' = max(current_schema, knob.min_schema())`. Supported read carriers: `{1, 2, 3, 5, 7, 11, 12}`; single normalized write carrier: `12` (or higher explicit schema revision).

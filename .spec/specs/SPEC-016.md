@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-016 type=spec state=accepted rev_no=3 rev_id=rev_6ppmsp2qjqxociavgarqsvwkuq -->
+<!-- axiloom-spec-sync: key=SPEC-016 type=spec state=accepted rev_no=4 rev_id=rev_tg3eyd3wickuqubhyeexezsxm4 -->
 
-> **Key:** `SPEC-016` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_6ppmsp2qjqxociavgarqsvwkuq`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md)
+> **Key:** `SPEC-016` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_tg3eyd3wickuqubhyeexezsxm4`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md)
 > **Supports:** [CONF-008](./CONF-008.md)
 
 # SPEC-016: Declarative LaunchSpec, Fleet Up & Abstract SessionHost / RuntimeProvider Integration (HW-FLEET-001..007)

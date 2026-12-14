@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-017 type=spec state=accepted rev_no=3 rev_id=rev_nsc7ylklh6m2m6cvonpp23otcq -->
+<!-- axiloom-spec-sync: key=SPEC-017 type=spec state=accepted rev_no=4 rev_id=rev_5wsybivgmqou4yjjo6xixyz4xy -->
 
-> **Key:** `SPEC-017` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_nsc7ylklh6m2m6cvonpp23otcq`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-006](./SPEC-006.md), [SPEC-007](./SPEC-007.md)
+> **Key:** `SPEC-017` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_5wsybivgmqou4yjjo6xixyz4xy`)
+> **Grounded On:** [SPEC-006](./SPEC-006.md), [SPEC-007](./SPEC-007.md)
 > **Supports:** [CONF-010](./CONF-010.md), [REG-001](./REG-001.md), [SPEC-018](./SPEC-018.md), [SPEC-019](./SPEC-019.md), [SPEC-020](./SPEC-020.md)
 
 # SPEC-017: OS Seat Provider (haligward-seat) — Isolated Agent Homes, Zero-Secret Provisioning & git-cow Staging (HW-SEAT-001..009)

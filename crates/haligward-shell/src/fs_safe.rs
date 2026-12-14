@@ -178,6 +178,35 @@ pub fn atomic_write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     replace(path, bytes, mode)?;
     sync_dir(parent_dir(path))
 }
+pub fn check_owned_private_dir(dir: &Path) -> Result<()> {
+    let euid = Uid::effective().as_raw();
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid || meta.mode() & 0o022 != 0 {
+        return Err(CoreError::PathEscapeRefused.into());
+    }
+    Ok(())
+}
+/// Publish a complete rollback image only if no writer has already replaced it.
+pub fn restore_file_if_absent(path: &Path, bytes: &[u8], mode: u32) -> Result<bool> {
+    if mode != 0o600 { return Err(CoreError::InvalidKnobValue.into()); }
+    let parent = parent_dir(path);
+    crate::profiles::reject_symlinks(parent).map_err(|_| CoreError::PathEscapeRefused)?;
+    check_owned_private_dir(parent)?;
+    let mut tmp = tempfile::Builder::new().make_in(parent, |p| {
+        OpenOptions::new().write(true).create_new(true).mode(mode)
+            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC).bits()).open(p)
+    })?;
+    tmp.as_file().set_permissions(Permissions::from_mode(mode))?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    let linked = fs::hard_link(tmp.path(), path);
+    tmp.close()?;
+    match linked {
+        Ok(()) => { sync_dir(parent)?; Ok(true) }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     if mode != 0o600 { return Err(CoreError::InvalidKnobValue.into()); }
     let mut temp = tempfile::NamedTempFile::new_in(parent_dir(path))?;

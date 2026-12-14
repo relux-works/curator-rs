@@ -1,7 +1,7 @@
-<!-- axiloom-spec-sync: key=SPEC-020 type=spec state=accepted rev_no=3 rev_id=rev_juw4uxmmumyz2yqxpyn4qln2pu -->
+<!-- axiloom-spec-sync: key=SPEC-020 type=spec state=accepted rev_no=4 rev_id=rev_7fq3ctwmkxzgwmyullvqxxitg4 -->
 
-> **Key:** `SPEC-020` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_juw4uxmmumyz2yqxpyn4qln2pu`)
-> **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
+> **Key:** `SPEC-020` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_7fq3ctwmkxzgwmyullvqxxitg4`)
+> **Grounded On:** [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
 > **Supports:** [CONF-012](./CONF-012.md), [REG-001](./REG-001.md)
 
 # SPEC-020: Transport-Agnostic Signed Messaging (pkg/seatmail) & Shadow-Pair Verification (HW-MAIL-001..008)

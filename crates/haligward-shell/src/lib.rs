@@ -18,3 +18,4 @@ pub mod repo_validate;
 pub mod skill_runtime;
 
 pub use error::{Result, ShellError};
+pub use agentapi::preset_query;

@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-008 type=conformance state=accepted rev_no=3 rev_id=rev_redyjwwteancftqlzqrwh5a7we -->
+<!-- axiloom-spec-sync: key=CONF-008 type=conformance state=accepted rev_no=4 rev_id=rev_5lxvhilpmdve2ugrqjgiyubdc4 -->
 
-> **Key:** `CONF-008` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_redyjwwteancftqlzqrwh5a7we`)
+> **Key:** `CONF-008` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_5lxvhilpmdve2ugrqjgiyubdc4`)
 > **Grounded On:** [SPEC-015](./SPEC-015.md), [SPEC-016](./SPEC-016.md)
 
 # CONF-008: Declarative LaunchSpec, Fleet Up & Provider Integration Conformance Suite (SPEC-015, SPEC-016)

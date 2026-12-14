@@ -289,7 +289,8 @@ pub fn conf014(ctx: &Ctx) -> (Report, Option<Suite>) {
 /// Gate 4: owned-LOC ceilings and strip boundary.
 pub fn gate4(ctx: &Ctx) -> Report {
     let mut report = Report::default();
-    for (id, result) in loc::gate(&ctx.workspace_root, loc::Ceilings::SPEC) {
+    let c = loc::Ceilings::SPEC;
+    for (id, result) in loc::gate(&ctx.workspace_root, c) {
         report.record(Backend::RustCore, "gate4", &id, result);
     }
     match loc::measure(&ctx.workspace_root) {
@@ -298,14 +299,9 @@ pub fn gate4(ctx: &Ctx) -> Report {
             "gate4",
             "loc-measured",
             &format!(
-                "production core={} shell={} std_side={} lean={} total={} (ceilings core<=7490 shell<=9640 total<=20930); tests={} (ceiling 14000); grand_total={} (ceiling 34930); conformance_runner={} (not counted)",
-                m.core,
-                m.shell,
-                m.std_side(),
-                m.lean,
-                m.production(),
-                m.tests,
-                m.grand_total(),
+                "production core={} shell={} std_side={} lean={} total={} (ceilings core<={} shell<={} lean<={} total<={}) tests={} (ceiling {}) grand_total={} (ceiling {}) conformance_runner={} (excluded)",
+                m.core, m.shell, m.std_side(), m.lean, m.production(),
+                c.core, c.shell, c.lean, c.total, m.tests, c.tests, m.grand_total(), c.grand_total,
                 m.conformance
             ),
         ),

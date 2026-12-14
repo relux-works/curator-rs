@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-014 type=conformance state=accepted rev_no=5 rev_id=rev_q6psef63fg5b3li3g256azjjbe -->
+<!-- axiloom-spec-sync: key=CONF-014 type=conformance state=accepted rev_no=6 rev_id=rev_jr4t7ha6avpw3w4f67yoimktdq -->
 
-> **Key:** `CONF-014` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_q6psef63fg5b3li3g256azjjbe`)
+> **Key:** `CONF-014` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_jr4t7ha6avpw3w4f67yoimktdq`)
 > **Grounded On:** [REG-001](./REG-001.md), [SPEC-007](./SPEC-007.md), [SPEC-021](./SPEC-021.md), [SPEC-023](./SPEC-023.md)
 
 # CONF-014: Legacy Curator DTO Compat, Zero-Exec Inert Materialization (`0o600`), `providers.skill_runtime` (`script-worker-v1`) & Real `haligward-shell` Black-Box E2E Suite (SPEC-023)
@@ -25,7 +25,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 - `CONF-014-03` (`decided`): **Legacy Curator v1..9 Normalization & Diagnostics Gate:** Valid legacy `agent-context.json` v1..5 and `agent-skill.json`/`csk-skill.json`/`agents/runtime.json` v1..9 manifests (including `go-v1` + `build_roots` and `script-worker-v1` + `runtime_roots`) MUST install cleanly in inert `mode: full|context`, withhold `build_roots ∪ runtime_roots ∪ script paths`, emit sorted `skill_commands` diagnostics, and refuse `mode: runtime` without an enabled `providers.skill_runtime` with `1284`.
 - `CONF-014-04` (`decided`): **Inert `0o600` Negative Security Gate:** Any skill containing Git `100755` scripts or files MUST materialize strictly `0o600` on disk in every enabled harness; out-of-band `chmod 0o700` MUST be reported as drift.
 - `CONF-014-05` (`decided`): **`providers.skill_runtime` (`skill-runtime/v1`) Black-Box Security Gate:** Real binary E2E MUST verify: (a) opt-in refusal when unconfigured; (b) allowlisted `env_read` visible & ambient secret hidden; (c) undeclared unenforceable capability refused `skill_capability_denied`; (d) `2x` output overflow refused `skill_exec_bounds_exceeded` with `0` leaked output bytes; (e) timeout kills child AND grandchild PIDs; (f) `..`/symlink escape & `script_sha256` mismatch refused; (g) shell metacharacters in argv (`["; touch pwn"]`) treated as literal data; (h) `go-v1`/`cargo-v1` refused by Phase-1 builtin and admitted by mock provider advertising bits `0x2`/`0x4`; (i) `npm-v1`/`swift-v1`/`node-v1` rejected; (j) wrong protocol envelope fails `Close`.
-- `CONF-014-06` (`decided`): **LOC Ceiling & Strip-Boundary Gate:** `CONF-013` Gate 4 MUST pass with `SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`, zero `STRIPPED_NAMES` hits (with legacy `script_worker` `COMPAT_EXCEPTIONS` removed), and a permanent plant control verifying `ScriptWorkerV1` trips `strip-boundary` while `ScriptV1` does not.
+- `CONF-014-06` (`decided`): **LOC Ceiling & Strip-Boundary Gate:** `CONF-013` Gate 4 MUST pass with `SPEC-028 HW-PRESET-007 ceilings (`<= 42,800` grand total)`, zero `STRIPPED_NAMES` hits (with legacy `script_worker` `COMPAT_EXCEPTIONS` removed), and a permanent plant control verifying `ScriptWorkerV1` trips `strip-boundary` while `ScriptV1` does not.
 ## 3. State Machine, Vector Categories & Execution Model
 - **Suite Layout:**
   1. `lean/HaligwardCore/Proofs.lean` + `CheckAxioms.lean`: Theorems `T1..T6` proved against freshly Aeneas-extracted `HaligwardCore.lean` via `<alias>` (`rust-test proof`).
@@ -40,7 +40,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
   - `test`: `cargo nextest run --workspace` + `cargo test --doc --workspace` (including `e2e_cli`, `conf013`, `conf014`, `dir050-skill-runtime.json`, and `figaruntime` drop-in mock) -> EXIT 0.
   - `security`: `cargo audit` (0 vulns) + `cargo deny --locked check` (0 errors) -> EXIT 0.
   - `proof`: `lake build` + `CheckAxioms.lean` (`0 sorry`, `{propext, Classical.choice, Quot.sound}` only, all `52` manifest-gated obligations registered + `T1..T6` compile-time proposition assertions) -> EXIT 0.
-  - Gate 4 LOC: `SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`, `strip-boundary == 0` hits, planted `ScriptWorkerV1` fails gate while `ScriptV1` passes.
+  - Gate 4 LOC: `SPEC-028 HW-PRESET-007 ceilings (`<= 42,800` grand total)`, `strip-boundary == 0` hits, planted `ScriptWorkerV1` fails gate while `ScriptV1` passes.
 
 ## 5. Honest Threat Model & Mutation Controls (`M1..M10`)
 - **Mutation Controls:** Every core and boundary check MUST be backed by mutation resistance:
@@ -62,7 +62,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 | `HW-SKILL-003` | `T6` (`0x0E5B`) | `profile_homes.rs`, `e2e_cli.rs` (Git `100755` -> `0o600`, out-of-band `+x` -> drift) |
 | `HW-SKILL-004` | — | `contracts.rs`, `dir050-skill-runtime.json` (withheld roots non-resurrectable) |
 | `HW-SKILL-005` | — | `contracts.rs` (`allow_exec` lock reader parity) |
-| `HW-SKILL-006` | `M10` | `conf013.rs` Gate 4 (`SPEC-027 HW-VREPO-008 ceilings (`<= 41,500` grand total)`, `strip-boundary == 0`, no `script_worker` exception) |
+| `HW-SKILL-006` | `M10` | `conf013.rs` Gate 4 (`SPEC-028 HW-PRESET-007 ceilings (`<= 42,800` grand total)`, `strip-boundary == 0`, no `script_worker` exception) |
 | `HW-PROV-010` | `T1` | `config_providers_api.rs`, `e2e_cli.rs` (opt-in zero-config refusal + `figaruntime` mock) |
 | `HW-PROV-011` | `T4`, `T5` | `e2e_cli.rs` (`env_clear`, overflow 0-leak, timeout tree kill, SHA-256, confinement, argv-only) |
 | `HW-PROV-012` | `T3` | `dir050-skill-runtime.json`, `e2e_cli.rs` (`go-v1`/`cargo-v1` refused Phase-1, admitted via mock; `npm-v1` rejected) |

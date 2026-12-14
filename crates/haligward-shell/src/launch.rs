@@ -151,6 +151,41 @@ impl SeatStore {
         SeatName::parse(seat)?;
         Ok(self.active_root.join("sessions").join(seat))
     }
+    pub fn list_seat_names(&self) -> Result<Vec<String>, ProfileError> {
+        let root = self.active_home().join("sessions");
+        match fs::symlink_metadata(&root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+            Ok(m) if !m.is_dir() => return Err(CoreError::PathEscapeRefused.into()),
+            Ok(_) => {}
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if !entry.file_type()?.is_dir() || SeatName::parse(&name).is_err() { continue; }
+            match fs::symlink_metadata(entry.path().join("launch.json")) {
+                Ok(m) if m.is_file() => names.push(name),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+    pub fn read_launch_in_active(&self, seat: &str) -> Result<(LaunchSpec, String), ProfileError> {
+        let bytes = read_file(&self.active_session_dir(seat)?.join("launch.json"))?;
+        let spec = LaunchSpec::parse(&bytes)?;
+        if spec.seat != seat { return Err(ProfileError::Invalid("launch seat mismatch")); }
+        Ok((spec, json_ccj::sha256_hex(&bytes)))
+    }
+    pub fn verify_launch_preimage_in_active(&self, seat: &str, expected_sha256: &str) -> Result<(), ProfileError> {
+        let path = self.active_session_dir(seat)?.join("launch.json");
+        if !read_file(&path).is_ok_and(|bytes| json_ccj::sha256_hex(&bytes) == expected_sha256) {
+            return Err(CoreError::ConfigPreimageChanged.into());
+        }
+        Ok(())
+    }
     /// Exact tier session directory holding `sessions/<seat>/launch.json`, falling back to `active_session_dir`.
     pub fn seat_session_dir(&self, seat: &str) -> Result<PathBuf, ProfileError> {
         let active = self.active_session_dir(seat)?;

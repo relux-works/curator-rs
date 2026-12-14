@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-009 type=conformance state=accepted rev_no=3 rev_id=rev_yc6a3x63z5ytkbf26zvg2h73qq -->
+<!-- axiloom-spec-sync: key=CONF-009 type=conformance state=accepted rev_no=4 rev_id=rev_zw2hwjyk6estak7vbx5pcqll4e -->
 
-> **Key:** `CONF-009` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_yc6a3x63z5ytkbf26zvg2h73qq`)
+> **Key:** `CONF-009` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_zw2hwjyk6estak7vbx5pcqll4e`)
 > **Grounded On:** [REG-001](./REG-001.md), [SPEC-007](./SPEC-007.md)
 
 # CONF-009: Config-Driven Provider Registry (providers.*) & Drop-In Mock Replaceability Suite (SPEC-007)

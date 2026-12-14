@@ -9,6 +9,63 @@ pub const SKILL_RUNTIME_PROTOCOL: &str = "skill-runtime/v1";
 pub const ATTACHMENT_PROVIDER_PROTOCOL: &str = "attachment-provider/v1";
 pub const ATTACHMENTS_RESOLVED_PROTOCOL: &str = "haligward-attachments-resolved/v1";
 pub const MAX_ATTACHMENT_RESPONSE_BYTES: u64 = 64 * 1024;
+pub const MAX_PRESETS: usize = 64;
+pub const MAX_PRESET_SEATS: usize = 64;
+pub const MAX_PRESET_DESCRIPTION_BYTES: usize = 256;
+
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202F}'
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+pub fn sanitize_display(s: &str) -> String {
+    s.replace(hidden, "�")
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPresetEntry {
+    seats: Vec<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "serde_json::Map<String, Value>")]
+pub struct PresetEntry {
+    pub seats: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+impl TryFrom<serde_json::Map<String, Value>> for PresetEntry {
+    type Error = WireError;
+    fn try_from(map: serde_json::Map<String, Value>) -> Result<Self> {
+        let raw: RawPresetEntry = serde_json::from_value(Value::Object(map))
+            .map_err(|_| WireError::InvalidKnobValue)?;
+        let entry = Self { seats: raw.seats, description: raw.description };
+        entry.validate()?;
+        Ok(entry)
+    }
+}
+impl PresetEntry {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=MAX_PRESET_SEATS).contains(&self.seats.len())
+            || self.description.as_ref().is_some_and(|d| d.is_empty()
+                || d.len() > MAX_PRESET_DESCRIPTION_BYTES || d.chars().any(hidden)) {
+            return Err(WireError::InvalidKnobValue);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for seat in &self.seats {
+            SeatName::parse(seat)?;
+            if !seen.insert(seat.to_ascii_lowercase()) { return Err(WireError::InvalidKnobValue); }
+        }
+        Ok(())
+    }
+    pub fn parse(value: Value) -> Result<Self> {
+        if !value.is_object() { return Err(WireError::InvalidKnobValue); }
+        let entry: Self = serde_json::from_value(value).map_err(|_| WireError::InvalidKnobValue)?;
+        entry.validate()?;
+        Ok(entry)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeatAttachment {

@@ -31,7 +31,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::{fs::PermissionsExt, process::CommandExt}},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -109,13 +109,25 @@ impl ProviderRunner {
             .map_err(|_| CoreError::ProviderTimeoutOutOfBounds)?;
         validate_provider_timeout(seconds)?;
         // Only zero-config defaults receive the documented home-bin lookup.
-        if zero_config && !on_path(&entry.executable, entry.env.as_ref().and_then(|e| e.get("PATH"))) {
+        if zero_config && resolve_executable_path(&entry.executable, None).is_none() {
             let fallback = self.store.paths.home_dir.join(".local/bin").join(default);
             if fallback.is_file() {
                 entry.executable = fallback.to_string_lossy().into_owned();
             }
         }
         Ok(entry)
+    }
+    pub fn admit_role(&self, role: ProviderRole, loaded: &LoadedConfig) -> Result<ProviderEntry> {
+        let mut entry = self.resolve_loaded(role, None, loaded)?;
+        let path = entry.env.as_ref().and_then(|e| e.get("PATH")).map(String::as_str);
+        let exe = resolve_executable_path(&entry.executable, path).ok_or(ShellError::ProviderNotFound)?;
+        entry.executable = crate::config_store::path_text(&exe)?.into();
+        Ok(entry)
+    }
+    pub fn invoke_entry_status(&self, entry: &ProviderEntry, args: &[String], input: &[u8], reap_group: bool)
+        -> Result<(ExitStatus, Vec<u8>)> {
+        let (status, out, _) = execute_status(entry, args, input, reap_group, Some(&self.store.paths.home_dir))?;
+        Ok((status, out))
     }
     pub fn invoke_role(&self, role: ProviderRole, args: &[String], stdin: &[u8]) -> Result<Value> {
         self.invoke_role_with_executable(role, None, args, stdin)
@@ -146,7 +158,7 @@ impl ProviderRunner {
         -> std::result::Result<LaunchCompileResult, ProviderCallError> {
         if let Some(s) = &req.spec { s.validate().map_err(ShellError::from)?; }
         let bytes = serde_json::to_vec(req).map_err(ShellError::from)?;
-        let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false)?;
+        let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false, None)?;
         if !status.success() {
             let body = if out.is_empty() { &err } else { &out };
             if status.code() == Some(1) && body.len() <= 65_536 && let Ok(v) = json_ccj::parse(body)
@@ -346,9 +358,21 @@ fn harness_args(op: &str, harness: Option<Harness>) -> Vec<String> {
     }
     args
 }
-fn on_path(executable: &str, configured_path: Option<&String>) -> bool {
-    let path = configured_path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
-    path.is_some_and(|path| std::env::split_paths(&path).any(|p| p.join(executable).is_file()))
+fn resolve_executable_path(exe: &str, path_env: Option<&str>) -> Option<PathBuf> {
+    use nix::unistd::{AccessFlags, Uid, access};
+    use std::os::unix::fs::MetadataExt;
+    let executable = |p: &PathBuf| {
+        fs::metadata(p).is_ok_and(|m| m.is_file()
+            && (m.uid() != Uid::effective().as_raw() || m.mode() & 0o100 != 0))
+            && access(p, AccessFlags::X_OK).is_ok()
+    };
+    let path = if exe.contains('/') {
+        Some(PathBuf::from(exe)).filter(executable)?
+    } else {
+        let dirs = path_env.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"))?;
+        std::env::split_paths(&dirs).map(|d| d.join(exe)).find(executable)?
+    };
+    std::path::absolute(path).ok()
 }
 fn nonblocking(pipe: &impl AsRawFd) -> Result<()> {
     fcntl(pipe.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))
@@ -399,11 +423,11 @@ fn execute(
     input: &[u8],
     reap_group_on_success: bool,
 ) -> Result<Vec<u8>> {
-    let (status, out, _) = execute_status(entry, args, input, reap_group_on_success)?;
+    let (status, out, _) = execute_status(entry, args, input, reap_group_on_success, None)?;
     if !status.success() { return Err(ShellError::ProviderExecFailed); }
     Ok(out)
 }
-fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_group_on_success: bool)
+fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_group_on_success: bool, home: Option<&Path>)
     -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut command = Command::new(&entry.executable);
     command.args(entry.args.as_deref().unwrap_or_default()).args(args).env_clear();
@@ -418,6 +442,7 @@ fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_gro
     if let Some(env) = &entry.env {
         command.envs(env);
     }
+    if let Some(dir) = home { command.env("HOME", dir); }
     if reap_group_on_success {
         command.env(HOST_PGID_OWNED, "1");
     }

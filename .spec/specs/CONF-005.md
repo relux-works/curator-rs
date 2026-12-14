@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-005 type=conformance state=accepted rev_no=3 rev_id=rev_sqtowy33vtld3gwcp5uycerqoq -->
+<!-- axiloom-spec-sync: key=CONF-005 type=conformance state=accepted rev_no=4 rev_id=rev_qjzwlufa53q3uyufiiudhztsnm -->
 
-> **Key:** `CONF-005` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r3` (`rev_sqtowy33vtld3gwcp5uycerqoq`)
+> **Key:** `CONF-005` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_qjzwlufa53q3uyufiiudhztsnm`)
 > **Grounded On:** [SPEC-011](./SPEC-011.md)
 
 # CONF-005: haligward-configurator & Shared Machine Config Engine Conformance Suite (SPEC-011)

@@ -1,6 +1,6 @@
-<!-- axiloom-spec-sync: key=CONF-013 type=conformance state=accepted rev_no=5 rev_id=rev_d7a5ylcs5lv4st2ffilk4huafi -->
+<!-- axiloom-spec-sync: key=CONF-013 type=conformance state=accepted rev_no=6 rev_id=rev_2dq7k7ubw6asuuk3po4wxfuaoy -->
 
-> **Key:** `CONF-013` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r5` (`rev_d7a5ylcs5lv4st2ffilk4huafi`)
+> **Key:** `CONF-013` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r6` (`rev_2dq7k7ubw6asuuk3po4wxfuaoy`)
 > **Grounded On:** [REG-001](./REG-001.md), [SPEC-021](./SPEC-021.md), [SPEC-022](./SPEC-022.md)
 
 # CONF-013: Differential Go-vs-Rust+Lean4 Parity, Strip-Boundary, d617 & B1-B22 Security Regression Conformance Suite (SPEC-021, SPEC-022)
@@ -13,7 +13,7 @@
 1. **`lake build` Zero-`sorry` Gate:** All `52` manifest-gated Lean 4 theorems mandated by `FSPEC-001` (`HW-FCORE-001..063`) & `PROOF-001` (`SpecModel` + `Refinement` + `Proofs` + `CheckAxioms`) compile cleanly with zero `sorry` and `{propext, Classical.choice, Quot.sound}` only via `TOOL-009` (`rust-test 0.2.4 proof-tree --strict-fspec --strict-shell-seam`).
 2. **Core Purity & LOC Ceiling Gate (`HW-CORE-001`, `HW-CORE-002`):**
    - `cargo check -p haligward-core --no-default-features` succeeds under `#![no_std]` + `#![forbid(unsafe_code)]`.
-   - CI LOC ratchet (`SPEC-027` `HW-VREPO-008`) verifies `core <= 7,490`, `shell <= 10,800`, `lean <= 5,200`, `production <= 25,000`, `tests <= 16,500`, and `grand_total <= 41,500`.
+   - CI LOC ratchet (`SPEC-028` `HW-PRESET-007`) verifies `core <= 7,490`, `shell <= 11,050`, `lean <= 5,200`, `production <= 25,800`, `tests <= 17,000`, and `grand_total <= 42,800`.
    - Zero references to `DELETE_FOREVER` subsystems (`godriver`, `rustsource`, `swiftpm*`, `npm*`/`pnpm*`/`yarn*`, `artifactpolicy`, `scriptworker`, `cmd/curator`, `muse`/`opencode`/`pi`/`cursor`/`gemini`/`windsurf`).
 
 ## 2. Differential Go-vs-Rust+Lean4 Parity Vectors (`CONF-001..009` + `d617`)
