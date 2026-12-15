@@ -1857,8 +1857,42 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		_ = removeSeatLaunchState(lifeLock.dir, opts.Seat)
 		_ = removeAdmittedProcesses(lifeLock.dir, opts.Seat)
 	}
-	if err := os.RemoveAll(sancRunDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fail(rep, err)
+	// R6-01 / SPEC-029:144: Restrict recursive os.RemoveAll strictly to the verified
+	// dedicated Sanctuary runtime directory (<RunDir>/<seat>/sanctuary, never overlapping
+	// seat home/workspace and never traversing symlinks). For any custom runtime.socket
+	// outside that dedicated directory (including inside a workspace), remove ONLY the
+	// socket file itself after Lstat confirms os.ModeSocket.
+	dedicatedSancDir := canonicalizeDarwinPrefix(filepath.Join(dirs.RunDir, opts.Seat, "sanctuary"))
+	cleanSancDir := canonicalizeDarwinPrefix(filepath.Clean(sancRunDir))
+	canRecursiveClean := strings.EqualFold(cleanSancDir, dedicatedSancDir) &&
+		(targetHome == "" || !pathsOverlapCaseInsensitive(cleanSancDir, targetHome)) &&
+		(targetWorkspace == "" || !pathsOverlapCaseInsensitive(cleanSancDir, targetWorkspace))
+	if canRecursiveClean {
+		if err := checkNoSymlinkAncestors(dedicatedSancDir); err != nil {
+			return fail(rep, err)
+		}
+		if info, lerr := os.Lstat(dedicatedSancDir); lerr == nil {
+			if !info.IsDir() {
+				return fail(rep, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("dedicated sanctuary path %q is not a directory", dedicatedSancDir), nil))
+			}
+			if err := os.RemoveAll(dedicatedSancDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fail(rep, err)
+			}
+		} else if !errors.Is(lerr, os.ErrNotExist) {
+			return fail(rep, lerr)
+		}
+	} else if hasPersistedHostSocket && hostSocket != "" {
+		if err := checkNoSymlinkAncestors(hostSocket); err != nil {
+			return fail(rep, err)
+		}
+		if info, lerr := os.Lstat(hostSocket); lerr == nil && info.Mode()&os.ModeSocket != 0 {
+			if err := os.Remove(hostSocket); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fail(rep, err)
+			}
+		} else if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+			return fail(rep, lerr)
+		}
 	}
 
 	// Determine whether operator proxy retirement is required before unregistering.

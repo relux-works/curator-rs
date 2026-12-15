@@ -3511,3 +3511,174 @@ func TestGate2R5MicroEdgeClosures(t *testing.T) {
 		}
 	})
 }
+
+// TestGate2R6WorkspaceCleanupSafety verifies R6-01: claim-only cancellation with a custom
+// runtime.socket inside an existing workspace NEVER recursively deletes workspace files,
+// removes ONLY an actual S_IFSOCK socket file, preserves non-socket files, and still cleans
+// the dedicated <RunDir>/<seat>/sanctuary directory on default layouts.
+func TestGate2R6WorkspaceCleanupSafety(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("r6_01_claim_only_workspace_socket_preserves_unrelated_files", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r601ws")
+		wsDir := filepath.Join(env.cfg.Home, "workspace")
+		if err := os.MkdirAll(filepath.Join(wsDir, "subdir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		keepFile := filepath.Join(wsDir, "notes.txt")
+		keepNested := filepath.Join(wsDir, "subdir", "data.bin")
+		if err := os.WriteFile(keepFile, []byte("keep-workspace-notes\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keepNested, []byte("keep-nested-data\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Place a valid custom runtime.socket inside the existing workspace (<=100B).
+		customSock := filepath.Join(wsDir, "custom.sock")
+		if len(customSock) > MaxUnixSocketPathBytes {
+			t.Fatalf("fixture socket path too long (%dB): %s", len(customSock), customSock)
+		}
+		env.cfg.Runtime.Workspace = wsDir
+		env.cfg.Runtime.Socket = customSock
+		env.writeConfig()
+
+		mockRunning := false
+		aOpts := env.applyOptions(&mockRunning)
+		// Run Apply until awaiting_dependency so pending claim is published.
+		_, err := ApplySeatV2(ctx, aOpts)
+		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
+
+		// Delete .ops to simulate interrupted Apply after claim publication before .ops write.
+		if err := os.Remove(opRecordPath(env.dirs.OpsDir, env.cfg.Seat)); err != nil {
+			t.Fatal(err)
+		}
+		// Create a real S_IFSOCK at customSock (closed immediately so listener isn't holding fd, leaving socket inode on disk).
+		ln, lerr := net.Listen("unix", customSock)
+		if lerr != nil {
+			t.Fatalf("create unix socket fixture: %v", lerr)
+		}
+		// Close without unlink so the S_IFSOCK inode stays on disk for cleanup verification.
+		if ul, ok := ln.(*net.UnixListener); ok {
+			ul.SetUnlinkOnClose(false)
+		}
+		_ = ln.Close()
+		if info, serr := os.Lstat(customSock); serr != nil || info.Mode()&os.ModeSocket == 0 {
+			t.Fatalf("expected S_IFSOCK fixture at %s, info=%v err=%v", customSock, info, serr)
+		}
+
+		// Cancel unpublished claim with proxy listener confirmed unreachable.
+		env.stopProxyListener()
+		rep, rerr := RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+		})
+		if rerr != nil || !rep.OK || rep.Status != "removed" {
+			t.Fatalf("claim-only cancellation failed: rep=%+v err=%v", rep, rerr)
+		}
+		// Pre-existing workspace files MUST survive untouched!
+		if got, err := os.ReadFile(keepFile); err != nil || string(got) != "keep-workspace-notes\n" {
+			t.Fatalf("workspace file %s was damaged or deleted: err=%v got=%q", keepFile, err, string(got))
+		}
+		if got, err := os.ReadFile(keepNested); err != nil || string(got) != "keep-nested-data\n" {
+			t.Fatalf("nested workspace file %s was damaged or deleted: err=%v got=%q", keepNested, err, string(got))
+		}
+		// The S_IFSOCK file itself MUST be removed and claim cleared!
+		if _, serr := os.Lstat(customSock); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected custom S_IFSOCK %s removed, err=%v", customSock, serr)
+		}
+		if _, ok, cerr := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat); cerr != nil || ok {
+			t.Fatalf("expected pending claim removed: ok=%t err=%v", ok, cerr)
+		}
+	})
+
+	t.Run("r6_01_custom_non_socket_file_not_unlinked_and_dedicated_dir_cleaned", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r601reg")
+		wsDir := filepath.Join(env.cfg.Home, "workspace")
+		if err := os.MkdirAll(wsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		nonSock := filepath.Join(wsDir, "not-a-socket.dat")
+		if err := os.WriteFile(nonSock, []byte("regular-file-untouched\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePendingClaim(env.dirs.ClaimsDir, PendingSeatClaim{
+			SchemaVersion:      pendingClaimSchema,
+			OperationID:        "op-r601-reg",
+			Seat:               env.cfg.Seat,
+			OperatorUID:        env.opID.UID,
+			ListenPort:         env.proxyPort,
+			ReservedProxyDir:   filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy"),
+			ResolvedHostSocket: canonicalizeDarwinPrefix(nonSock),
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		env.stopProxyListener()
+		mockRunning := false
+		aOpts := env.applyOptions(&mockRunning)
+		rep, err := RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+		})
+		if err != nil || !rep.OK || rep.Status != "removed" {
+			t.Fatalf("cancel with non-socket custom path failed: rep=%+v err=%v", rep, err)
+		}
+		if got, rerr := os.ReadFile(nonSock); rerr != nil || string(got) != "regular-file-untouched\n" {
+			t.Fatalf("regular file at custom socket path MUST NOT be unlinked: err=%v got=%q", rerr, string(got))
+		}
+
+		// Positive check: dedicated <RunDir>/<seat>/sanctuary IS recursively cleaned!
+		dedDir := filepath.Join(env.dirs.RunDir, env.cfg.Seat, "sanctuary")
+		if err := os.MkdirAll(dedDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dedDir, "stale.tmp"), []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePendingClaim(env.dirs.ClaimsDir, PendingSeatClaim{
+			SchemaVersion:      pendingClaimSchema,
+			OperationID:        "op-r601-ded",
+			Seat:               env.cfg.Seat,
+			OperatorUID:        env.opID.UID,
+			ListenPort:         env.proxyPort,
+			ReservedProxyDir:   filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy"),
+			ResolvedHostSocket: canonicalizeDarwinPrefix(filepath.Join(dedDir, "host.sock")),
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		rep, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+		})
+		if err != nil || !rep.OK || rep.Status != "removed" {
+			t.Fatalf("dedicated dir cleanup failed: rep=%+v err=%v", rep, err)
+		}
+		if _, serr := os.Lstat(dedDir); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected dedicated sanctuary dir %s removed, err=%v", dedDir, serr)
+		}
+	})
+}
