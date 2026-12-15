@@ -38,6 +38,7 @@ type PendingSeatClaim struct {
 	ActiveListenPort       uint16            `json:"active_listen_port,omitempty"`
 	ReservedProxyDir       string            `json:"reserved_proxy_dir"`
 	ResolvedProxyReadyFile string            `json:"resolved_proxy_ready_file,omitempty"`
+	ResolvedHostSocket     string            `json:"resolved_host_socket,omitempty"`
 	UnixSocketDirs         []string          `json:"unix_socket_dirs,omitempty"`
 	UnixSocketEndpoints    []string          `json:"unix_socket_endpoints,omitempty"`
 	Execution              string            `json:"execution,omitempty"`
@@ -176,6 +177,7 @@ func buildClaimFromPolicy(pol ResolvedSeatPolicy, opID OperatorIdentity, operati
 		ListenPort:             pol.EffectiveProxyPort,
 		ReservedProxyDir:       pol.ReservedProxyDir,
 		ResolvedProxyReadyFile: canonicalizeDarwinPrefix(filepath.Clean(pol.Runtime.ProxyReadyFile)),
+		ResolvedHostSocket:     canonicalizeDarwinPrefix(filepath.Clean(pol.ResolvedHostSocket)),
 		UnixSocketDirs:         append([]string(nil), pol.SeatUnixSocketDirs...),
 		UnixSocketEndpoints:    append([]string(nil), pol.ExternalUnixEndpoints...),
 		Execution:              pol.Runtime.Execution,

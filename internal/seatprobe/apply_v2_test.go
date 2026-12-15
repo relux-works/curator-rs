@@ -3279,3 +3279,235 @@ func TestGate2R4OptionAClosure(t *testing.T) {
 		}
 	})
 }
+
+// TestGate2R5MicroEdgeClosures adds dedicated positive + negative assertions for
+// the 3 remaining R5 micro-edges: P0-04 claim-only ResolvedHostSocket persistence/reconciliation,
+// P0-06 zero-port Phase B refusal retaining durable records, and R4-05 operator-side P3 refusal.
+func TestGate2R5MicroEdgeClosures(t *testing.T) {
+	ctx := context.Background()
+
+	// P0-04: Persist canonical ResolvedHostSocket in BOTH Apply & Remove claim publication paths
+	// and reconcile both filenames on claim-only Apply resume and claim-only Remove!
+	t.Run("p0_04_claim_only_resolved_host_socket_and_drift", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p04clm")
+		env.cfg.Runtime.Socket = filepath.Join(env.dirs.RunDir, env.cfg.Seat, "sanctuary", "custom-host.sock")
+		env.cfg.Runtime.ProxyReadyFile = filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy", "custom-ready.json")
+		env.writeConfig()
+
+		mockRunning := false
+		aOpts := env.applyOptions(&mockRunning)
+		_, err := ApplySeatV2(ctx, aOpts)
+		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
+
+		polOrig, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		wantSock := canonicalizeDarwinPrefix(filepath.Clean(polOrig.ResolvedHostSocket))
+		wantReady := canonicalizeDarwinPrefix(filepath.Clean(polOrig.Runtime.ProxyReadyFile))
+		claim, hasClaim, cerr := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat)
+		if cerr != nil || !hasClaim || claim.ResolvedHostSocket != wantSock || claim.ResolvedProxyReadyFile != wantReady {
+			t.Fatalf("expected claim to persist exact canonical filenames: has=%t err=%v gotSock=%q wantSock=%q gotReady=%q wantReady=%q",
+				hasClaim, cerr, claim.ResolvedHostSocket, wantSock, claim.ResolvedProxyReadyFile, wantReady)
+		}
+
+		// Delete .ops record so ONLY the pending claim exists (claim-only resume / retirement)!
+		if err := os.Remove(opRecordPath(env.dirs.OpsDir, env.cfg.Seat)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Claim-only Apply negative 1: drift host socket filename -> refused WITHOUT overwriting claim!
+		origRT := *env.cfg.Runtime
+		rtSockDrift := origRT
+		rtSockDrift.Socket = filepath.Join(filepath.Dir(polOrig.ResolvedHostSocket), "other-host.sock")
+		env.cfg.Runtime = &rtSockDrift
+		env.writeConfig()
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+		if after, ok, _ := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat); !ok || after.ResolvedHostSocket != wantSock {
+			t.Fatalf("expected claim ResolvedHostSocket preserved on drift refusal, got %+v", after)
+		}
+
+		// Claim-only Apply negative 2: drift proxy_ready_file filename -> refused WITHOUT overwriting claim!
+		rtReadyDrift := origRT
+		rtReadyDrift.ProxyReadyFile = filepath.Join(filepath.Dir(polOrig.Runtime.ProxyReadyFile), "other-ready.json")
+		env.cfg.Runtime = &rtReadyDrift
+		env.writeConfig()
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+		env.cfg.Runtime = &origRT
+		env.writeConfig()
+
+		// Claim-only Remove negative: registered manifest with drifted host socket filename disagrees with claim!
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		badMan := env.cfg
+		badRT := origRT
+		badRT.Socket = filepath.Join(filepath.Dir(polOrig.ResolvedHostSocket), "manifest-drift.sock")
+		badMan.Runtime = &badRT
+		badRaw, _ := json.MarshalIndent(badMan, "", "  ")
+		regPath := filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json")
+		if err := os.WriteFile(regPath, badRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+		})
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+		_ = os.Remove(regPath)
+
+		// Retirement claim publication path MUST preserve exact ResolvedHostSocket & ResolvedProxyReadyFile!
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+			HealthProbe: func(context.Context, uint16) (ProxyHealthProbe, error) {
+				return ProxyHealthProbe{Reachable: true, StatusCode: 503}, nil
+			},
+		})
+		assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
+		retClaim, ok, rerr := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat)
+		if rerr != nil || !ok || !retClaim.PendingRetirement || retClaim.ResolvedHostSocket != wantSock || retClaim.ResolvedProxyReadyFile != wantReady {
+			t.Fatalf("expected retirement claim to preserve exact filenames: ok=%t err=%v claim=%+v", ok, rerr, retClaim)
+		}
+	})
+
+	// P0-06: Durable v2 retirement with zero resolved ports, absent manifest, and absent readiness file
+	// MUST refuse finalization and retain both claim and .ops records!
+	t.Run("p0_06_phase_b_zero_port_refusal_retains_records", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p06zerob")
+		mockRunning := false
+		aOpts := env.applyOptions(&mockRunning)
+
+		if err := writeOpRecord(env.dirs.OpsDir, SeatOperationRecord{
+			SchemaVersion:     seatOpRecordSchema,
+			OperationID:       "retire-zeroport-1",
+			Seat:              env.cfg.Seat,
+			Operator:          env.opID,
+			Dirs:              env.dirs,
+			LastVerifiedPhase: "retiring",
+			TargetUser:        env.cfg.User,
+			TargetHome:        env.cfg.Home,
+			ListenPort:        0,
+			ActiveListenPort:  0,
+			ReservedProxyDir:  filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy"),
+			SanctuaryRunDir:   filepath.Join(env.dirs.RunDir, env.cfg.Seat, "sanctuary"),
+			PendingRetirement: true,
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePendingClaim(env.dirs.ClaimsDir, PendingSeatClaim{
+			SchemaVersion:     pendingClaimSchema,
+			OperationID:       "retire-zeroport-1",
+			Seat:              env.cfg.Seat,
+			OperatorUID:       env.opID.UID,
+			ListenPort:        0,
+			ActiveListenPort:  0,
+			ReservedProxyDir:  filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy"),
+			PendingRetirement: true,
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// Manifest and proxy-ready.json are BOTH absent; RemoveSeatV2 MUST still refuse zero-port finalization!
+		_, err := RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+		})
+		assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
+
+		// Durable claim and .ops records MUST be retained!
+		if _, ok, cerr := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat); cerr != nil || !ok {
+			t.Fatalf("expected pending claim retained on zero-port Phase B refusal: ok=%t err=%v", ok, cerr)
+		}
+		if _, ok, oerr := readOpRecord(env.dirs.OpsDir, env.cfg.Seat); oerr != nil || !ok {
+			t.Fatalf("expected .ops record retained on zero-port Phase B refusal: ok=%t err=%v", ok, oerr)
+		}
+	})
+
+	// R4-05: Operator ProxyRemove refuses a readable registered manifest declaring unrelated port P3
+	// alongside a P1/P2 migration claim (does NOT probe P3 or write retired.json)!
+	t.Run("r4_05_operator_proxy_remove_refuses_unrelated_manifest_port", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r405op3")
+		p1 := env.proxyPort
+		p2 := p1 + 1
+		p3 := p1 + 2
+
+		proxyDir := filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy")
+		if err := os.MkdirAll(proxyDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePendingClaim(env.dirs.ClaimsDir, PendingSeatClaim{
+			SchemaVersion:     pendingClaimSchema,
+			OperationID:       "retire-p3-check",
+			Seat:              env.cfg.Seat,
+			OperatorUID:       env.opID.UID,
+			ListenPort:        p2,
+			ActiveListenPort:  p1,
+			ReservedProxyDir:  proxyDir,
+			PendingRetirement: true,
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		badMan := env.cfg
+		pCopy := *env.cfg.Proxy
+		pCopy.ListenPort = p3
+		badMan.Proxy = &pCopy
+		rtCopy := *env.cfg.Runtime
+		rtCopy.ProxyPort = p3
+		badMan.Runtime = &rtCopy
+		badRaw, _ := json.MarshalIndent(badMan, "", "  ")
+		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), badRaw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		probed := false
+		_, err := ProxyRemove(ctx, ProxyRemoveOptions{
+			Seat:        env.cfg.Seat,
+			OperationID: "retire-p3-check",
+			Confirm:     true,
+			Dirs:        env.dirs,
+			GetEUID:     func() int { return env.opID.UID },
+			LookupUserByID: func(uid int) UserAccount {
+				return UserAccount{Exists: true, Username: env.opID.Username, UID: uid, GID: env.opID.GID, HomeDir: env.opHome}
+			},
+			Runner: nativeRunner(func(context.Context, ExecSpec) ExecResult { return ExecResult{ExitCode: 0} }),
+			HealthProbe: func(context.Context, uint16) (ProxyHealthProbe, error) {
+				probed = true
+				return ProxyHealthProbe{ConfirmedUnreachable: true}, nil
+			},
+		})
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+		if probed {
+			t.Fatal("ProxyRemove MUST refuse manifest/claim port disagreement BEFORE probing")
+		}
+		if _, serr := os.Lstat(filepath.Join(proxyDir, "retired.json")); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("ProxyRemove MUST NOT publish retired.json on manifest/claim port disagreement (err=%v)", serr)
+		}
+	})
+}

@@ -867,7 +867,34 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		}
 	}
 
-	// Read & validate durable .ops/<seat>.op.json (OperatorIdentity + EffectiveDirs + retirement guard).
+	// Read & validate durable .ops/<seat>.op.json AND any existing pending claim
+	// BEFORE republication so claim-only resume cannot silently drift destinations (P0-04).
+	existingClaim, hasExistingClaim, cerr := readPendingClaim(dirs.ClaimsDir, pol.Config.Seat)
+	if cerr != nil {
+		return fail(rep, cerr)
+	}
+	if hasExistingClaim {
+		if existingClaim.PendingRetirement {
+			return fail(rep, newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
+				fmt.Sprintf("seat %q has pending retirement (operation %s)", pol.Config.Seat, existingClaim.OperationID), nil))
+		}
+		if existingClaim.OperatorUID > 0 && existingClaim.OperatorUID != opID.UID {
+			return fail(rep, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("pending claim operator_uid %d disagrees with invoking operator uid %d", existingClaim.OperatorUID, opID.UID), nil))
+		}
+		if existingClaim.ReservedProxyDir != "" && canonicalizeDarwinPrefix(filepath.Clean(existingClaim.ReservedProxyDir)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ReservedProxyDir)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("proxy run dir %q disagrees with pending claim %q", pol.ReservedProxyDir, existingClaim.ReservedProxyDir), nil))
+		}
+		if existingClaim.ResolvedProxyReadyFile != "" && canonicalizeDarwinPrefix(filepath.Clean(existingClaim.ResolvedProxyReadyFile)) != canonicalizeDarwinPrefix(filepath.Clean(pol.Runtime.ProxyReadyFile)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("resolved proxy ready file %q disagrees with pending claim %q", pol.Runtime.ProxyReadyFile, existingClaim.ResolvedProxyReadyFile), nil))
+		}
+		if existingClaim.ResolvedHostSocket != "" && canonicalizeDarwinPrefix(filepath.Clean(existingClaim.ResolvedHostSocket)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ResolvedHostSocket)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("resolved host socket %q disagrees with pending claim %q", pol.ResolvedHostSocket, existingClaim.ResolvedHostSocket), nil))
+		}
+	}
 	opRec, hasOpRec, err := readOpRecord(dirs.OpsDir, pol.Config.Seat)
 	if err != nil {
 		return fail(rep, err)
@@ -1659,6 +1686,23 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 				hasPersistedProxyDir = true
 			}
 		}
+		if claim.ResolvedHostSocket != "" {
+			cleanClaimSock := canonicalizeDarwinPrefix(filepath.Clean(claim.ResolvedHostSocket))
+			if hasPersistedSancDir && canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(cleanClaimSock))) != sancRunDir {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim resolved_host_socket %q dir disagrees with persisted %q", cleanClaimSock, sancRunDir), nil))
+			}
+			if hasPersistedHostSocket && cleanClaimSock != hostSocket {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim resolved_host_socket %q disagrees with persisted %q", cleanClaimSock, hostSocket), nil))
+			}
+			hostSocket = cleanClaimSock
+			hasPersistedHostSocket = true
+			if !hasPersistedSancDir {
+				sancRunDir = canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(cleanClaimSock)))
+				hasPersistedSancDir = true
+			}
+		}
 	}
 	if regMan != nil && regMan.cfg.IsV2() {
 		regPol, perr := resolveSeatPolicy(regMan.cfg, dirs, nil)
@@ -1773,6 +1817,9 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		if hasPersistedProxyReadyFile {
 			c.ResolvedProxyReadyFile = proxyReadyFile
 		}
+		if hasPersistedHostSocket {
+			c.ResolvedHostSocket = hostSocket
+		}
 		c.PendingRetirement = true
 		if err := writePendingClaim(dirs.ClaimsDir, c, true); err != nil {
 			return fail(rep, err)
@@ -1836,9 +1883,9 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 			}
 		}
 	} else if hasOpRec || hasClaim {
-		if _, serr := os.Lstat(proxyReadyFile); serr == nil {
-			proxyNeeded = true
-		}
+		// Durable v2 records without any resolved bound listen port MUST NOT bypass
+		// zero-port confirmation and finalize retirement (P0-06).
+		proxyNeeded = true
 	}
 
 	if proxyNeeded {

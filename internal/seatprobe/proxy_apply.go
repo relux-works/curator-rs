@@ -832,6 +832,7 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		portsToProbe = append(portsToProbe, p)
 	}
 
+	claimAllowedPorts := map[uint16]bool{}
 	if claim, exists, cerr := readPendingClaim(dirs.ClaimsDir, opts.Seat); cerr == nil && exists {
 		if claim.OperatorUID > 0 && claim.OperatorUID != opID.UID {
 			err := newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
@@ -857,13 +858,25 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 				hasClaimProxyDir = true
 			}
 		}
-		addPort(claim.ListenPort)
-		addPort(claim.ActiveListenPort)
+		if claim.ListenPort > 0 {
+			claimAllowedPorts[claim.ListenPort] = true
+			addPort(claim.ListenPort)
+		}
+		if claim.ActiveListenPort > 0 {
+			claimAllowedPorts[claim.ActiveListenPort] = true
+			addPort(claim.ActiveListenPort)
+		}
 	}
 	// Also inspect registered manifest metadata if readable by operator (catches port-migration
 	// intermediate state where claim and manifest hold distinct active vs pending ports; R4-05).
+	// Reject an unrelated manifest port disagreeing with the pending claim fail-closed!
 	if raw, rerr := os.ReadFile(filepath.Join(dirs.RegistryDir, opts.Seat+".json")); rerr == nil {
 		if cfg, derr := DecodeSeatConfig(raw, MaxRegistryManifestBytes); derr == nil && cfg.IsV2() && cfg.Proxy != nil {
+			if len(claimAllowedPorts) > 0 && cfg.Proxy.ListenPort > 0 && !claimAllowedPorts[cfg.Proxy.ListenPort] {
+				err := newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("registered manifest listen_port %d disagrees with pending claim ports", cfg.Proxy.ListenPort), nil)
+				return ProxyRemoveReport{OK: false, Status: "error", Seat: opts.Seat, Operator: opID, Error: err.Error()}, err
+			}
 			addPort(cfg.Proxy.ListenPort)
 			if cfg.Runtime != nil && cfg.Runtime.ProxyReadyFile != "" {
 				if customReadyPath == "" {
