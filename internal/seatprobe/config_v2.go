@@ -1290,6 +1290,11 @@ func resolveSeatPolicy(cfg SeatConfig, dirs EffectiveDirs, opID *OperatorIdentit
 		return ResolvedSeatPolicy{}, newSeatError(ErrCodeRuntimeDirCollision, ErrorKindUsage,
 			fmt.Sprintf("proxy_ready_file dir %q must not equal or overlap socket dir %q in seat-config/v2", proxyDir, socketDir), nil)
 	}
+	dedicatedSancDir := canonicalizeDarwinPrefix(filepath.Join(dirs.RunDir, cfg.Seat, "sanctuary"))
+	if pathsOverlapCaseInsensitive(canonicalizeDarwinPrefix(filepath.Clean(cfg.Home)), dedicatedSancDir) {
+		return ResolvedSeatPolicy{}, newSeatError(ErrCodeRuntimeDirCollision, ErrorKindUsage,
+			fmt.Sprintf("seat home %q must not equal or overlap dedicated sanctuary dir %q in seat-config/v2", cfg.Home, dedicatedSancDir), nil)
+	}
 
 	// Build strictly disjoint v2 SeatUnixSocketDirs (ZERO legacy voxloom or proxyDir!).
 	rawSeatDirs := []string{cfg.Home, filepath.Dir(rt.Socket)}

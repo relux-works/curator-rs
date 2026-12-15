@@ -3643,17 +3643,19 @@ func TestGate2R6WorkspaceCleanupSafety(t *testing.T) {
 			t.Fatalf("regular file at custom socket path MUST NOT be unlinked: err=%v got=%q", rerr, string(got))
 		}
 
-		// Positive check: dedicated <RunDir>/<seat>/sanctuary IS recursively cleaned!
+		// Claim-only cancellation (no .ops, no manifest -> unknown targetHome/targetWorkspace):
+		// MUST NOT recursively delete <RunDir>/<seat>/sanctuary; preserves pre-existing files inside it!
 		dedDir := filepath.Join(env.dirs.RunDir, env.cfg.Seat, "sanctuary")
 		if err := os.MkdirAll(dedDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dedDir, "stale.tmp"), []byte("stale"), 0o600); err != nil {
+		stalePath := filepath.Join(dedDir, "stale.tmp")
+		if err := os.WriteFile(stalePath, []byte("stale"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := writePendingClaim(env.dirs.ClaimsDir, PendingSeatClaim{
 			SchemaVersion:      pendingClaimSchema,
-			OperationID:        "op-r601-ded",
+			OperationID:        "op-r601-claimonly-ded",
 			Seat:               env.cfg.Seat,
 			OperatorUID:        env.opID.UID,
 			ListenPort:         env.proxyPort,
@@ -3675,10 +3677,60 @@ func TestGate2R6WorkspaceCleanupSafety(t *testing.T) {
 			ListUIDPIDs:    aOpts.ListUIDPIDs,
 		})
 		if err != nil || !rep.OK || rep.Status != "removed" {
-			t.Fatalf("dedicated dir cleanup failed: rep=%+v err=%v", rep, err)
+			t.Fatalf("claim-only cancel on dedicated dir failed: rep=%+v err=%v", rep, err)
+		}
+		if got, rerr := os.ReadFile(stalePath); rerr != nil || string(got) != "stale" {
+			t.Fatalf("claim-only cancel without verified non-overlapping home/workspace MUST NOT RemoveAll %s: err=%v got=%q", dedDir, rerr, string(got))
+		}
+
+		// Positive check: .ops-backed removal with verified non-overlapping TargetHome & TargetWorkspace
+		// DOES recursively clean dedicated <RunDir>/<seat>/sanctuary per SPEC-029:144!
+		if err := writeOpRecord(env.dirs.OpsDir, SeatOperationRecord{
+			SchemaVersion:          seatOpRecordSchema,
+			OperationID:            "op-r601-ded",
+			Seat:                   env.cfg.Seat,
+			Operator:               env.opID,
+			Dirs:                   env.dirs,
+			LastVerifiedPhase:      "claim_published",
+			TargetUser:             env.cfg.User,
+			TargetHome:             env.cfg.Home,
+			TargetWorkspace:        wsDir,
+			ListenPort:             env.proxyPort,
+			ReservedProxyDir:       filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy"),
+			ResolvedProxyReadyFile: filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy", "proxy-ready.json"),
+			SanctuaryRunDir:        dedDir,
+			ResolvedHostSocket:     filepath.Join(dedDir, "host.sock"),
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		rep, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+		})
+		if err != nil || !rep.OK || rep.Status != "removed" {
+			t.Fatalf("dedicated dir cleanup with verified .ops failed: rep=%+v err=%v", rep, err)
 		}
 		if _, serr := os.Lstat(dedDir); !errors.Is(serr, os.ErrNotExist) {
 			t.Fatalf("expected dedicated sanctuary dir %s removed, err=%v", dedDir, serr)
 		}
+
+		// Preflight negative: seat home overlapping dedicated <RunDir>/<seat>/sanctuary is rejected fail-closed!
+		overlapCfg := env.cfg
+		overlapCfg.Home = filepath.Join(dedDir, "nested-home")
+		overlapRT := *env.cfg.Runtime
+		overlapRT.Workspace = ""
+		overlapRT.SanctuaryHome = ""
+		overlapRT.PlanFile = ""
+		overlapCfg.Runtime = &overlapRT
+		_, perr := resolveSeatPolicy(overlapCfg, env.dirs, &env.opID)
+		assertSeatErrCode(t, perr, ErrCodeRuntimeDirCollision, 2)
 	})
 }

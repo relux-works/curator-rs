@@ -1865,8 +1865,9 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	dedicatedSancDir := canonicalizeDarwinPrefix(filepath.Join(dirs.RunDir, opts.Seat, "sanctuary"))
 	cleanSancDir := canonicalizeDarwinPrefix(filepath.Clean(sancRunDir))
 	canRecursiveClean := strings.EqualFold(cleanSancDir, dedicatedSancDir) &&
-		(targetHome == "" || !pathsOverlapCaseInsensitive(cleanSancDir, targetHome)) &&
-		(targetWorkspace == "" || !pathsOverlapCaseInsensitive(cleanSancDir, targetWorkspace))
+		targetHome != "" && targetWorkspace != "" &&
+		!pathsOverlapCaseInsensitive(cleanSancDir, targetHome) &&
+		!pathsOverlapCaseInsensitive(cleanSancDir, targetWorkspace)
 	if canRecursiveClean {
 		if err := checkNoSymlinkAncestors(dedicatedSancDir); err != nil {
 			return fail(rep, err)
