@@ -119,21 +119,30 @@ func loadAndMergeSeatConfig(fs *flag.FlagSet, configPath, seat, user, home, seat
 func loadSeatConfigWithRegistry(fs *flag.FlagSet, configPath, registryDir string, lookupRegistry bool, seat, user, home, seatsRoot, group, fullName string, hidden bool, harnessesCSV string) (seatprobe.SeatConfig, error) {
 	var cfg seatprobe.SeatConfig
 	loadedFromRegistry := false
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
 	if strings.TrimSpace(configPath) != "" {
 		loaded, err := seatprobe.LoadSeatConfig(strings.TrimSpace(configPath))
 		if err != nil {
 			return seatprobe.SeatConfig{}, err
 		}
 		cfg = loaded
-	} else if lookupRegistry && strings.TrimSpace(seat) != "" {
-		regCfg, _, found, rerr := seatprobe.LoadRegisteredSeatConfig(registryDir, strings.TrimSpace(seat))
-		if rerr != nil {
-			return seatprobe.SeatConfig{}, rerr
+	} else if lookupRegistry && (strings.TrimSpace(seat) != "" || strings.TrimSpace(user) != "") {
+		// Normalize to the canonical logical seat identifier FIRST so aliases such as
+		// --seat hw-<name> or --user hw-<name> resolve the registered seat accurately (P1-16, NEW-03).
+		candSeat, _, _ := seatprobe.NormalizeSeatIdentity(strings.TrimSpace(seat), strings.TrimSpace(user), "", seatsRoot)
+		if candSeat != "" {
+			regCfg, _, found, rerr := seatprobe.LoadRegisteredSeatConfig(registryDir, candSeat)
+			if rerr != nil {
+				return seatprobe.SeatConfig{}, rerr
+			}
+			if found {
+				cfg = regCfg
+				loadedFromRegistry = true
+			}
 		}
-		if found {
-			cfg = regCfg
-			loadedFromRegistry = true
-		} else {
+		if !loadedFromRegistry {
 			cfg.Version = seatprobe.SeatConfigSchemaVersion
 			cfg.Hidden = true
 		}
@@ -141,8 +150,6 @@ func loadSeatConfigWithRegistry(fs *flag.FlagSet, configPath, registryDir string
 		cfg.Version = seatprobe.SeatConfigSchemaVersion
 		cfg.Hidden = true
 	}
-	setFlags := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
 	if setFlags["seat"] && !loadedFromRegistry {
 		cfg.Seat = strings.TrimSpace(seat)
@@ -153,7 +160,7 @@ func loadSeatConfigWithRegistry(fs *flag.FlagSet, configPath, registryDir string
 			cfg.Home = ""
 		}
 	}
-	if setFlags["user"] {
+	if setFlags["user"] && (!loadedFromRegistry || !cfg.IsV2()) {
 		cfg.User = strings.TrimSpace(user)
 		if !setFlags["seat"] && !loadedFromRegistry {
 			cfg.Seat = ""
@@ -180,6 +187,11 @@ func loadSeatConfigWithRegistry(fs *flag.FlagSet, configPath, registryDir string
 		} else if strings.TrimSpace(seatsRoot) != "" && setFlags["seats-root"] && !setFlags["home"] {
 			cfg.Seat, cfg.User, cfg.Home = seatprobe.NormalizeSeatIdentity(cfg.Seat, cfg.User, "", seatsRoot)
 		}
+	} else if !cfg.IsV2() && strings.TrimSpace(seatsRoot) != "" && setFlags["seats-root"] && !setFlags["home"] {
+		// Preserve explicit --seats-root override on registered v1 seats (R3-03) and
+		// clear home-derived runtime defaults so Validate re-derives under the new home.
+		cfg.Seat, cfg.User, cfg.Home = seatprobe.NormalizeSeatIdentity(cfg.Seat, cfg.User, "", seatsRoot)
+		cfg.Runtime = nil
 	}
 	return cfg.WithDefaults(), nil
 }

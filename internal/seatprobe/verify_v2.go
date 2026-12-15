@@ -130,6 +130,9 @@ func VerifySeat(ctx context.Context, opts VerifySeatOptions) (VerifySeatReport, 
 				if oserr != nil {
 					return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: oserr.Error()}, oserr
 				}
+				if cerr := ValidateOperatorAgainstConfig(cfg, liveOp); cerr != nil {
+					return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: cerr.Error()}, cerr
+				}
 				opID = liveOp
 			} else {
 				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: err.Error()}, err
@@ -137,6 +140,9 @@ func VerifySeat(ctx context.Context, opts VerifySeatOptions) (VerifySeatReport, 
 		} else if hasOpRec {
 			if rerr := ReconcileOperatorIdentity(opRec.Operator, opID); rerr != nil {
 				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: rerr.Error()}, rerr
+			}
+			if cerr := ValidateOperatorAgainstConfig(cfg, opID); cerr != nil {
+				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: cerr.Error()}, cerr
 			}
 		}
 		sctx.OperatorHome = opID.HomeDir

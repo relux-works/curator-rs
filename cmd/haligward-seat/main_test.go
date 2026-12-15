@@ -374,7 +374,13 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"sync-bins", "--harnesses", "bogus-unknown-harness", "--dest", emptyDest}, &out, &errBuf); code != 2 {
-		t.Fatalf("sync-bins invalid harness exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+		t.Fatalf("sync-bins invalid harness dry-run exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	// R3-04: legacy v1 sync-bins --apply with invalid harness preserves exit 1!
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sync-bins", "--apply", "--harnesses", "bogus-unknown-harness", "--dest", emptyDest}, &out, &errBuf); code != 1 {
+		t.Fatalf("sync-bins invalid harness --apply exit=%d want 1 (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
 
 	// 9. P1-4: sanctuary start/status/stop preserve typed exit 2 on sun_path > 100B!
@@ -423,19 +429,47 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 		t.Fatalf("expected registered v2 custom identity + sanctuary defaults, err=%v res=%+v raw=%s", err, regSanc, out.String())
 	}
 
-	// NEW-03: Seat-name-only zero-secret & create against registered v2 seat MUST fail closed!
+	// NEW-03 & P1-16: Seat-name-only AND normalized alias (--seat hw-clidemo, --user hw-clidemo)
+	// against registered v2 seat MUST fail closed on legacy writers and dispatch to v2 on sanctuary!
 	for _, sub := range [][]string{
 		{"zero-secret", "--seat", "clidemo", "--registry-dir", regDir},
+		{"zero-secret", "--seat", "hw-clidemo", "--registry-dir", regDir},
+		{"zero-secret", "--user", "hw-clidemo", "--registry-dir", regDir},
 		{"create", "--seat", "clidemo", "--registry-dir", regDir},
+		{"create", "--seat", "hw-clidemo", "--registry-dir", regDir},
+		{"create", "--user", "hw-clidemo", "--registry-dir", regDir},
 	} {
 		out.Reset()
 		errBuf.Reset()
 		if code := run(sub, &out, &errBuf); code != 2 {
-			t.Fatalf("seat-name-only %v on registered v2 exit=%d want 2 (out=%s err=%s)", sub, code, out.String(), errBuf.String())
+			t.Fatalf("normalized %v on registered v2 exit=%d want 2 (out=%s err=%s)", sub, code, out.String(), errBuf.String())
 		}
 		if !strings.Contains(errBuf.String(), seatprobe.ErrCodeV1V2Mismatch) {
-			t.Fatalf("seat-name-only %v expected %s, got %q", sub, seatprobe.ErrCodeV1V2Mismatch, errBuf.String())
+			t.Fatalf("normalized %v expected %s, got %q", sub, seatprobe.ErrCodeV1V2Mismatch, errBuf.String())
 		}
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sanctuary", "start", "--user", "hw-clidemo", "--registry-dir", regDir, "--dry-run", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("sanctuary start --user hw-clidemo registered v2 exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var aliasSanc seatprobe.SanctuaryStartResult
+	if err := json.Unmarshal(out.Bytes(), &aliasSanc); err != nil || !strings.HasSuffix(aliasSanc.SanctuaryHome, "/customhome/.sanctuary") {
+		t.Fatalf("expected --user hw-clidemo to resolve registered v2 seat, err=%v res=%+v", err, aliasSanc)
+	}
+
+	// R3-03: Explicit --seats-root override on registered v1 seat is preserved!
+	v1RegRaw := `{"version":"seat-config/v1","seat":"legseat","user":"hw-legseat","home":"/opt/haligward/seats/legseat"}`
+	if err := os.WriteFile(filepath.Join(regDir, "legseat.json"), []byte(v1RegRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"create", "--seat", "legseat", "--registry-dir", regDir, "--seats-root", "/opt/customroot", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("v1 create --seats-root override exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "/opt/customroot/legseat") {
+		t.Fatalf("expected explicit --seats-root preserved on registered v1 seat, got:\n%s", out.String())
 	}
 
 	// P1-16: Corrupt registered manifest propagates error (never silently falls back to v1 defaults!).

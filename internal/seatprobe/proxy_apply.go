@@ -893,28 +893,20 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	}
 	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + label}})
 
-	for _, fpath := range []string{plistPath, policyPath, readyPath} {
-		if err := os.Remove(fpath); err == nil {
-			rep.RemovedFiles = append(rep.RemovedFiles, fpath)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			rep.OK = false
-			rep.Status = "error"
-			rep.Error = err.Error()
-			return rep, err
-		}
-	}
-	if _, serr := os.Lstat(envDir); serr == nil {
-		if err := os.RemoveAll(envDir); err != nil {
-			rep.OK = false
-			rep.Status = "error"
-			rep.Error = err.Error()
-			return rep, err
-		}
-		rep.RemovedFiles = append(rep.RemovedFiles, envDir)
-	}
-
 	// Confirm /healthz listener is genuinely unreachable (confirmed ECONNREFUSED —
-	// NEVER HTTP 503, timeout, or context cancellation!) before writing retired.json (P0-06 / R1:14).
+	// NEVER HTTP 503, timeout, or context cancellation!) BEFORE removing proxy-ready.json,
+	// plist, or writing retired.json so retries after indeterminate probe errors retain
+	// the exact bound port (P0-06 / HW-SEAT2-008).
+	_, readyExists := os.Lstat(readyPath)
+	_, plistExists := os.Lstat(plistPath)
+	if listenPort == 0 && (readyExists == nil || plistExists == nil) {
+		err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("cannot determine proxy listen port for seat %q while proxy artifacts/plist still exist; pass --dirs or verify proxy-ready.json", opts.Seat), nil)
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = err.Error()
+		return rep, err
+	}
 	probeFn := opts.HealthProbe
 	if probeFn == nil {
 		probeFn = DefaultProxyHealthProbe
@@ -936,6 +928,28 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
+	}
+
+	// Only remove managed plist, policy.json, proxy-ready.json, and env/ AFTER
+	// confirmed TCP unreachability (preserving operator inputs & audit.jsonl).
+	for _, fpath := range []string{plistPath, policyPath, readyPath} {
+		if err := os.Remove(fpath); err == nil {
+			rep.RemovedFiles = append(rep.RemovedFiles, fpath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			rep.OK = false
+			rep.Status = "error"
+			rep.Error = err.Error()
+			return rep, err
+		}
+	}
+	if _, serr := os.Lstat(envDir); serr == nil {
+		if err := os.RemoveAll(envDir); err != nil {
+			rep.OK = false
+			rep.Status = "error"
+			rep.Error = err.Error()
+			return rep, err
+		}
+		rep.RemovedFiles = append(rep.RemovedFiles, envDir)
 	}
 
 	if _, serr := os.Stat(proxyRunDir); serr == nil {

@@ -1544,7 +1544,15 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 		}
 	}
 	rt := *cfg.Runtime
-	proxyRes := e.proxyForOperator(context.Background(), cfg.Seat, rt, seatUID, allowedOperatorUID, httpClient)
+	effOpUID := allowedOperatorUID
+	if cfg.IsV2() && effOpUID <= 0 {
+		opsDir := DefaultOpsDir
+		if regDir != "" && filepath.Clean(regDir) != DefaultRegistryDir {
+			opsDir = filepath.Join(filepath.Dir(filepath.Clean(regDir)), ".ops")
+		}
+		effOpUID = resolveEffectiveOperatorUIDForAdmission(cfg, opsDir, allowedOperatorUID, euid, nil, nil)
+	}
+	proxyRes := e.proxyForOperator(context.Background(), cfg.Seat, rt, seatUID, effOpUID, httpClient)
 	if !proxyRes.Healthy {
 		detail := proxyRes.Detail
 		if detail == "" {
@@ -1590,7 +1598,7 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	}
 	proxyEnvSlice := seatProxyEnv(cfg, listenAddr)
 	if cfg.IsV2() {
-		if v2Env, verr := resolveV2EnvFromReadyFileWithContext(resPol, allowedOperatorUID, euid, int(seatUID)); verr == nil && len(v2Env) > 0 {
+		if v2Env, verr := resolveV2EnvFromReadyFileWithContext(resPol, effOpUID, euid, int(seatUID)); verr == nil && len(v2Env) > 0 {
 			proxyEnvSlice = formatSortedEnvMap(v2Env)
 		} else if verr != nil {
 			return fail(fmt.Errorf("seatprobe: resolving unified v2 admission environment for %q: %w", seat, verr))
@@ -1621,34 +1629,45 @@ func formatSortedEnvMap(m map[string]string) []string {
 	return out
 }
 
+func resolveEffectiveOperatorUIDForAdmission(cfg SeatConfig, opsDir string, allowedOperatorUID, euid int, lookupByName func(string) UserAccount, lookupByID LookupUserByIDFunc) int {
+	if allowedOperatorUID >= MinSeatUID {
+		return allowedOperatorUID
+	}
+	if euid >= MinSeatUID {
+		return euid
+	}
+	if lookupByName == nil {
+		lookupByName = defaultLookupUser
+	}
+	if u, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SUDO_UID"))); err == nil && u >= MinSeatUID {
+		return u
+	}
+	if su := strings.TrimSpace(os.Getenv("SUDO_USER")); su != "" {
+		if acct := lookupByName(su); acct.Exists && acct.UID >= MinSeatUID {
+			return acct.UID
+		}
+	}
+	if cfg.Proxy != nil && strings.TrimSpace(cfg.Proxy.OperatorUser) != "" {
+		if acct := lookupByName(strings.TrimSpace(cfg.Proxy.OperatorUser)); acct.Exists && acct.UID >= MinSeatUID {
+			return acct.UID
+		}
+	}
+	if euid == 0 && strings.TrimSpace(opsDir) != "" {
+		if opRec, ok, oerr := readOpRecord(opsDir, cfg.Seat); oerr == nil && ok {
+			if liveOp, rerr := ReconcilePersistedOperatorAgainstOS(opRec.Operator, lookupByName, lookupByID); rerr == nil {
+				return liveOp.UID
+			}
+		}
+	}
+	return allowedOperatorUID
+}
+
 func resolveV2EnvFromReadyFile(pol ResolvedSeatPolicy, allowedOperatorUID, seatUID int) (map[string]string, error) {
 	return resolveV2EnvFromReadyFileWithContext(pol, allowedOperatorUID, os.Geteuid(), seatUID)
 }
 
 func resolveV2EnvFromReadyFileWithContext(pol ResolvedSeatPolicy, allowedOperatorUID, euid, seatUID int) (map[string]string, error) {
-	opUID := allowedOperatorUID
-	if opUID <= 0 && euid >= MinSeatUID {
-		opUID = euid
-	}
-	if opUID <= 0 {
-		if u, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SUDO_UID"))); err == nil && u >= MinSeatUID {
-			opUID = u
-		} else if su := strings.TrimSpace(os.Getenv("SUDO_USER")); su != "" {
-			if acct := defaultLookupUser(su); acct.Exists && acct.UID >= MinSeatUID {
-				opUID = acct.UID
-			}
-		} else if pol.Config.Proxy != nil && pol.Config.Proxy.OperatorUser != "" {
-			if acct := defaultLookupUser(pol.Config.Proxy.OperatorUser); acct.Exists && acct.UID >= MinSeatUID {
-				opUID = acct.UID
-			}
-		} else if euid == 0 {
-			if opRec, ok, oerr := readOpRecord(pol.Dirs.OpsDir, pol.Config.Seat); oerr == nil && ok {
-				if liveOp, rerr := ReconcilePersistedOperatorAgainstOS(opRec.Operator, nil, nil); rerr == nil {
-					opUID = liveOp.UID
-				}
-			}
-		}
-	}
+	opUID := resolveEffectiveOperatorUIDForAdmission(pol.Config, pol.Dirs.OpsDir, allowedOperatorUID, euid, nil, nil)
 	receipt, err := readProxyReadyReceipt(pol.Runtime.ProxyReadyFile, opUID, seatUID)
 	if err != nil {
 		return nil, err

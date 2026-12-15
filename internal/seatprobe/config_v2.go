@@ -1085,6 +1085,26 @@ func ReconcilePersistedOperatorAgainstOS(persisted OperatorIdentity, lookupByNam
 	return cur, nil
 }
 
+// ValidateOperatorAgainstConfig ensures every operator field declared on cfg.Proxy
+// (including home-only proxy.operator_home) agrees with op, and op != cfg.User (P0-03).
+func ValidateOperatorAgainstConfig(cfg SeatConfig, op OperatorIdentity) error {
+	if cfg.Proxy != nil {
+		if u := strings.TrimSpace(cfg.Proxy.OperatorUser); u != "" && u != op.Username {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("proxy.operator_user %q disagrees with resolved operator %q", u, op.Username), nil)
+		}
+		if h := strings.TrimSpace(cfg.Proxy.OperatorHome); h != "" && filepath.Clean(h) != filepath.Clean(op.HomeDir) {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("proxy.operator_home %q disagrees with resolved OS home %q for %q", h, op.HomeDir, op.Username), nil)
+		}
+	}
+	if op.Username != "" && op.Username == cfg.User {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("operator user %q must not equal seat user", op.Username), nil)
+	}
+	return nil
+}
+
 // DefaultEffectiveDirs fills omitted directory overrides with canonical defaults.
 // When RegistryDir is overridden without an explicit ClaimsDir, ClaimsDir defaults
 // to <filepath.Dir(RegistryDir)>/claims across ALL consumers (Apply, Register, Up, ProxyApply).

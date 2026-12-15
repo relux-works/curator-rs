@@ -686,26 +686,44 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 
 // finalizeRetirementLocked atomically deletes <registryDir>/<seat>.json,
 // <claimsDir>/<seat>.claim.json, and <opsDir>/<seat>.op.json in strict recovery
-// order while ALWAYS holding a Level-2 transaction lock (P1-01 / HW-SEAT2-008):
-//   - Acquires <registryDir>/.registry.lock (creating registryDir if absent when
-//     no unlocked cleanup is permitted; never executes unlocked).
+// order while ALWAYS holding a Level-2 transaction lock (P1-01, R3-02):
+//   - If registryDir exists: acquires <registryDir>/.registry.lock WITHOUT
+//     altering registry ownership (preserving sudo/operator vs RootOnly mode).
+//   - If registryDir is absent (empty/unpublished claim cleanup): does NOT
+//     create an incompatible root-owned RegistryDir; instead acquires a Level-2
+//     flock inside root-private OpsDir (re-checking registryDir absence under lock).
 //   - Deletes manifest -> syncs dir -> deletes claim -> deletes op record LAST so
 //     any prior failure retains durable recovery metadata in .ops.
 func finalizeRetirementLocked(ctx context.Context, seat string, dirs EffectiveDirs, a manifestAccess) error {
 	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
-	regLock, err := lockRegistryDir(ctx, regDir, a, true, a.euid, 15*time.Second)
-	if err != nil {
+	regLock, err := lockRegistryDir(ctx, regDir, a, false, -1, 15*time.Second)
+	if err == nil {
+		defer regLock.Close()
+		uerr := unix.Unlinkat(int(regLock.dir.Fd()), seat+".json", 0)
+		if uerr != nil && !errors.Is(uerr, os.ErrNotExist) && !errors.Is(uerr, syscall.ENOENT) {
+			return fmt.Errorf("removing registry manifest: %w", uerr)
+		}
+		if serr := regLock.dir.Sync(); serr != nil {
+			return fmt.Errorf("syncing registry directory: %w", serr)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		// Registry does not exist: lock root-private OpsDir instead of creating an
+		// incompatible root-owned RegistryDir (R3-02).
+		opsDir := fallback(dirs.OpsDir, DefaultOpsDir)
+		opsLock, lerr := lockRegistryDir(ctx, opsDir, a, true, a.euid, 15*time.Second)
+		if lerr != nil {
+			return fmt.Errorf("acquiring ops retirement lock: %w", lerr)
+		}
+		defer opsLock.Close()
+		if _, serr := os.Lstat(regDir); serr == nil {
+			return fmt.Errorf("registry directory %s appeared concurrently during empty retirement; re-run remove", regDir)
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			return fmt.Errorf("checking registry directory %s: %w", regDir, serr)
+		}
+	} else {
 		return fmt.Errorf("acquiring registry transaction lock for retirement: %w", err)
 	}
-	defer regLock.Close()
 
-	uerr := unix.Unlinkat(int(regLock.dir.Fd()), seat+".json", 0)
-	if uerr != nil && !errors.Is(uerr, os.ErrNotExist) && !errors.Is(uerr, syscall.ENOENT) {
-		return fmt.Errorf("removing registry manifest: %w", uerr)
-	}
-	if serr := regLock.dir.Sync(); serr != nil {
-		return fmt.Errorf("syncing registry directory: %w", serr)
-	}
 	if cerr := removePendingClaim(dirs.ClaimsDir, seat); cerr != nil {
 		// Retain .ops/<seat>.op.json until claim removal succeeds!
 		return fmt.Errorf("removing pending claim (operation record retained for recovery): %w", cerr)

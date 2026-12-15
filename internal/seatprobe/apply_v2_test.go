@@ -2209,15 +2209,17 @@ func TestGate2R2Remediations(t *testing.T) {
 		if got, _ := os.ReadFile(filepath.Join(seatHome, "AGENTS.md")); string(got) != "V=D\n" {
 			t.Fatalf("expected V=D, got %q", string(got))
 		}
-		// Failed retirement inspection (symlink at retired managed path) fails closed AND retains .inventory.pending!
+		// Failed retirement inspection (symlink at retired managed path) aborts BEFORE
+		// renewing journal or modifying committed inventory.json (retaining AGENTS.md!).
 		agentsPath := filepath.Join(seatHome, "AGENTS.md")
 		_ = os.Remove(agentsPath)
 		_ = os.Symlink(filepath.Join(base, "elsewhere"), agentsPath)
 		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan("D", false), false); err == nil {
 			t.Fatal("expected retirement inspection error on symlinked managed file")
 		}
-		if _, serr := os.Lstat(pendingPath); serr != nil {
-			t.Fatalf("expected .inventory.pending retained after failed retirement inspection, err=%v", serr)
+		var stillInv ManagedInventory
+		if ok, ierr := readJSONFileNoFollow(filepath.Join(seatHome, managedInventoryRelDir, managedInventoryFile), 1<<20, &stillInv); ierr != nil || !ok || stillInv.Files["AGENTS.md"] == "" {
+			t.Fatalf("expected committed inventory.json to retain AGENTS.md after failed inspection, ok=%t inv=%+v err=%v", ok, stillInv, ierr)
 		}
 	})
 
@@ -2380,6 +2382,517 @@ func TestGate2R2Remediations(t *testing.T) {
 		close(errCh)
 		for err := range errCh {
 			t.Fatal(err)
+		}
+	})
+}
+
+// TestGate2R3Closure provides mechanical regression coverage for every Gate-2 R3
+// finding (P0-03, P0-04, P0-06, P1-03, P1-08, P1-09, P1-15, R3-01, R3-02, R1:25/P2-02).
+func TestGate2R3Closure(t *testing.T) {
+	ctx := context.Background()
+
+	// P0-03: Direct-root VerifySeat checks home-only proxy.operator_home against live OS HomeDir!
+	t.Run("p0_03_verify_home_only_operator_mismatch", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p03home")
+		env.cfg.Proxy.OperatorUser = ""
+		env.cfg.Proxy.OperatorHome = ""
+		env.writeConfig()
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("f1111111111111111111111111111111")
+		aOpts := env.applyOptions(&mockRunning)
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("setup apply failed: rep=%+v err=%v", rep, err)
+		}
+		// Write a config declaring ONLY proxy.operator_home with a mismatching home and no SUDO env!
+		badCfg := env.cfg
+		pCopy := *env.cfg.Proxy
+		pCopy.OperatorUser = ""
+		pCopy.OperatorHome = filepath.Join(env.root, "wrong-op-home")
+		badCfg.Proxy = &pCopy
+		badPath := filepath.Join(env.root, "p03-bad-home.json")
+		raw, _ := json.MarshalIndent(badCfg, "", "  ")
+		_ = os.WriteFile(badPath, raw, 0o600)
+
+		noSudoSafety := *aOpts.Safety
+		noSudoSafety.SudoUser = ""
+		_, err := VerifySeat(ctx, VerifySeatOptions{
+			ConfigPath:     badPath,
+			Dirs:           env.dirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			Safety:         &noSudoSafety,
+		})
+		assertSeatErrCode(t, err, ErrCodeCustodyViolation, 2)
+	})
+
+	// P0-04: Apply rejects TargetWorkspace/ResolvedPlanFile drift; Remove rejects claim/manifest proxy dir drift!
+	t.Run("p0_04_full_destination_reconciliation_apply_and_remove", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p04dest")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("f2222222222222222222222222222222")
+		aOpts := env.applyOptions(&mockRunning)
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("setup apply failed: rep=%+v err=%v", rep, err)
+		}
+		// Change runtime.workspace -> Apply MUST refuse inconsistent_runtime_override!
+		env.cfg.Runtime.Workspace = filepath.Join(env.cfg.Home, "workspace-drifted")
+		env.writeConfig()
+		_, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+
+		// Tamper claim reserved_proxy_dir to disagree with persisted opRec -> Remove MUST refuse!
+		_ = writePendingClaim(env.dirs.ClaimsDir, PendingSeatClaim{
+			SchemaVersion:    pendingClaimSchema,
+			OperationID:      "op-drift",
+			Seat:             env.cfg.Seat,
+			OperatorUID:      env.opID.UID,
+			ListenPort:       env.proxyPort,
+			ReservedProxyDir: filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy-drifted"),
+		}, false)
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+		})
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+	})
+
+	// P0-06: ProxyRemove retains proxy-ready.json across indeterminate/503 retries until confirmed ECONNREFUSED!
+	t.Run("p0_06_proxy_remove_retains_port_across_retries", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p06retry")
+		env.convergeMockProxy("f3333333333333333333333333333333")
+		pol, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		readyPath := pol.Runtime.ProxyReadyFile
+
+		baseOpts := ProxyRemoveOptions{
+			Seat:        env.cfg.Seat,
+			OperationID: "op-retry-1",
+			Confirm:     true,
+			Dirs:        env.dirs,
+			GetEUID:     func() int { return env.opID.UID },
+			LookupUserByID: func(uid int) UserAccount {
+				return UserAccount{Exists: true, Username: env.opID.Username, UID: uid, GID: env.opID.GID, HomeDir: env.opHome}
+			},
+			Runner: nativeRunner(func(context.Context, ExecSpec) ExecResult { return ExecResult{ExitCode: 0} }),
+		}
+		// Attempt 1: indeterminate timeout -> fails closed AND preserves proxy-ready.json!
+		opts1 := baseOpts
+		opts1.HealthProbe = func(context.Context, uint16) (ProxyHealthProbe, error) {
+			return ProxyHealthProbe{Reachable: false, ConfirmedUnreachable: false}, context.DeadlineExceeded
+		}
+		_, err := ProxyRemove(ctx, opts1)
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+		if _, serr := os.Stat(readyPath); serr != nil {
+			t.Fatalf("proxy-ready.json must be retained across indeterminate retry: %v", serr)
+		}
+		// Attempt 2: retry still discovers port from proxy-ready.json and rejects HTTP 503!
+		opts2 := baseOpts
+		opts2.HealthProbe = func(context.Context, uint16) (ProxyHealthProbe, error) {
+			return ProxyHealthProbe{Reachable: true, ConfirmedUnreachable: false, StatusCode: 503}, nil
+		}
+		_, err = ProxyRemove(ctx, opts2)
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+		// Attempt 3: confirmed ECONNREFUSED succeeds, deletes proxy-ready.json, writes retired.json!
+		env.stopProxyListener()
+		rep, err := ProxyRemove(ctx, baseOpts)
+		if err != nil || !rep.OK || rep.Status != "retired" {
+			t.Fatalf("expected retry with confirmed ECONNREFUSED to succeed, rep=%+v err=%v", rep, err)
+		}
+		if _, serr := os.Lstat(readyPath); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected proxy-ready.json removed after confirmed retirement, err=%v", serr)
+		}
+	})
+
+	// P1-03: Reject empty/relative command[0] in ValidateExistingSessionPlan!
+	t.Run("p1_03_reject_unusable_plan_command", func(t *testing.T) {
+		tmp := t.TempDir()
+		p := filepath.Join(tmp, "plan.json")
+		for _, bad := range []string{
+			`{"execution":"x","workspace":"/tmp","command":[""]}`,
+			`{"execution":"x","workspace":"/tmp","command":["relative-bin"]}`,
+			`{"execution":"x","workspace":"relative","adapter":"a"}`,
+		} {
+			_ = os.WriteFile(p, []byte(bad+"\n"), 0o600)
+			_, err := ValidateExistingSessionPlan(p)
+			assertSeatErrCode(t, err, ErrCodeMissingSessionPlan, 2)
+		}
+		_ = os.WriteFile(p, []byte(`{"execution":"x","workspace":"/tmp","command":["/usr/bin/true"]}`+"\n"), 0o600)
+		if _, err := ValidateExistingSessionPlan(p); err != nil {
+			t.Fatalf("valid abs command plan failed: %v", err)
+		}
+	})
+
+	// P1-08: Indeterminate inspection aborts BEFORE overwriting .inventory.pending; exact journal bytes preserved & subsequent run recovers!
+	t.Run("p1_08_indeterminate_aborts_renewal_and_recovers", func(t *testing.T) {
+		base := t.TempDir()
+		skillRoot := filepath.Join(base, "skills")
+		seatHome := filepath.Join(base, "home")
+		_ = os.MkdirAll(skillRoot, 0o755)
+		_ = os.MkdirAll(seatHome, 0o700)
+		tmpl := filepath.Join(skillRoot, "AGENTS.md")
+		_ = os.WriteFile(tmpl, []byte("V=1\n"), 0o644)
+		opID := OperatorIdentity{UID: os.Getuid(), Username: "tester", HomeDir: base}
+		mkPlan := func(include bool) ToolingMaterializationPlan {
+			src := ""
+			if include {
+				src = tmpl
+			}
+			cfg := SeatConfig{
+				Version: SeatConfigSchemaVersionV2,
+				Seat:    "p108r",
+				User:    "hw-p108r",
+				Home:    seatHome,
+				Proxy:   &SeatProxyConfig{ListenPort: 18670, BlockUnknown: boolPtr(true)},
+				Tooling: &SeatToolingConfig{SkillRoots: []string{skillRoot}, AgentsMDSource: src},
+			}
+			p, err := PrepareToolingPlan(cfg, opID, 64999)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		invDir := filepath.Join(seatHome, managedInventoryRelDir)
+		_ = os.MkdirAll(invDir, 0o755)
+		pendingPath := filepath.Join(invDir, managedInventoryPendingFile)
+		origHash := sha256OfBytes([]byte("pending-only-bytes\n"))
+		origPendRaw, _ := json.MarshalIndent(PendingInventory{
+			SchemaVersion:  managedPendingSchema,
+			PreviousHashes: map[string]string{},
+			IntendedHashes: map[string]string{"AGENTS.md": origHash},
+		}, "", "  ")
+		_ = os.WriteFile(pendingPath, origPendRaw, 0o644)
+
+		// Put a symlink at AGENTS.md so Phase-2 inspection fails indeterminately BEFORE renewal!
+		agentsPath := filepath.Join(seatHome, "AGENTS.md")
+		_ = os.Symlink(filepath.Join(base, "nowhere"), agentsPath)
+		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan(false), false); err == nil {
+			t.Fatal("expected Phase-2 inspection failure on symlink")
+		}
+		// Exact .inventory.pending bytes MUST be preserved untouched!
+		afterRaw, err := os.ReadFile(pendingPath)
+		if err != nil || string(afterRaw) != string(origPendRaw) {
+			t.Fatalf("expected .inventory.pending untouched on indeterminate error; got=%q want=%q err=%v", string(afterRaw), string(origPendRaw), err)
+		}
+		// Repair symlink -> put exact pending-only file back -> subsequent ApplyToolingPlan retires & cleans pending!
+		_ = os.Remove(agentsPath)
+		_ = os.WriteFile(agentsPath, []byte("pending-only-bytes\n"), 0o644)
+		res, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan(false), false)
+		if err != nil || len(res.Removed) != 1 || res.Removed[0] != "AGENTS.md" {
+			t.Fatalf("expected subsequent recovery to retire pending-only AGENTS.md, res=%+v err=%v", res, err)
+		}
+		if _, serr := os.Lstat(pendingPath); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected .inventory.pending cleared after recovery, err=%v", serr)
+		}
+	})
+
+	// P1-09: Direct-root public admission (acquireSeatSandboxLaunchWithLock with euid=0, allowedOpUID=-1,
+	// empty SUDO_*, omitted proxy.operator_user/home) resolves persisted operator UID from .ops
+	// BEFORE the first proxyMetadata readiness check AND returns unified v2 ProxyEnv!
+	t.Run("p1_09_direct_root_admission_resolves_ops_before_proxy", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p109adm")
+		// Use the real current non-root OS account so ReconcilePersistedOperatorAgainstOS
+		// succeeds against the real OS user database with zero mocked lookups!
+		realAcct := defaultLookupUserByID(os.Getuid())
+		if !realAcct.Exists || realAcct.UID < MinSeatUID {
+			t.Skip("requires non-root OS user >= 500")
+		}
+		env.opID = OperatorIdentity{
+			Username:     realAcct.Username,
+			UID:          realAcct.UID,
+			GID:          realAcct.GID,
+			HomeDir:      filepath.Clean(realAcct.HomeDir),
+			LaunchDomain: fmt.Sprintf("gui/%d", realAcct.UID),
+		}
+		// Override effectiveOwnerUID so proxy-ready.json reports realAcct.UID and registry/lock report root(0).
+		origOwner := effectiveOwnerUID
+		effectiveOwnerUID = func(path string, st syscall.Stat_t) uint32 {
+			if strings.Contains(path, "/proxy/") {
+				return uint32(realAcct.UID)
+			}
+			return 0
+		}
+		t.Cleanup(func() { effectiveOwnerUID = origOwner })
+
+		env.cfg.Proxy.OperatorUser = ""
+		env.cfg.Proxy.OperatorHome = ""
+		env.cfg.Proxy.APIs = nil // no token_file dependency on realAcct.HomeDir
+		env.writeConfig()
+		env.convergeMockProxy("f4444444444444444444444444444444")
+
+		pol, err := resolveSeatPolicy(env.cfg, env.dirs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Persist .ops/<seat>.op.json, registered <seat>.json (0700/0600), and exact compiled .sb profile!
+		if err := writeOpRecord(env.dirs.OpsDir, SeatOperationRecord{
+			SchemaVersion:     seatOpRecordSchema,
+			OperationID:       "op-adm-1",
+			Seat:              env.cfg.Seat,
+			Operator:          env.opID,
+			Dirs:              env.dirs,
+			LastVerifiedPhase: "active",
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		manBytes, err := ValidateSerializedManifestSize(pol.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), manBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fw := seatfirewall.NewMacOSSeatbeltBackend()
+		fwPol := seatfirewall.Policy{
+			SeatName:            pol.Config.Seat,
+			Execution:           pol.Runtime.Execution,
+			SeatUID:             uint32(env.seatUID),
+			OperatorUID:         0,
+			ProxyPort:           pol.EffectiveProxyPort,
+			ProxyLoopbackFamily: "ipv4",
+			UnixSocketDirs:      pol.SeatUnixSocketDirs,
+			UnixSocketEndpoints: pol.ExternalUnixEndpoints,
+		}
+		sbPlan, err := fw.Plan(fwPol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(env.dirs.SandboxDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(env.dirs.SandboxDir, env.cfg.Seat+".sb"), []byte(sbPlan.Rules), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(env.dirs.LockDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Exercise the ACTUAL direct-root public admission entry point (euid=0, allowedOpUID=-1)!
+		adm, err := acquireSeatSandboxLaunchWithLock(env.cfg.Seat, uint32(env.seatUID), env.dirs.SandboxDir, env.dirs.RegistryDir, 0, env.dirs.LockDir, nil)
+		if err != nil {
+			t.Fatalf("acquireSeatSandboxLaunchWithLock direct-root failed: %v", err)
+		}
+		defer adm.Close()
+		joinedEnv := strings.Join(adm.ProxyEnv, "\n")
+		if !strings.Contains(joinedEnv, "APP_REGION=eu-central") || !strings.Contains(joinedEnv, "SVC_SOCK=") {
+			t.Fatalf("expected unified v2 ProxyEnv from public admission, got:\n%s", joinedEnv)
+		}
+	})
+
+	// P1-15: Running launch state with missing registry manifest & incomplete .ops refuses blind replacement!
+	t.Run("p1_15_missing_manifest_incomplete_ops_refuses_replacement", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p115ops")
+		mockRunning := true
+		env.userExist = true
+		env.startEndpointSocket()
+		env.convergeMockProxy("f5555555555555555555555555555555")
+		// Seed running launch state (HostPID > 0) + valid home marker + incomplete .ops (empty SanctuaryRunDir) + NO registry manifest!
+		_ = os.MkdirAll(env.cfg.Home, 0o700)
+		_ = writeSeatMarkerFile(MarkerPath(env.cfg.Home), SeatMarker{
+			Version: SeatMarkerSchemaVersion, User: env.cfg.User, Home: env.cfg.Home, Group: env.cfg.Group,
+		})
+		ld, err := openSeatLockDir(ctx, env.dirs.LockDir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = writeSeatLaunchState(ld, seatLaunchState{
+			Seat:                 env.cfg.Seat,
+			UID:                  uint32(env.seatUID),
+			HostPID:              env.hostPID,
+			ActivationGeneration: "prior-gen",
+			LaunchAttempted:      true,
+			Verified:             false,
+		})
+		_ = ld.Close()
+		// Run ApplySeatV2 with NO prior .ops (hasOpRec == false) and NO registry manifest while HostPID > 0!
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 1)
+	})
+
+	// R3-01: .proxy-artifacts.pending journal fails verify when present & retires interrupted copy on next sync while preserving harness state!
+	t.Run("r3_01_proxy_artifacts_pending_journal_recovery", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r301art")
+		env.convergeMockProxy("f6666666666666666666666666666666")
+		pol, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
+		_ = os.MkdirAll(env.cfg.Home, 0o700)
+
+		// Initial clean sync of ca-bundle.pem + svcapi-macro.txt.
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, env.receipt.Artifacts, env.receipt.CABundleSHA256, false); err != nil {
+			t.Fatal(err)
+		}
+		// Harness creates config.toml in .haligward-proxy/codex/.
+		seatProxyDir := filepath.Join(env.cfg.Home, seatProxyArtifactsRelDir)
+		_ = os.MkdirAll(filepath.Join(seatProxyDir, "codex"), 0o755)
+		harnessCfg := filepath.Join(seatProxyDir, "codex", "config.toml")
+		_ = os.WriteFile(harnessCfg, []byte("keep=1\n"), 0o600)
+
+		// Simulate crash mid-copy: interrupted file "orphan-macro.txt" written on disk AND recorded in .proxy-artifacts.pending (NOT in proxy-artifacts.json)!
+		orphanPath := filepath.Join(seatProxyDir, "orphan-macro.txt")
+		_ = os.WriteFile(orphanPath, []byte("interrupted"), 0o644)
+		artPendPath := filepath.Join(env.cfg.Home, managedInventoryRelDir, managedProxyPendingFile)
+		pendRaw, _ := json.MarshalIndent(PendingInventory{
+			SchemaVersion:  managedPendingSchema,
+			PreviousHashes: env.receipt.Artifacts,
+			IntendedHashes: map[string]string{
+				"ca-bundle.pem":    env.receipt.CABundleSHA256,
+				"orphan-macro.txt": "sha256:" + sha256OfBytes([]byte("interrupted")),
+			},
+		}, "", "  ")
+		_ = os.WriteFile(artPendPath, pendRaw, 0o644)
+
+		// VerifySeatProxyArtifacts MUST reject interrupted pending journal!
+		assertSeatErrCode(t, VerifySeatProxyArtifacts(env.cfg.Home, env.receipt.Artifacts, env.receipt.CABundleSHA256), ErrCodeProxyNotConverged, 1)
+
+		// Subsequent SyncSeatProxyArtifacts with smaller set {ca-bundle.pem} retires BOTH svcapi-macro.txt AND orphan-macro.txt,
+		// removes .proxy-artifacts.pending, AND preserves harness codex/config.toml!
+		onlyCA := map[string]string{"ca-bundle.pem": env.receipt.CABundleSHA256}
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, onlyCA, env.receipt.CABundleSHA256, false); err != nil {
+			t.Fatalf("recovery sync failed: %v", err)
+		}
+		if _, serr := os.Lstat(orphanPath); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected interrupted orphan-macro.txt retired, err=%v", serr)
+		}
+		if _, serr := os.Lstat(artPendPath); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected .proxy-artifacts.pending removed after recovery, err=%v", serr)
+		}
+		if _, serr := os.Stat(harnessCfg); serr != nil {
+			t.Fatalf("expected harness config.toml preserved across recovery: %v", serr)
+		}
+		if err := VerifySeatProxyArtifacts(env.cfg.Home, onlyCA, env.receipt.CABundleSHA256); err != nil {
+			t.Fatalf("VerifySeatProxyArtifacts after recovery failed: %v", err)
+		}
+	})
+
+	// R3-02: finalizeRetirementLocked on absent RegistryDir does NOT create RegistryDir!
+	t.Run("r3_02_empty_retirement_leaves_absent_registry_uncreated", func(t *testing.T) {
+		tmp := nativeTemp(t)
+		dirs := EffectiveDirs{
+			RegistryDir: filepath.Join(tmp, "etc", "seats"),
+			ClaimsDir:   filepath.Join(tmp, "etc", "claims"),
+			OpsDir:      filepath.Join(tmp, "etc", ".ops"),
+		}
+		_ = writePendingClaim(dirs.ClaimsDir, PendingSeatClaim{SchemaVersion: pendingClaimSchema, OperationID: "op-r302", Seat: "r302", ListenPort: 18677, ReservedProxyDir: "/opt/haligward/run/r302/proxy"}, false)
+		_ = writeOpRecord(dirs.OpsDir, SeatOperationRecord{SchemaVersion: seatOpRecordSchema, OperationID: "op-r302", Seat: "r302", LastVerifiedPhase: "retiring"}, false)
+
+		sctx := SafetyContext{CurrentUser: "tester"}
+		if err := finalizeRetirementLocked(ctx, "r302", dirs, newManifestAccess(os.Getuid(), &sctx)); err != nil {
+			t.Fatalf("finalizeRetirementLocked on absent registry failed: %v", err)
+		}
+		if _, serr := os.Lstat(dirs.RegistryDir); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("empty retirement must NOT create absent RegistryDir %s (err=%v)", dirs.RegistryDir, serr)
+		}
+	})
+
+	// R1:25 & P2-02: Two competing ApplySeatV2 writers with conflicting shared_bins pins race under -race;
+	// PublishClaimLocked runs BEFORE SyncBins so exactly ONE wins and the loser fails closed WITHOUT clobbering the binary!
+	t.Run("r1_25_and_p2_02_competing_apply_shared_bin_conflict", func(t *testing.T) {
+		envA := setupV2TestEnv(t, "compa")
+		// Create two distinct versions of "sharedtool" in opHome/.local/bin/v1 and v2.
+		binDirA := filepath.Join(envA.opHome, "binA")
+		binDirB := filepath.Join(envA.opHome, "binB")
+		_ = os.MkdirAll(binDirA, 0o755)
+		_ = os.MkdirAll(binDirB, 0o755)
+		bytesA := []byte("#!/bin/sh\necho version-A\n")
+		bytesB := []byte("#!/bin/sh\necho version-B\n")
+		shaA := sha256OfBytes(bytesA)
+		shaB := sha256OfBytes(bytesB)
+		_ = os.WriteFile(filepath.Join(binDirA, "sharedtool"), bytesA, 0o755)
+		_ = os.WriteFile(filepath.Join(binDirB, "sharedtool"), bytesB, 0o755)
+
+		envA.cfg.Tooling.SharedBins = []SharedBinSpec{{Name: "sharedtool", SHA256: shaA}}
+		envA.writeConfig()
+
+		// Seat B shares the EXACT same EffectiveDirs (RegistryDir, ClaimsDir, SharedBinDir, LockDir, OpsDir, RunDir)!
+		cfgB := envA.cfg
+		cfgB.Seat = "compb"
+		cfgB.User = DefaultUserPrefix + "compb"
+		cfgB.Home = filepath.Join(envA.root, "seats", "compb")
+		pCopy := *envA.cfg.Proxy
+		pCopy.ListenPort = envA.proxyPort + 1
+		cfgB.Proxy = &pCopy
+		epB := filepath.Join(envA.root, "ep", "svc-b.sock")
+		cfgB.UnixSocketEndpoints = []UnixSocketEndpointSpec{{Name: "svc", Path: epB, EnvVar: "SVC_SOCK"}}
+		tCopy := *envA.cfg.Tooling
+		tCopy.SharedBins = []SharedBinSpec{{Name: "sharedtool", SHA256: shaB}}
+		cfgB.Tooling = &tCopy
+		cfgBPath := filepath.Join(envA.root, "compb-v2.json")
+		rawB, _ := json.MarshalIndent(cfgB, "", "  ")
+		_ = os.WriteFile(cfgBPath, rawB, 0o600)
+
+		mockRunA, mockRunB := false, false
+		optsA := envA.applyOptions(&mockRunA)
+		optsA.OperatorLookPath = func(name string) string {
+			if name == "sharedtool" {
+				return filepath.Join(binDirA, "sharedtool")
+			}
+			return ""
+		}
+		optsB := envA.applyOptions(&mockRunB)
+		optsB.ConfigPath = cfgBPath
+		optsB.OperatorLookPath = func(name string) string {
+			if name == "sharedtool" {
+				return filepath.Join(binDirB, "sharedtool")
+			}
+			return ""
+		}
+		// Allow B's user lookup cleanly too.
+		origSafetyB := *optsB.Safety
+		origLookupB := origSafetyB.LookupUser
+		origSafetyB.LookupUser = func(name string) UserAccount {
+			if name == cfgB.User {
+				return UserAccount{Exists: true, Username: cfgB.User, UID: 64101, GID: 20, HomeDir: cfgB.Home}
+			}
+			return origLookupB(name)
+		}
+		optsB.Safety = &origSafetyB
+		optsB.StatHome = func(string) HomeMeta { return HomeMeta{Exists: true, IsDir: true, Mode: 0o700, UID: 64101} }
+		envA.userExist = true
+
+		// Pre-create valid markers for both seats so identity setup is clean for both concurrent goroutines.
+		_ = os.MkdirAll(envA.cfg.Home, 0o700)
+		_ = writeSeatMarkerFile(MarkerPath(envA.cfg.Home), SeatMarker{Version: SeatMarkerSchemaVersion, User: envA.cfg.User, Home: envA.cfg.Home, Group: envA.cfg.Group})
+		_ = os.MkdirAll(cfgB.Home, 0o700)
+		_ = writeSeatMarkerFile(MarkerPath(cfgB.Home), SeatMarker{Version: SeatMarkerSchemaVersion, User: cfgB.User, Home: cfgB.Home, Group: cfgB.Group})
+
+		var errA, errB error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _, errA = ApplySeatV2(ctx, optsA) }()
+		go func() { defer wg.Done(); _, errB = ApplySeatV2(ctx, optsB) }()
+		wg.Wait()
+
+		isAwait := func(err error) bool {
+			var we *WaitingError
+			return errors.As(err, &we) && we.Code == ErrCodeAwaitingDependency
+		}
+		isConflict := func(err error) bool {
+			var se *SeatError
+			return errors.As(err, &se) && se.Code == ErrCodeSharedBinConflict
+		}
+		aWon := isAwait(errA) && isConflict(errB)
+		bWon := isAwait(errB) && isConflict(errA)
+		if !aWon && !bWon {
+			t.Fatalf("expected exactly one competing Apply to win (awaiting_dependency) and one to fail (%s); errA=%v errB=%v", ErrCodeSharedBinConflict, errA, errB)
+		}
+		stagedBytes, rerr := os.ReadFile(filepath.Join(envA.dirs.SharedBinDir, "sharedtool"))
+		if rerr != nil {
+			t.Fatalf("expected winner binary staged: %v", rerr)
+		}
+		wantSHA := shaA
+		if bWon {
+			wantSHA = shaB
+		}
+		if gotSHA := sha256OfBytes(stagedBytes); gotSHA != wantSHA {
+			t.Fatalf("staged sharedtool SHA=%s disagrees with winner SHA=%s (loser clobbered binary!)", gotSHA, wantSHA)
 		}
 	})
 }

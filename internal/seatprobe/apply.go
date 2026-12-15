@@ -881,13 +881,29 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				"effective_dirs override disagrees with persisted operation record", nil))
 		}
-		if opRec.SanctuaryRunDir != "" && filepath.Clean(opRec.SanctuaryRunDir) != filepath.Clean(filepath.Dir(pol.ResolvedHostSocket)) {
+		if opRec.TargetUser != "" && opRec.TargetUser != pol.Config.User {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("target user %q disagrees with persisted %q", pol.Config.User, opRec.TargetUser), nil))
+		}
+		if opRec.TargetHome != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.TargetHome)) != canonicalizeDarwinPrefix(filepath.Clean(pol.Config.Home)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("target home %q disagrees with persisted %q", pol.Config.Home, opRec.TargetHome), nil))
+		}
+		if opRec.SanctuaryRunDir != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.SanctuaryRunDir)) != canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(pol.ResolvedHostSocket))) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				fmt.Sprintf("sanctuary run dir %q disagrees with persisted %q", filepath.Dir(pol.ResolvedHostSocket), opRec.SanctuaryRunDir), nil))
 		}
-		if opRec.ReservedProxyDir != "" && filepath.Clean(opRec.ReservedProxyDir) != filepath.Clean(pol.ReservedProxyDir) {
+		if opRec.ReservedProxyDir != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.ReservedProxyDir)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ReservedProxyDir)) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				fmt.Sprintf("proxy run dir %q disagrees with persisted %q", pol.ReservedProxyDir, opRec.ReservedProxyDir), nil))
+		}
+		if opRec.TargetWorkspace != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.TargetWorkspace)) != canonicalizeDarwinPrefix(filepath.Clean(pol.Runtime.Workspace)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("target workspace %q disagrees with persisted %q", pol.Runtime.Workspace, opRec.TargetWorkspace), nil))
+		}
+		if opRec.ResolvedPlanFile != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedPlanFile)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ResolvedPlanFile)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("resolved plan file %q disagrees with persisted %q", pol.ResolvedPlanFile, opRec.ResolvedPlanFile), nil))
 		}
 	} else {
 		opIDHex, gerr := randomHexSecret(12)
@@ -915,7 +931,37 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	opRec.TargetWorkspace = pol.Runtime.Workspace
 	rep.OperationID = opRec.OperationID
 
-	// Stage 2: SyncBins ONCE explicitly under Level-2 .bins.lock (never silently unpinned in v2).
+	// Stage 2 (R1:25 / HW-SEAT2-006/007): Publish operator-readable pending claim
+	// and reconcile cross-seat release compatibility under Level-2 <registryDir>/.registry.lock
+	// BEFORE staging shared binaries under Level-2 .bins.lock (disjoint Level-2 lock order;
+	// prevents concurrent Apply runs from staging conflicting binary versions before claim checks!).
+	regOwner := euid
+	if euid == 0 && !opts.RootOnly && a.sudo >= MinSeatUID {
+		regOwner = a.sudo
+	}
+	regLock, err := lockRegistryDir(ctx, dirs.RegistryDir, a, true, regOwner, opts.Timeout)
+	if err != nil {
+		return fail(rep, err)
+	}
+	collErr := checkPolicyCrossSeatCollisions(pol, dirs, a, true)
+	if collErr == nil {
+		claim := buildClaimFromPolicy(pol, opID, opRec.OperationID, false)
+		collErr = writePendingClaim(dirs.ClaimsDir, claim, true)
+	}
+	regLock.Close()
+	if collErr != nil {
+		return fail(rep, collErr)
+	}
+	// Preserve interrupted creating_account / account_created phases on resume!
+	if opRec.LastVerifiedPhase == "" || opRec.LastVerifiedPhase == "preflight" {
+		opRec.LastVerifiedPhase = "claim_published"
+	}
+	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "publish_claim", Status: "applied", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)})
+
+	// Stage 3: SyncBins ONCE explicitly under Level-2 .bins.lock (never silently unpinned in v2).
 	var reqBins []SharedBinSpec
 	var approvedDigests map[string]string
 	if pol.Config.Tooling != nil {
@@ -939,37 +985,12 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "sync_bins", Status: "applied", Detail: dirs.SharedBinDir})
 
-	// Stage 3: Dedicated v2 OS identity reconciliation.
+	// Stage 4: Dedicated v2 OS identity reconciliation.
 	acct, err := reconcileSeatIdentityV2(ctx, pol, opID, &opRec, hasOpRec, opts, sctx, &rep.Steps)
 	if err != nil {
 		return fail(rep, err)
 	}
 	rep.UID = acct.UID
-
-	// Stage 4: Publish operator-readable pending claim under Level-2 <registryDir>/.registry.lock
-	// BEFORE checking external dependencies or proxy convergence.
-	regOwner := euid
-	if euid == 0 && !opts.RootOnly && a.sudo >= MinSeatUID {
-		regOwner = a.sudo
-	}
-	regLock, err := lockRegistryDir(ctx, dirs.RegistryDir, a, true, regOwner, opts.Timeout)
-	if err != nil {
-		return fail(rep, err)
-	}
-	collErr := checkPolicyCrossSeatCollisions(pol, dirs, a, true)
-	if collErr == nil {
-		claim := buildClaimFromPolicy(pol, opID, opRec.OperationID, false)
-		collErr = writePendingClaim(dirs.ClaimsDir, claim, true)
-	}
-	regLock.Close()
-	if collErr != nil {
-		return fail(rep, collErr)
-	}
-	opRec.LastVerifiedPhase = "claim_published"
-	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
-		return fail(rep, err)
-	}
-	rep.Steps = append(rep.Steps, LifecycleStep{Name: "publish_claim", Status: "applied", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)})
 
 	// Stage 5: Check external Unix socket dependencies exist as S_IFSOCK (exit 3 awaiting_dependency).
 	var missingDeps []string
@@ -1114,14 +1135,39 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	// Stage 8: Controlled replacement BEFORE publishing new artifacts/tooling/plan/env
 	// so previous generation is cleanly stopped before mutating seat runtime files (HW-SEAT2-009, P1-15).
 	if prevStateErr == nil && (prevState.HostPID > 0 || prevState.LaunchAttempted) {
-		prevMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+		var prevMan registeredManifest
 		loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess)
-		if lerr != nil {
-			if !errors.Is(lerr, os.ErrNotExist) {
-				return fail(rep, fmt.Errorf("reloading prior registered manifest before controlled replacement: %w", lerr))
-			}
-		} else if len(loaded) == 1 {
+		if lerr == nil && len(loaded) == 1 {
 			prevMan = loaded[0]
+		} else if errors.Is(lerr, os.ErrNotExist) {
+			// Prior launch crashed before registry publication: reconstruct authoritative prior
+			// target from durable .ops record instead of blindly substituting desired config (P1-15).
+			if prevState.HostPID > 0 && (!hasOpRec || opRec.SanctuaryRunDir == "" || opRec.TargetUser == "" || opRec.TargetHome == "") {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindRuntime,
+					fmt.Sprintf("running prior state (pid=%d) has no registered manifest and incomplete .ops recovery record; run manual down first", prevState.HostPID), lerr))
+			}
+			priorCfg := pol.Config
+			if hasOpRec {
+				if opRec.TargetUser != "" {
+					priorCfg.User = opRec.TargetUser
+				}
+				if opRec.TargetHome != "" {
+					priorCfg.Home = opRec.TargetHome
+				}
+				if priorCfg.Runtime != nil {
+					rtCopy := *priorCfg.Runtime
+					if opRec.SanctuaryRunDir != "" {
+						rtCopy.Socket = filepath.Join(opRec.SanctuaryRunDir, "host.sock")
+					}
+					if opRec.ReservedProxyDir != "" {
+						rtCopy.ProxyReadyFile = filepath.Join(opRec.ReservedProxyDir, "proxy-ready.json")
+					}
+					priorCfg.Runtime = &rtCopy
+				}
+			}
+			prevMan = registeredManifest{cfg: priorCfg, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+		} else {
+			return fail(rep, fmt.Errorf("reloading prior registered manifest before controlled replacement: %w", lerr))
 		}
 		var downRes SeatDownResult
 		downOpts := SeatDownOptions{
@@ -1416,10 +1462,22 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 			}
 			curOp, rerr := ResolveOperatorIdentityForRoot(probeCfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID)
 			if rerr != nil {
-				return fail(rep, rerr)
-			}
-			if err := ReconcileOperatorIdentity(liveOp, curOp); err != nil {
+				var se *SeatError
+				// Home-only manifest declaration without SUDO context: validate against liveOp directly (P0-03)!
+				if errors.As(rerr, &se) && se.Code == ErrCodeOperatorIdentityReq {
+					if cerr := ValidateOperatorAgainstConfig(probeCfg, liveOp); cerr != nil {
+						return fail(rep, cerr)
+					}
+				} else {
+					return fail(rep, rerr)
+				}
+			} else if err := ReconcileOperatorIdentity(liveOp, curOp); err != nil {
 				return fail(rep, err)
+			}
+		}
+		if regMan != nil && regMan.cfg.IsV2() {
+			if cerr := ValidateOperatorAgainstConfig(regMan.cfg, liveOp); cerr != nil {
+				return fail(rep, cerr)
 			}
 		}
 	} else if regMan != nil && regMan.cfg.IsV2() {
@@ -1447,16 +1505,20 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	var listenPort uint16
 	proxyRunDir := filepath.Join(dirs.RunDir, opts.Seat, "proxy")
 	sancRunDir := filepath.Join(dirs.RunDir, opts.Seat, "sanctuary")
+	hasPersistedProxyDir := false
+	hasPersistedSancDir := false
 	if hasOpRec {
 		opUID = opRec.Operator.UID
 		if opRec.ListenPort > 0 {
 			listenPort = opRec.ListenPort
 		}
 		if opRec.ReservedProxyDir != "" {
-			proxyRunDir = opRec.ReservedProxyDir
+			proxyRunDir = filepath.Clean(opRec.ReservedProxyDir)
+			hasPersistedProxyDir = true
 		}
 		if opRec.SanctuaryRunDir != "" {
-			sancRunDir = opRec.SanctuaryRunDir
+			sancRunDir = filepath.Clean(opRec.SanctuaryRunDir)
+			hasPersistedSancDir = true
 		}
 	}
 	if hasClaim {
@@ -1467,23 +1529,49 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		if opUID == 0 {
 			opUID = claim.OperatorUID
 		}
+		if listenPort > 0 && claim.ListenPort > 0 && claim.ListenPort != listenPort {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("pending claim listen_port %d disagrees with persisted %d", claim.ListenPort, listenPort), nil))
+		}
 		if listenPort == 0 {
 			listenPort = claim.ListenPort
 		}
 		if claim.ReservedProxyDir != "" {
-			proxyRunDir = claim.ReservedProxyDir
+			cleanClaimProxy := canonicalizeDarwinPrefix(filepath.Clean(claim.ReservedProxyDir))
+			if hasPersistedProxyDir && cleanClaimProxy != canonicalizeDarwinPrefix(proxyRunDir) {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim reserved_proxy_dir %q disagrees with persisted %q", cleanClaimProxy, proxyRunDir), nil))
+			}
+			proxyRunDir = cleanClaimProxy
+			hasPersistedProxyDir = true
 		}
 	}
 	if regMan != nil && regMan.cfg.IsV2() && regMan.cfg.Proxy != nil {
+		if listenPort > 0 && regMan.cfg.Proxy.ListenPort > 0 && regMan.cfg.Proxy.ListenPort != listenPort {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest listen_port %d disagrees with persisted %d", regMan.cfg.Proxy.ListenPort, listenPort), nil))
+		}
 		if listenPort == 0 {
 			listenPort = regMan.cfg.Proxy.ListenPort
 		}
 		if regMan.cfg.Runtime != nil {
 			if regMan.cfg.Runtime.ProxyReadyFile != "" {
-				proxyRunDir = filepath.Dir(regMan.cfg.Runtime.ProxyReadyFile)
+				manProxyDir := canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(regMan.cfg.Runtime.ProxyReadyFile)))
+				if hasPersistedProxyDir && manProxyDir != canonicalizeDarwinPrefix(proxyRunDir) {
+					return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+						fmt.Sprintf("registered manifest proxy dir %q disagrees with persisted %q", manProxyDir, proxyRunDir), nil))
+				}
+				proxyRunDir = manProxyDir
+				hasPersistedProxyDir = true
 			}
 			if regMan.cfg.Runtime.Socket != "" {
-				sancRunDir = filepath.Dir(regMan.cfg.Runtime.Socket)
+				manSancDir := canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(regMan.cfg.Runtime.Socket)))
+				if hasPersistedSancDir && manSancDir != canonicalizeDarwinPrefix(sancRunDir) {
+					return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+						fmt.Sprintf("registered manifest sanctuary dir %q disagrees with persisted %q", manSancDir, sancRunDir), nil))
+				}
+				sancRunDir = manSancDir
+				hasPersistedSancDir = true
 			}
 		}
 		if opUID == 0 {
