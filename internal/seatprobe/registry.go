@@ -1,7 +1,7 @@
 package seatprobe
 
 import (
-	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -102,6 +103,13 @@ func finishManifest(cfg SeatConfig, bin string, a manifestAccess) (SeatConfig, e
 	}
 	if err := cfg.Validate(a.safety); err != nil {
 		return cfg, err
+	}
+	if cfg.IsV2() {
+		pol, err := resolveSeatPolicy(cfg, EffectiveDirs{SharedBinDir: bin}, nil)
+		if err != nil {
+			return cfg, err
+		}
+		return pol.Config, pol.Config.Validate(a.safety)
 	}
 	if cfg.Runtime == nil || cfg.Runtime.Execution == "" {
 		rt := resolveRuntimeDefaults(cfg, bin)
@@ -247,16 +255,7 @@ func readMetadataPath(path string, check func(syscall.Stat_t) error) ([]byte, sy
 }
 
 func decodeConfig(raw []byte) (SeatConfig, error) {
-	var cfg SeatConfig
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return cfg, err
-	}
-	if dec.Decode(new(any)) != io.EOF {
-		return cfg, errors.New("trailing data in seat manifest")
-	}
-	return cfg, nil
+	return DecodeSeatConfig(raw, MaxRegistryManifestBytes)
 }
 
 type registeredManifest struct {
@@ -491,7 +490,7 @@ func saveRegisteredManifest(cfg SeatConfig, registry string, opts RegisterOption
 		return "", err
 	}
 	defer d.Close()
-	if int(st.Uid) != owner {
+	if int(st.Uid) != owner && int(effectiveOwnerUID(registry, st)) != owner {
 		return "", fmt.Errorf("registry %s must be owned by uid %d", registry, owner)
 	}
 	name := cfg.Seat + ".json"
@@ -558,8 +557,13 @@ func readyAddress(data []byte, expectedSeat string) (string, uint16, error) {
 }
 
 func proxyMetadata(path string, a manifestAccess, seatUID int) ([]byte, error) {
+	return proxyMetadataForOperator(path, a, seatUID, -1)
+}
+
+func proxyMetadataForOperator(path string, a manifestAccess, seatUID, allowedOperatorUID int) ([]byte, error) {
 	trustNonSeat := func(uid uint32) bool {
-		return a.trusts(uid) && int(uid) != seatUID
+		trusted := a.trusts(uid) || (allowedOperatorUID >= MinSeatUID && int(uid) == allowedOperatorUID)
+		return trusted && (seatUID <= 0 || int(uid) != seatUID)
 	}
 	parentPath := filepath.Dir(path)
 	// Shared IPC run root (e.g. /opt/haligward/run created by haligward-seat create)
@@ -701,16 +705,46 @@ func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess)
 func RegisterSeats(opts RegisterOptions) (RegisterBatchResult, error) {
 	b := RegisterBatchResult{DryRun: opts.DryRun, RegistryDir: fallback(opts.RegistryDir, DefaultRegistryDir)}
 	a := newManifestAccess(effectiveUID(opts.GetEUID), opts.Safety)
+	claimsDir := strings.TrimSpace(opts.ClaimsDir)
+	if claimsDir == "" {
+		if b.RegistryDir == DefaultRegistryDir {
+			claimsDir = DefaultClaimsDir
+		} else {
+			claimsDir = filepath.Join(filepath.Dir(b.RegistryDir), "claims")
+		}
+	}
+	dirs := DefaultEffectiveDirs(EffectiveDirs{
+		RegistryDir:  b.RegistryDir,
+		SharedBinDir: opts.SharedBinDir,
+		RunDir:       opts.RunDir,
+		LockDir:      opts.LockDir,
+		ClaimsDir:    claimsDir,
+	})
 	add := func(cfg SeatConfig, err error) {
 		if err == nil {
 			cfg, err = finishManifest(cfg, opts.SharedBinDir, a)
 		}
-		if err == nil && cfg.Runtime.ProxyPort == 0 {
+		if err == nil && !cfg.IsV2() && cfg.Runtime.ProxyPort == 0 {
 			err = errors.New("runtime.proxy_port must be greater than zero")
 		}
 		r := RegisterResult{Seat: cfg.Seat, User: cfg.User, Home: cfg.Home, Config: cfg, ManifestPath: filepath.Join(b.RegistryDir, cfg.Seat+".json")}
 		if err == nil {
-			r.Status, err = saveRegisteredManifest(cfg, b.RegistryDir, opts, a)
+			var pol ResolvedSeatPolicy
+			pol, err = resolveSeatPolicy(cfg, dirs, nil)
+			if err == nil {
+				// Root callers with an accessible LockDir acquire Level-1 <seat>.lock
+				// before Level-2 <registryDir>/.registry.lock (total lock order, R1:13).
+				var seatLock *seatLifecycleLock
+				if !opts.DryRun && a.euid == 0 && (opts.LockDir != "" || os.Geteuid() == 0) {
+					seatLock, err = lockSeatLifecycle(context.Background(), dirs.LockDir, cfg.Seat, 15*time.Second)
+				}
+				if err == nil {
+					if seatLock != nil {
+						defer seatLock.Close()
+					}
+					r.Status, _, err = registerLocked(context.Background(), pol, dirs, opts, a)
+				}
+			}
 		}
 		if err != nil {
 			r.Status = "failed"

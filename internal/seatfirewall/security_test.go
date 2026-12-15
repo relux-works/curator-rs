@@ -9,8 +9,225 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestSeatbeltClientEndpointsAndPolicyValidation(t *testing.T) {
+	raw, err := os.MkdirTemp("/tmp", "hwsb-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(raw) })
+	dir, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(dir, "external")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := filepath.Join(parent, "client.sock")
+	fw := NewMacOSSeatbeltBackend()
+	pol := Policy{SeatName: fmt.Sprintf("s%d", os.Getpid()), SeatUID: 64001, ProxyPort: 41235}
+	pol.UnixSocketDirs = []string{filepath.Join(protectedSeatParentDirs[0], pol.SeatName), parent + "-local"}
+	pol.UnixSocketEndpoints = []string{endpoint, filepath.Join(parent, "a.sock"), endpoint}
+
+	t.Run("legacy_profile", func(t *testing.T) {
+		legacy := pol
+		legacy.UnixSocketEndpoints = nil
+		legacy.UnixSocketDirs = []string{filepath.Join(dir, "legacy dir")}
+		plan, err := fw.Plan(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var denies strings.Builder
+		for _, root := range protectedSeatParentDirs {
+			fmt.Fprintf(&denies, "(deny file-write* (subpath %q))\n(deny file-read-data (subpath %q))\n", root, root)
+		}
+		if !strings.Contains(plan.Rules, denies.String()) {
+			t.Fatal("legacy deny block changed")
+		}
+		if err := fw.ValidateProfile(legacy.SeatUID, legacy.ProxyPort, false, plan.Rules); err != nil {
+			t.Fatal(err)
+		}
+		if err := fw.ValidateProfileFamily(legacy.SeatUID, legacy.ProxyPort, "ipv4", plan.Rules); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("length", func(t *testing.T) {
+		for _, n := range []int{99, 100, 101} {
+			path := dir + "/" + strings.Repeat("x", n-len(dir)-1)
+			got, err := ValidateUnixSocketEndpoint(path)
+			if n <= 100 {
+				if err != nil || got != path {
+					t.Fatalf("%d bytes: got %q, %v", n, got, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "unix_socket_path_too_long") {
+				t.Fatalf("%d bytes: expected length refusal, got %v", n, err)
+			}
+			if runtime.GOOS == "darwin" {
+				alias := strings.TrimPrefix(path, "/private")
+				got, err = ValidateUnixSocketEndpoint(alias)
+				if n <= 100 && (err != nil || got != path) {
+					t.Fatalf("%d canonical bytes: got %q, %v", n, got, err)
+				}
+				if n > 100 && (err == nil || !strings.Contains(err.Error(), "unix_socket_path_too_long")) {
+					t.Fatalf("canonical length overflow accepted: %v", err)
+				}
+			}
+		}
+	})
+
+	t.Run("invalid_paths", func(t *testing.T) {
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(parent, link); err != nil {
+			t.Fatal(err)
+		}
+		dangling := filepath.Join(parent, "dangling")
+		if err := os.Symlink(endpoint, dangling); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{
+			"", "/", "/x", "relative/a", parent + "/", parent + "//a", parent + "/../a",
+			" " + endpoint, endpoint + " ", "/tmp/test.sock", "/UsErS/Shared/test.sock",
+			"/private/VAR/RUN/sub/test.sock", "/dev/sub/test.sock", "/System/Volumes/Data/path/s",
+			link, filepath.Join(link, "a.sock"), dangling,
+		} {
+			if got, err := ValidateUnixSocketEndpoint(path); err == nil {
+				t.Errorf("accepted %q as %q", path, got)
+			}
+		}
+		for _, c := range " \t\r\n\x00\x1f\x7f\"\\();é" {
+			if _, err := ValidateUnixSocketEndpoint(endpoint + string(c) + "x"); err == nil {
+				t.Errorf("accepted unsafe endpoint character %q", c)
+			}
+		}
+	})
+
+	t.Run("overlap", func(t *testing.T) {
+		for _, grant := range []string{dir, parent, endpoint, filepath.Join(parent, "nested"), filepath.Join(dir, "EXTERNAL")} {
+			bad := pol
+			bad.UnixSocketDirs = []string{grant}
+			if _, err := fw.Plan(bad); err == nil || !strings.Contains(err.Error(), "unix_socket_overlap") {
+				t.Errorf("grant %q: expected unix_socket_overlap, got %v", grant, err)
+			}
+		}
+	})
+
+	plan, err := fw.Plan(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := plan.Rules
+	if err := ValidateProfileForPolicy(pol, "; comment\n"+rules); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.ValidateProfile(pol.SeatUID, pol.ProxyPort, false, rules); err == nil {
+		t.Fatal("legacy validator accepted client endpoints")
+	}
+	readDeny := fmt.Sprintf("(deny file-read-data (subpath %q))", parent)
+	writeDeny := fmt.Sprintf("(deny file-write* (subpath %q))", parent)
+	client := fmt.Sprintf("(allow network-outbound (remote unix-socket (literal %q)))", endpoint)
+	for _, rule := range []string{readDeny, writeDeny, client} {
+		if strings.Count(rules, rule) != 1 {
+			t.Fatalf("expected one %s in:\n%s", rule, rules)
+		}
+	}
+	var parents, literals []string
+	for line := range strings.SplitSeq(rules, "\n") {
+		switch {
+		case strings.HasPrefix(line, "(deny file-write* "):
+			parents = append(parents, line)
+		case strings.Contains(line, "(literal "):
+			literals = append(literals, line)
+		}
+	}
+	if len(parents) != len(protectedSeatParentDirs)+1 || !slices.IsSorted(parents) || len(literals) != 2 || !slices.IsSorted(literals) {
+		t.Fatalf("unexpected parent or endpoint order: %v, %v", parents, literals)
+	}
+	if strings.LastIndex(rules, "(deny file-") > strings.Index(rules, "(allow file-") {
+		t.Fatal("parent denies must precede file allows")
+	}
+	bind := fmt.Sprintf("(allow network-bind (local unix-socket (subpath %q)))", pol.UnixSocketDirs[0])
+	for name, tampered := range map[string]string{
+		"bind":                 rules + fmt.Sprintf("(allow network-bind (local unix-socket (literal %q)))", endpoint),
+		"inbound":              rules + fmt.Sprintf("(allow network-inbound (local unix-socket (literal %q)))", endpoint),
+		"read":                 rules + fmt.Sprintf("(allow file-read-data (literal %q))", endpoint),
+		"write":                rules + fmt.Sprintf("(allow file-write* (literal %q))", endpoint),
+		"parent_allow":         rules + fmt.Sprintf("(allow file-read-data (subpath %q))", parent),
+		"missing_read":         strings.Replace(rules, readDeny, "", 1),
+		"missing_write":        strings.Replace(rules, writeDeny, "", 1),
+		"late_deny":            strings.Replace(rules, readDeny, "", 1) + readDeny,
+		"extra_deny":           strings.Replace(rules, readDeny, readDeny+"\n"+strings.Replace(readDeny, parent, dir, 1), 1),
+		"extra_endpoint":       rules + strings.Replace(client, endpoint, endpoint+".other", 1),
+		"missing_endpoint":     strings.Replace(rules, client, "", 1),
+		"wrong_direction":      strings.Replace(rules, client, strings.Replace(client, "remote", "local", 1), 1),
+		"broaden_endpoint":     strings.Replace(rules, client, strings.Replace(client, "literal", "subpath", 1), 1),
+		"missing_bind":         strings.Replace(rules, bind, "", 1),
+		"extra_directory":      rules + strings.Replace(bind, pol.UnixSocketDirs[0], dir, 1),
+		"wrong_port":           strings.Replace(rules, "localhost:41235", "localhost:41236", 1),
+		"missing_network_deny": strings.Replace(rules, "(deny network*)", "", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tampered == rules || fw.ValidateProfileForPolicy(pol, tampered) == nil {
+				t.Fatalf("failed to reject %s", name)
+			}
+		})
+	}
+
+	t.Run("darwin_kernel", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("requires Darwin sandbox-exec")
+		}
+		// Both sockets must be live, in the same directory, with only one granted.
+		sibling := filepath.Join(parent, "sibling.sock")
+		for _, path := range []string{endpoint, sibling} {
+			ln, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+		}
+		live := pol
+		live.UnixSocketDirs = nil
+		live.UnixSocketEndpoints = []string{endpoint}
+		live.UnixSocketOnly = true
+		plan, err := fw.Plan(live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		py := `import errno, os, socket, sys
+parent, endpoint, sibling = sys.argv[1:]
+# Darwin sys/fcntl.h defines O_SEARCH as O_EXEC | O_DIRECTORY.
+search = getattr(os, "O_SEARCH", 0x40000000 | os.O_DIRECTORY)
+os.close(os.open(parent, search))
+def connect(path):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(path)
+connect(endpoint)
+def denied(op, action):
+    try:
+        action()
+    except OSError as e:
+        if e.errno == errno.EPERM:
+            return
+        raise
+    raise SystemExit(op + " unexpectedly allowed")
+denied("readdir", lambda: os.listdir(parent))
+with socket.socket(socket.AF_UNIX) as s:
+    denied("bind", lambda: s.bind(os.path.join(parent, "new.sock")))
+denied("unlink", lambda: os.unlink(endpoint))
+denied("sibling connect", lambda: connect(sibling))
+`
+		cmd := exec.Command(SandboxExecBinary, "-p", plan.Rules, "/usr/bin/python3", "-I", "-B", "-c", py, parent, endpoint, sibling)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("client endpoint sandbox enforcement: %v\n%s", err, out)
+		}
+	})
+}
 
 func TestMacOSSeatbeltMechanicalSBPLRefusals(t *testing.T) {
 	fw := NewMacOSSeatbeltBackend()

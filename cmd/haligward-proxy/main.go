@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -102,6 +104,20 @@ type runSummary struct {
 	SeatEnvDir      string                       `json:"seat_env_dir,omitempty"`
 	CapabilityRules int                          `json:"capability_rules,omitempty"`
 	Profiles        map[string]profileSummary    `json:"profiles"`
+
+	PID                   int               `json:"pid,omitempty"`
+	StartedAt             string            `json:"started_at,omitempty"`
+	InstanceID            string            `json:"instance_id,omitempty"`
+	PolicySHA256          string            `json:"policy_sha256,omitempty"`
+	BlockUnknown          bool              `json:"block_unknown,omitempty"`
+	PassthroughPorts      []int             `json:"passthrough_ports,omitempty"`
+	RequestedHarnesses    []string          `json:"requested_harnesses,omitempty"`
+	LoadedHarnesses       []string          `json:"loaded_harnesses,omitempty"`
+	CABundleSHA256        string            `json:"ca_bundle_sha256,omitempty"`
+	EnvDigest             string            `json:"env_digest,omitempty"`
+	Artifacts             map[string]string `json:"artifacts,omitempty"`
+	EffectiveConfigSHA256 string            `json:"effective_config_sha256,omitempty"`
+	ArtifactsSHA256       string            `json:"artifacts_sha256,omitempty"`
 }
 
 // capabilitySummary is seat-visible. Keep host token sources out of ready metadata.
@@ -153,6 +169,7 @@ func parseBrokerFlags(ttl time.Duration, ports string) ([]int, error) {
 }
 
 func cmdRun(args []string, stdout, stderr io.Writer) int {
+	startedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	seatID := fs.String("seat-id", "", "dedicated seat identifier bound to this broker instance")
@@ -190,8 +207,15 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	}
 	resolvedSeatID := strings.TrimSpace(*seatID)
 	var capRules []seatproxy.CredentialRule
-	if strings.TrimSpace(*policyPath) != "" {
-		pcfg, perr := seatproxy.LoadPolicyConfig(strings.TrimSpace(*policyPath))
+	var policySHA256 string
+	if path := strings.TrimSpace(*policyPath); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(stderr, "haligward-proxy: read policy: %v\n", err)
+			return 1
+		}
+		policySHA256 = seatproxy.BytesSHA256(raw)
+		pcfg, perr := seatproxy.LoadPolicyConfigBytes(raw)
 		if perr != nil {
 			fmt.Fprintf(stderr, "haligward-proxy: %v\n", perr)
 			return 1
@@ -225,13 +249,25 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		TokenFiles:   resolveTokenFiles(tokFlags),
 	}
 
+	var instance [16]byte
+	if _, err := rand.Read(instance[:]); err != nil {
+		fmt.Fprintf(stderr, "haligward-proxy: generate instance ID: %v\n", err)
+		return 1
+	}
 	var bindings []*seatproxy.SecretBinding
 	summary := runSummary{
-		SeatID:          resolvedSeatID,
-		CapabilityRules: len(capRules),
-		Profiles:        map[string]profileSummary{},
+		PID:              os.Getpid(),
+		StartedAt:        startedAt,
+		InstanceID:       hex.EncodeToString(instance[:]),
+		PolicySHA256:     policySHA256,
+		BlockUnknown:     *blockUnknown,
+		PassthroughPorts: ports,
+		SeatID:           resolvedSeatID,
+		CapabilityRules:  len(capRules),
+		Profiles:         map[string]profileSummary{},
 	}
 	for _, p := range profiles {
+		summary.RequestedHarnesses = append(summary.RequestedHarnesses, p.Name)
 		bind, found, lerr := seatproxy.LoadBindingForProfile(p, loadOpts)
 		if lerr != nil {
 			fmt.Fprintf(stderr, "haligward-proxy: %v\n", lerr)
@@ -242,8 +278,11 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		bindings = append(bindings, bind)
+		summary.LoadedHarnesses = append(summary.LoadedHarnesses, p.Name)
 		summary.Profiles[p.Name] = profileSummary{Loaded: true}
 	}
+	sort.Strings(summary.RequestedHarnesses)
+	sort.Strings(summary.LoadedHarnesses)
 
 	auditLogClean := strings.TrimSpace(*auditLog)
 	if auditLogClean != "" && strings.TrimSpace(*seatEnvDir) != "" {
@@ -353,28 +392,19 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		summary.SignPublicKey = signer.AuthorizedKeyLine()
 	}
 
+	var profileEnv map[string]map[string]string
 	if strings.TrimSpace(*seatEnvDir) != "" {
 		caPath := filepath.Join(*seatEnvDir, "ca-bundle.pem")
-		if err := seatproxy.EnsureSeatArtifactDir(*seatEnvDir, seatPerms); err != nil {
-			fmt.Fprintf(stderr, "haligward-proxy: prepare seat env directory: %v\n", err)
-			return 1
-		}
-		caFileMode := os.FileMode(0o644)
-		if seatPerms.GID >= 0 {
-			caFileMode = seatPerms.FileMode
-		}
-		if err := broker.CA().WriteCombinedCABundleWithPerms(caPath, seatPerms.DirMode, caFileMode, seatPerms.GID); err != nil {
-			fmt.Fprintf(stderr, "haligward-proxy: write CA bundle: %v\n", err)
+		profileEnv, summary.Artifacts, err = broker.PublishSeatArtifacts(*seatEnvDir, opHome, seatPerms)
+		if err != nil {
+			fmt.Fprintf(stderr, "haligward-proxy: publish seat artifacts: %v\n", err)
 			return 1
 		}
 		summary.CABundlePath = caPath
+		summary.CABundleSHA256 = summary.Artifacts["ca-bundle.pem"]
 		summary.SeatEnvDir = *seatEnvDir
 		for _, bind := range bindings {
-			envMap, merr := seatproxy.MaterializeSeatMacroFilesWithPerms(*seatEnvDir, opHome, bind, seatPerms)
-			if merr != nil {
-				fmt.Fprintf(stderr, "haligward-proxy: materialize seat macros for %s: %v\n", bind.Profile.Name, merr)
-				return 1
-			}
+			envMap := profileEnv[bind.Profile.Name]
 			for k, v := range seatproxy.BuildSeatProxyEnvWithCapabilities("mitm", boundAddr, caPath, bind, capRules) {
 				envMap[k] = v
 			}
@@ -387,8 +417,23 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	metaJSON, _ := json.MarshalIndent(summary, "", "  ")
+	summary.EnvDigest = seatproxy.ComputeEnvDigest(profileEnv, summary.CapabilityEnv)
+	summary.EffectiveConfigSHA256 = seatproxy.ComputeEffectiveConfigSHA256(
+		summary.SeatID, summary.ListenAddr, summary.BlockUnknown, summary.PassthroughPorts,
+		summary.RequestedHarnesses, summary.LoadedHarnesses, summary.PolicySHA256,
+	)
+	summary.ArtifactsSHA256 = seatproxy.ComputeArtifactsSHA256(summary.Artifacts, summary.EnvDigest)
+	broker.SetHealthIdentity(summary.InstanceID, summary.EffectiveConfigSHA256, summary.ArtifactsSHA256)
+
+	metaJSON, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stderr, "haligward-proxy: encode readiness: %v\n", err)
+		return 1
+	}
 	metaJSON = append(metaJSON, '\n')
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	if strings.TrimSpace(*readyFile) != "" {
 		if err := seatproxy.WriteSeatArtifactFile(*readyFile, metaJSON, seatPerms); err != nil {
 			fmt.Fprintf(stderr, "haligward-proxy: write ready file: %v\n", err)
@@ -397,8 +442,6 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = stdout.Write(metaJSON)
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	return 0
 }

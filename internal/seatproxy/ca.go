@@ -149,20 +149,7 @@ func (ca *EphemeralCA) WriteCombinedCABundle(dstPath string) error {
 	return ca.WriteCombinedCABundleWithPerms(dstPath, 0o755, 0o644, -1)
 }
 
-// WriteCombinedCABundleWithPerms atomically replaces the bundle with the
-// requested file mode and, when gid is nonnegative, group ownership.
-func (ca *EphemeralCA) WriteCombinedCABundleWithPerms(dstPath string, dirMode, fileMode os.FileMode, gid int) (err error) {
-	info, err := os.Lstat(dstPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("seatproxy: refusing to replace CA bundle symlink %q", dstPath)
-	}
-	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, dirMode); err != nil {
-		return err
-	}
+func (ca *EphemeralCA) combinedCABundle() []byte {
 	var combined []byte
 	for _, sysBundle := range []string{
 		"/etc/ssl/cert.pem",
@@ -177,8 +164,24 @@ func (ca *EphemeralCA) WriteCombinedCABundleWithPerms(dstPath string, dirMode, f
 			break
 		}
 	}
-	combined = append(combined, ca.certPEM...)
+	return append(combined, ca.certPEM...)
+}
 
+// WriteCombinedCABundleWithPerms atomically replaces the bundle with the
+// requested file mode and, when gid is nonnegative, group ownership.
+func (ca *EphemeralCA) WriteCombinedCABundleWithPerms(dstPath string, dirMode, fileMode os.FileMode, gid int) (err error) {
+	info, err := os.Lstat(dstPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("seatproxy: refusing to replace CA bundle symlink %q", dstPath)
+	}
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, dirMode); err != nil {
+		return err
+	}
+	combined := ca.combinedCABundle()
 	tmp, err := os.CreateTemp(dir, ".ca-bundle-*")
 	if err != nil {
 		return err

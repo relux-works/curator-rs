@@ -1,0 +1,1202 @@
+package seatprobe
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/relux-works/haligward/internal/seatproxy"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	maxSkillFiles               = 64
+	maxSkillFileBytes           = 1 << 20 // 1 MiB
+	maxSkillTotalBytes          = 4 << 20 // 4 MiB
+	maxAgentsMDBytes            = 256 << 10
+	maxProxyArtifactFiles       = 32
+	maxProxyArtifactFileBytes   = 1 << 20
+	managedInventoryRelDir      = ".haligward-managed"
+	managedInventoryFile        = "inventory.json"
+	managedInventoryPendingFile = ".inventory.pending"
+	managedInventorySchema      = "seat-managed-inventory/v1"
+	managedPendingSchema        = "seat-managed-inventory-pending/v1"
+	seatProxyArtifactsRelDir    = ".haligward-proxy"
+	zshenvEnvBeginMarker        = "# >>> haligward-seat MANAGED ENV >>>"
+	zshenvEnvEndMarker          = "# <<< haligward-seat MANAGED ENV <<<"
+)
+
+// PlannedManagedFile is a validated file to materialize inside seat home.
+type PlannedManagedFile struct {
+	RelPath string
+	Content []byte
+	SHA256  string // lowercase 64-hex
+	Mode    os.FileMode
+}
+
+// ToolingMaterializationPlan is the pure read-only preflight plan for seat skills & AGENTS.md.
+type ToolingMaterializationPlan struct {
+	Files         []PlannedManagedFile
+	ContentDigest string // "sha256:<hex>"
+}
+
+// ManagedInventory persists the pure content map of managed files inside seat home.
+type ManagedInventory struct {
+	SchemaVersion string            `json:"schema_version"`
+	Files         map[string]string `json:"files"`
+}
+
+// PendingInventory persists dual hashes before renames for deterministic crash recovery.
+type PendingInventory struct {
+	SchemaVersion  string            `json:"schema_version"`
+	PreviousHashes map[string]string `json:"previous_hashes"`
+	IntendedHashes map[string]string `json:"intended_hashes"`
+}
+
+// ToolingApplyResult summarizes managed tooling reconciliation.
+type ToolingApplyResult struct {
+	Written  []string `json:"written,omitempty"`
+	Removed  []string `json:"removed,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// RenderStrictTemplate performs pure literal {{VAR_NAME}} substitution with zero
+// code execution. Undefined or malformed placeholders and secret-like outputs fail closed.
+func RenderStrictTemplate(src []byte, vars map[string]string) ([]byte, error) {
+	text := string(src)
+	var out strings.Builder
+	out.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		idx := strings.Index(text[i:], "{{")
+		if idx < 0 {
+			out.WriteString(text[i:])
+			break
+		}
+		out.WriteString(text[i : i+idx])
+		rest := text[i+idx+2:]
+		end := strings.Index(rest, "}}")
+		if end < 0 {
+			return nil, newSeatError(ErrCodeUndefinedTemplateVar, ErrorKindUsage,
+				"unclosed {{ template placeholder in agents_md_source", nil)
+		}
+		key := rest[:end]
+		if !validUpperEnvRe.MatchString(key) {
+			return nil, newSeatError(ErrCodeUndefinedTemplateVar, ErrorKindUsage,
+				fmt.Sprintf("invalid template placeholder {{%s}} (only uppercase {{VAR_NAME}} is allowed)", key), nil)
+		}
+		val, ok := vars[key]
+		if !ok {
+			return nil, newSeatError(ErrCodeUndefinedTemplateVar, ErrorKindUsage,
+				fmt.Sprintf("undefined template variable {{%s}} in agents_md_source", key), nil)
+		}
+		out.WriteString(val)
+		i = i + idx + 2 + end + 2
+	}
+	rendered := out.String()
+	if secretValueRe.MatchString(rendered) {
+		return nil, newSeatError(ErrCodeSecretPatternRejected, ErrorKindUsage,
+			"rendered AGENTS.md contains secret-like material", nil)
+	}
+	return []byte(rendered), nil
+}
+
+func isForbiddenSkillRoot(p string) bool {
+	clean := filepath.Clean(p)
+	canon := canonicalizeDarwinPrefix(clean)
+	for _, bad := range []string{"/", "/tmp", "/private/tmp", "/etc", "/private/etc", "/var/tmp", "/private/var/tmp"} {
+		if strings.EqualFold(clean, bad) || strings.EqualFold(canon, bad) ||
+			isUnderDirCaseInsensitive(clean, bad) || isUnderDirCaseInsensitive(canon, bad) {
+			if bad != "/" {
+				return true
+			}
+		}
+	}
+	return unsafeHomePaths[clean] || unsafeHomePaths[canon]
+}
+
+// openValidatedDirFD opens dir component-by-component with O_NOFOLLOW|O_DIRECTORY
+// and verifies owner in {0, opUID}, owner != seatUID, mode&0022==0, and zero extended ACLs.
+func openValidatedDirFD(dirPath string, opUID, seatUID int) (*os.File, error) {
+	clean := filepath.Clean(dirPath)
+	if !filepath.IsAbs(clean) || clean == "/" {
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("invalid tooling directory %q", dirPath), nil)
+	}
+	if err := checkNoSymlinkAncestors(clean); err != nil {
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, err.Error(), err)
+	}
+	target := canonicalizeDarwinPrefix(clean)
+	parts := strings.Split(strings.TrimPrefix(target, "/"), "/")
+	curFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("open root: %v", err), err)
+	}
+	curPath := "/"
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		nextFD, oerr := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(curFD)
+		if oerr != nil {
+			return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("open tooling directory component %q: %v", filepath.Join(curPath, part), oerr), oerr)
+		}
+		curFD = nextFD
+		curPath = filepath.Join(curPath, part)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(curFD, &st); err != nil {
+		_ = unix.Close(curFD)
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("fstat %s: %v", clean, err), err)
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		_ = unix.Close(curFD)
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("%s is not a directory", clean), nil)
+	}
+	if st.Mode&0o022 != 0 {
+		_ = unix.Close(curFD)
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling directory %s must not be group/world writable (mode %04o)", clean, st.Mode&0o7777), nil)
+	}
+	uid := int(effectiveOwnerUID(clean, st))
+	if (uid != 0 && uid != opUID) || (seatUID > 0 && uid == seatUID) {
+		_ = unix.Close(curFD)
+		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling directory %s owned by uid %d (must be root or operator uid %d)", clean, uid, opUID), nil)
+	}
+	if err := verifyNoExtendedACL(curFD, clean); err != nil {
+		_ = unix.Close(curFD)
+		return nil, err
+	}
+	return os.NewFile(uintptr(curFD), clean), nil
+}
+
+// readValidatedSourceFileFD opens relPath relative to rootFD step-by-step with O_NOFOLLOW,
+// validates S_IFREG, Nlink==1, mode&0002==0, owner, and extended ACLs, and returns bounded bytes + sha256.
+func readValidatedSourceFileFD(rootFD int, rootPath, relPath string, opUID, seatUID int, maxBytes int64) ([]byte, string, error) {
+	relClean := filepath.Clean(relPath)
+	if filepath.IsAbs(relClean) || relClean == "." || relClean == ".." || strings.HasPrefix(relClean, "../") {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("invalid relative tooling path %q", relPath), nil)
+	}
+	parts := strings.Split(relClean, string(os.PathSeparator))
+	curFD := rootFD
+	closeCur := false
+	defer func() {
+		if closeCur {
+			_ = unix.Close(curFD)
+		}
+	}()
+	curPath := rootPath
+	for i := 0; i < len(parts)-1; i++ {
+		nextFD, err := unix.Openat(curFD, parts[i], unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if closeCur {
+			_ = unix.Close(curFD)
+		}
+		if err != nil {
+			closeCur = false
+			return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("open tooling parent %s: %v", filepath.Join(curPath, parts[i]), err), err)
+		}
+		curFD = nextFD
+		closeCur = true
+		curPath = filepath.Join(curPath, parts[i])
+		var dst syscall.Stat_t
+		if err := syscall.Fstat(curFD, &dst); err != nil {
+			return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("fstat %s: %v", curPath, err), err)
+		}
+		if dst.Mode&0o022 != 0 {
+			return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("tooling parent %s is group/world writable", curPath), nil)
+		}
+		duid := int(effectiveOwnerUID(curPath, dst))
+		if (duid != 0 && duid != opUID) || (seatUID > 0 && duid == seatUID) {
+			return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("tooling parent %s has untrusted owner uid %d", curPath, duid), nil)
+		}
+		if err := verifyNoExtendedACL(curFD, curPath); err != nil {
+			return nil, "", err
+		}
+	}
+
+	leaf := parts[len(parts)-1]
+	fullPath := filepath.Join(curPath, leaf)
+	fd, err := unix.Openat(curFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("open tooling source %s: %v", fullPath, err), err)
+	}
+	f := os.NewFile(uintptr(fd), fullPath)
+	defer f.Close()
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("fstat %s: %v", fullPath, err), err)
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling source %s is not a regular file", fullPath), nil)
+	}
+	if st.Nlink != 1 {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling source %s has hard-link count %d (want 1)", fullPath, st.Nlink), nil)
+	}
+	if st.Mode&0o002 != 0 {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling source %s is world-writable", fullPath), nil)
+	}
+	uid := int(effectiveOwnerUID(fullPath, st))
+	if (uid != 0 && uid != opUID) || (seatUID > 0 && uid == seatUID) {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling source %s owned by untrusted uid %d", fullPath, uid), nil)
+	}
+	if err := verifyNoExtendedACL(fd, fullPath); err != nil {
+		return nil, "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindRuntime, fmt.Sprintf("read %s: %v", fullPath, err), err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling source %s exceeds %d byte cap", fullPath, maxBytes), nil)
+	}
+	sum := sha256.Sum256(data)
+	return data, hex.EncodeToString(sum[:]), nil
+}
+
+// PrepareToolingPlan performs pure read-only preflight validation of skill_roots,
+// skills (single-file & directory), agents_md_source, and template rendering.
+func PrepareToolingPlan(cfg SeatConfig, opID OperatorIdentity, seatUID int) (ToolingMaterializationPlan, error) {
+	if cfg.Tooling == nil || (len(cfg.Tooling.Skills) == 0 && cfg.Tooling.AgentsMDSource == "") {
+		return ToolingMaterializationPlan{
+			ContentDigest: computeManagedContentDigest(nil),
+		}, nil
+	}
+	t := *cfg.Tooling
+	if len(t.SkillRoots) == 0 {
+		return ToolingMaterializationPlan{}, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			"tooling.skill_roots must be non-empty when skills or agents_md_source is configured", nil)
+	}
+
+	type openedRoot struct {
+		path  string
+		canon string
+		file  *os.File
+	}
+	var roots []openedRoot
+	defer func() {
+		for _, r := range roots {
+			_ = r.file.Close()
+		}
+	}()
+	for _, root := range t.SkillRoots {
+		cleanRoot := filepath.Clean(root)
+		if isForbiddenSkillRoot(cleanRoot) {
+			return ToolingMaterializationPlan{}, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("tooling.skill_roots entry %q is forbidden", cleanRoot), nil)
+		}
+		if cfg.Home != "" && pathsOverlapCaseInsensitive(cleanRoot, cfg.Home) {
+			return ToolingMaterializationPlan{}, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("tooling.skill_roots entry %q overlaps seat home %q", cleanRoot, cfg.Home), nil)
+		}
+		f, err := openValidatedDirFD(cleanRoot, opID.UID, seatUID)
+		if err != nil {
+			return ToolingMaterializationPlan{}, err
+		}
+		roots = append(roots, openedRoot{path: cleanRoot, canon: canonicalizeDarwinPrefix(cleanRoot), file: f})
+	}
+
+	findRoot := func(src string) (openedRoot, string, error) {
+		cleanSrc := filepath.Clean(src)
+		canonSrc := canonicalizeDarwinPrefix(cleanSrc)
+		for _, r := range roots {
+			if canonSrc == r.canon {
+				return r, ".", nil
+			}
+			if isUnderDir(canonSrc, r.canon) {
+				rel, err := filepath.Rel(r.canon, canonSrc)
+				if err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+					return r, rel, nil
+				}
+			}
+		}
+		return openedRoot{}, "", newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+			fmt.Sprintf("tooling source %q is outside approved skill_roots", src), nil)
+	}
+
+	var planned []PlannedManagedFile
+	seenTarget := map[string]bool{}
+	addFile := func(rel string, data []byte, hexDigest string) error {
+		rel = filepath.ToSlash(filepath.Clean(rel))
+		if seenTarget[rel] {
+			return newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage,
+				fmt.Sprintf("duplicate managed target path %q", rel), nil)
+		}
+		seenTarget[rel] = true
+		planned = append(planned, PlannedManagedFile{
+			RelPath: rel,
+			Content: data,
+			SHA256:  hexDigest,
+			Mode:    0o644,
+		})
+		return nil
+	}
+
+	for _, sk := range t.Skills {
+		r, rel, err := findRoot(sk.Source)
+		if err != nil {
+			return ToolingMaterializationPlan{}, err
+		}
+		info, lerr := os.Lstat(filepath.Clean(sk.Source))
+		if lerr != nil {
+			return ToolingMaterializationPlan{}, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("stat skill %q source %s: %v", sk.Name, sk.Source, lerr), lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ToolingMaterializationPlan{}, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("skill %q source %s must not be a symlink", sk.Name, sk.Source), nil)
+		}
+		if !info.IsDir() {
+			data, hexHash, rerr := readValidatedSourceFileFD(int(r.file.Fd()), r.path, rel, opID.UID, seatUID, maxSkillFileBytes)
+			if rerr != nil {
+				return ToolingMaterializationPlan{}, rerr
+			}
+			if sk.SHA256 != "" && hexHash != sk.SHA256 {
+				return ToolingMaterializationPlan{}, newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindUsage,
+					fmt.Sprintf("skill %q sha256 mismatch: got %s want %s", sk.Name, hexHash, sk.SHA256), nil)
+			}
+			targetRel := filepath.ToSlash(filepath.Join("skills", sk.Name, filepath.Base(sk.Source)))
+			if err := addFile(targetRel, data, hexHash); err != nil {
+				return ToolingMaterializationPlan{}, err
+			}
+			continue
+		}
+
+		// Directory skill: walk via openat(O_NOFOLLOW) enforcing count & byte caps.
+		dirFD, derr := openValidatedDirFD(sk.Source, opID.UID, seatUID)
+		if derr != nil {
+			return ToolingMaterializationPlan{}, derr
+		}
+		var dirFiles []struct {
+			rel  string
+			data []byte
+			hash string
+		}
+		var totalBytes int64
+		var walkDir func(fd int, curPath, prefix string) error
+		walkDir = func(fd int, curPath, prefix string) error {
+			dupFD, err := unix.Dup(fd)
+			if err != nil {
+				return err
+			}
+			dirFile := os.NewFile(uintptr(dupFD), curPath)
+			entries, err := dirFile.ReadDir(-1)
+			_ = dirFile.Close()
+			if err != nil {
+				return err
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+			for _, ent := range entries {
+				name := ent.Name()
+				if name == "" || name == "." || name == ".." {
+					continue
+				}
+				childRel := name
+				if prefix != "" {
+					childRel = prefix + "/" + name
+				}
+				childPath := filepath.Join(curPath, name)
+				if ent.Type()&os.ModeSymlink != 0 {
+					return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+						fmt.Sprintf("skill %q refuses symlink %s", sk.Name, childPath), nil)
+				}
+				if ent.IsDir() {
+					subFD, oerr := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+					if oerr != nil {
+						return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("open %s: %v", childPath, oerr), oerr)
+					}
+					var dst syscall.Stat_t
+					if serr := syscall.Fstat(subFD, &dst); serr != nil {
+						_ = unix.Close(subFD)
+						return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("fstat %s: %v", childPath, serr), serr)
+					}
+					if dst.Mode&0o022 != 0 {
+						_ = unix.Close(subFD)
+						return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("skill subdir %s is group/world writable", childPath), nil)
+					}
+					duid := int(effectiveOwnerUID(childPath, dst))
+					if (duid != 0 && duid != opID.UID) || (seatUID > 0 && duid == seatUID) {
+						_ = unix.Close(subFD)
+						return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("skill subdir %s owned by untrusted uid %d", childPath, duid), nil)
+					}
+					if aerr := verifyNoExtendedACL(subFD, childPath); aerr != nil {
+						_ = unix.Close(subFD)
+						return aerr
+					}
+					werr := walkDir(subFD, childPath, childRel)
+					_ = unix.Close(subFD)
+					if werr != nil {
+						return werr
+					}
+					continue
+				}
+				if len(dirFiles) >= maxSkillFiles {
+					return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+						fmt.Sprintf("skill %q exceeds max %d files", sk.Name, maxSkillFiles), nil)
+				}
+				data, hexHash, rerr := readValidatedSourceFileFD(fd, curPath, name, opID.UID, seatUID, maxSkillFileBytes)
+				if rerr != nil {
+					return rerr
+				}
+				totalBytes += int64(len(data))
+				if totalBytes > maxSkillTotalBytes {
+					return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+						fmt.Sprintf("skill %q exceeds max %d total bytes", sk.Name, maxSkillTotalBytes), nil)
+				}
+				dirFiles = append(dirFiles, struct {
+					rel  string
+					data []byte
+					hash string
+				}{rel: childRel, data: data, hash: hexHash})
+			}
+			return nil
+		}
+		werr := walkDir(int(dirFD.Fd()), filepath.Clean(sk.Source), "")
+		_ = dirFD.Close()
+		if werr != nil {
+			return ToolingMaterializationPlan{}, werr
+		}
+		if len(dirFiles) == 0 {
+			return ToolingMaterializationPlan{}, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("skill directory %q (%s) contains no regular files", sk.Name, sk.Source), nil)
+		}
+		sort.Slice(dirFiles, func(i, j int) bool { return dirFiles[i].rel < dirFiles[j].rel })
+		treeHash := computeSkillTreeSHA256(dirFiles)
+		if sk.SHA256 != "" && treeHash != sk.SHA256 {
+			return ToolingMaterializationPlan{}, newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindUsage,
+				fmt.Sprintf("skill directory %q tree sha256 mismatch: got %s want %s", sk.Name, treeHash, sk.SHA256), nil)
+		}
+		for _, df := range dirFiles {
+			targetRel := filepath.ToSlash(filepath.Join("skills", sk.Name, df.rel))
+			if err := addFile(targetRel, df.data, df.hash); err != nil {
+				return ToolingMaterializationPlan{}, err
+			}
+		}
+	}
+
+	if t.AgentsMDSource != "" {
+		r, rel, err := findRoot(t.AgentsMDSource)
+		if err != nil {
+			return ToolingMaterializationPlan{}, err
+		}
+		raw, _, err := readValidatedSourceFileFD(int(r.file.Fd()), r.path, rel, opID.UID, seatUID, maxAgentsMDBytes)
+		if err != nil {
+			return ToolingMaterializationPlan{}, err
+		}
+		rendered, err := RenderStrictTemplate(raw, t.TemplateVars)
+		if err != nil {
+			return ToolingMaterializationPlan{}, err
+		}
+		sum := sha256.Sum256(rendered)
+		if err := addFile("AGENTS.md", rendered, hex.EncodeToString(sum[:])); err != nil {
+			return ToolingMaterializationPlan{}, err
+		}
+	}
+
+	sort.Slice(planned, func(i, j int) bool { return planned[i].RelPath < planned[j].RelPath })
+	return ToolingMaterializationPlan{
+		Files:         planned,
+		ContentDigest: computeManagedContentDigest(planned),
+	}, nil
+}
+
+func computeSkillTreeSHA256(files []struct {
+	rel  string
+	data []byte
+	hash string
+}) string {
+	h := sha256.New()
+	for _, f := range files {
+		_, _ = h.Write([]byte(f.rel))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(f.hash))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func computeManagedContentDigest(files []PlannedManagedFile) string {
+	m := make(map[string]string, len(files))
+	for _, f := range files {
+		m[f.RelPath] = f.SHA256
+	}
+	raw, _ := json.Marshal(m)
+	return seatproxy.BytesSHA256(raw)
+}
+
+func readJSONFileNoFollow(path string, maxBytes int64, dst any) (bool, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return false, fmt.Errorf("refusing non-regular or hard-linked file %s", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return false, fmt.Errorf("file %s exceeds %d bytes", path, maxBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func sha256RegularNoFollow(path string) (string, bool, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return "", false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return "", true, fmt.Errorf("path %s is not a regular file", path)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", true, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
+func atomicWriteSeatFile(path string, data []byte, mode os.FileMode, uid, gid int, chown bool) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if chown && os.Geteuid() == 0 {
+		if err := tmp.Chown(uid, gid); err != nil {
+			return err
+		}
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	cleanup = false
+	return nil
+}
+
+func ensureSeatSubdir(seatHome, relDir string, mode os.FileMode, uid, gid int, asRoot bool) error {
+	cur := filepath.Clean(seatHome)
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(relDir)), "/")
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		if info, err := os.Lstat(cur); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage,
+					fmt.Sprintf("managed path component %s is not a real directory", cur), nil)
+			}
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Mkdir(cur, mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(cur, mode); err != nil {
+			return err
+		}
+		if asRoot && os.Geteuid() == 0 {
+			if err := os.Chown(cur, uid, gid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ApplyToolingPlan materializes managed skills and AGENTS.md into seatHome with
+// unmanaged-destination refusal, local-edit preservation, and .inventory.pending crash recovery.
+func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMaterializationPlan, asRoot bool) (ToolingApplyResult, error) {
+	home := filepath.Clean(seatHome)
+	invDir := filepath.Join(home, managedInventoryRelDir)
+	invPath := filepath.Join(invDir, managedInventoryFile)
+	pendingPath := filepath.Join(invDir, managedInventoryPendingFile)
+
+	var currentInv ManagedInventory
+	invExists, err := readJSONFileNoFollow(invPath, 1<<20, &currentInv)
+	if err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("reading managed inventory %s: %v", invPath, err), err)
+	}
+	if !invExists || currentInv.Files == nil {
+		currentInv.Files = map[string]string{}
+	}
+
+	var pendingInv PendingInventory
+	pendingExists, err := readJSONFileNoFollow(pendingPath, 1<<20, &pendingInv)
+	if err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("reading pending inventory %s: %v", pendingPath, err), err)
+	}
+
+	// Build allowed baseline hashes per relpath (union of committed inventory and any
+	// interrupted .inventory.pending previous/intended hashes).
+	allowed := map[string]map[string]bool{}
+	addAllowed := func(rel, h string) {
+		if rel == "" || h == "" {
+			return
+		}
+		if allowed[rel] == nil {
+			allowed[rel] = map[string]bool{}
+		}
+		allowed[rel][h] = true
+	}
+	for k, v := range currentInv.Files {
+		addAllowed(k, v)
+	}
+	if pendingExists {
+		for k, v := range pendingInv.PreviousHashes {
+			addAllowed(k, v)
+		}
+		for k, v := range pendingInv.IntendedHashes {
+			addAllowed(k, v)
+		}
+	}
+
+	intendedMap := make(map[string]string, len(plan.Files))
+	for _, f := range plan.Files {
+		intendedMap[f.RelPath] = f.SHA256
+	}
+
+	// If nothing is planned and no prior managed state exists, skip creating .haligward-managed.
+	if len(plan.Files) == 0 && !invExists && !pendingExists {
+		return ToolingApplyResult{}, nil
+	}
+
+	// Phase 1: Pure pre-check of every planned target before mutating any file.
+	for _, f := range plan.Files {
+		full := filepath.Join(home, filepath.FromSlash(f.RelPath))
+		if err := checkNoSymlinkAncestors(full); err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage, err.Error(), err)
+		}
+		diskHash, exists, err := sha256RegularNoFollow(full)
+		if err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage, err.Error(), err)
+		}
+		if exists {
+			baseSet := allowed[f.RelPath]
+			if len(baseSet) == 0 {
+				return ToolingApplyResult{}, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage,
+					fmt.Sprintf("refusing to overwrite unmanaged existing file %s", full), nil)
+			}
+			if !baseSet[diskHash] && diskHash != f.SHA256 {
+				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindUsage,
+					fmt.Sprintf("managed file %s was modified locally (disk=%s)", full, diskHash), nil)
+			}
+		}
+	}
+
+	// Identify retired managed files.
+	retiredSet := map[string]bool{}
+	for k := range allowed {
+		if _, stillPlanned := intendedMap[k]; !stillPlanned {
+			retiredSet[k] = true
+		}
+	}
+	var retired []string
+	for k := range retiredSet {
+		retired = append(retired, k)
+	}
+	sort.Strings(retired)
+
+	// Ensure .haligward-managed directory exists (root-owned 0755 so seat cannot tamper with inventory).
+	if err := os.MkdirAll(invDir, 0o755); err != nil {
+		return ToolingApplyResult{}, err
+	}
+	_ = os.Chmod(invDir, 0o755)
+	if asRoot && os.Geteuid() == 0 {
+		_ = os.Chown(invDir, 0, 0)
+	}
+
+	// Phase 2: Persist .inventory.pending before any file mutations.
+	pending := PendingInventory{
+		SchemaVersion:  managedPendingSchema,
+		PreviousHashes: currentInv.Files,
+		IntendedHashes: intendedMap,
+	}
+	pendingRaw, err := json.MarshalIndent(pending, "", "  ")
+	if err != nil {
+		return ToolingApplyResult{}, err
+	}
+	pendingRaw = append(pendingRaw, '\n')
+	if err := atomicWriteSeatFile(pendingPath, pendingRaw, 0o644, 0, 0, asRoot); err != nil {
+		return ToolingApplyResult{}, err
+	}
+
+	// Phase 3: Materialize all planned files.
+	var res ToolingApplyResult
+	for _, f := range plan.Files {
+		parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(f.RelPath)))
+		if parentRel != "." && parentRel != "" {
+			if err := ensureSeatSubdir(home, parentRel, 0o755, seatUID, seatGID, asRoot); err != nil {
+				return res, err
+			}
+		}
+		full := filepath.Join(home, filepath.FromSlash(f.RelPath))
+		diskHash, exists, err := sha256RegularNoFollow(full)
+		if err != nil {
+			return res, err
+		}
+		if exists && diskHash == f.SHA256 {
+			// Ensure ownership/mode are converged even when content matches.
+			_ = os.Chmod(full, f.Mode)
+			if asRoot && os.Geteuid() == 0 {
+				_ = os.Chown(full, seatUID, seatGID)
+			}
+			continue
+		}
+		if err := atomicWriteSeatFile(full, f.Content, f.Mode, seatUID, seatGID, asRoot); err != nil {
+			return res, err
+		}
+		res.Written = append(res.Written, f.RelPath)
+	}
+
+	// Phase 4: Retire removed managed files (preserve locally modified ones with warning).
+	for _, rel := range retired {
+		full := filepath.Join(home, filepath.FromSlash(rel))
+		diskHash, exists, err := sha256RegularNoFollow(full)
+		if err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("skipping removal of %s: %v", rel, err))
+			continue
+		}
+		if !exists {
+			continue
+		}
+		if !allowed[rel][diskHash] {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("preserved locally modified retired file %s", rel))
+			continue
+		}
+		if err := os.Remove(full); err == nil {
+			res.Removed = append(res.Removed, rel)
+			// Best-effort prune empty managed parent directories under skills/.
+			for cur := filepath.Dir(full); cur != home && isUnderDir(cur, home); cur = filepath.Dir(cur) {
+				if os.Remove(cur) != nil {
+					break
+				}
+			}
+		}
+	}
+
+	// Phase 5: Commit inventory.json atomically and remove .inventory.pending.
+	finalInv := ManagedInventory{
+		SchemaVersion: managedInventorySchema,
+		Files:         intendedMap,
+	}
+	invRaw, err := json.MarshalIndent(finalInv, "", "  ")
+	if err != nil {
+		return res, err
+	}
+	invRaw = append(invRaw, '\n')
+	if err := atomicWriteSeatFile(invPath, invRaw, 0o644, 0, 0, asRoot); err != nil {
+		return res, err
+	}
+	_ = os.Remove(pendingPath)
+	return res, nil
+}
+
+// VerifyManagedInventory performs a read-only on-disk verification of every file
+// recorded in plan against inventory.json and actual file SHA-256 digests (R1:29).
+func VerifyManagedInventory(seatHome string, plan ToolingMaterializationPlan) error {
+	home := filepath.Clean(seatHome)
+	invDir := filepath.Join(home, managedInventoryRelDir)
+	invPath := filepath.Join(invDir, managedInventoryFile)
+	pendingPath := filepath.Join(invDir, managedInventoryPendingFile)
+
+	if _, err := os.Lstat(pendingPath); err == nil {
+		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("interrupted managed inventory pending file present at %s", pendingPath), nil)
+	}
+	var inv ManagedInventory
+	invExists, err := readJSONFileNoFollow(invPath, 1<<20, &inv)
+	if err != nil {
+		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("reading managed inventory %s: %v", invPath, err), err)
+	}
+	if len(plan.Files) == 0 {
+		if !invExists || len(inv.Files) == 0 {
+			return nil
+		}
+		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("managed inventory %s still tracks %d retired files", invPath, len(inv.Files)), nil)
+	}
+	if !invExists {
+		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("managed inventory missing at %s", invPath), nil)
+	}
+	if len(inv.Files) != len(plan.Files) {
+		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("managed inventory file count mismatch: disk=%d plan=%d", len(inv.Files), len(plan.Files)), nil)
+	}
+	for _, f := range plan.Files {
+		if inv.Files[f.RelPath] != f.SHA256 {
+			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("managed inventory hash mismatch for %s", f.RelPath), nil)
+		}
+		full := filepath.Join(home, filepath.FromSlash(f.RelPath))
+		diskHash, exists, err := sha256RegularNoFollow(full)
+		if err != nil || !exists || diskHash != f.SHA256 {
+			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("managed file %s missing or modified on disk", full), err)
+		}
+	}
+	return nil
+}
+
+// SyncSeatProxyArtifacts validates and copies public proxy artifacts (ca-bundle.pem +
+// dummy macros) from operator-owned sourceEnvDir into <seatHome>/.haligward-proxy/,
+// verifying every file against expectedArtifacts and retiring stale files when mounts disappear.
+func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatGID int, expectedArtifacts map[string]string, caBundleSHA256 string, asRoot bool) error {
+	if len(expectedArtifacts) > maxProxyArtifactFiles {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("proxy artifacts count %d exceeds cap %d", len(expectedArtifacts), maxProxyArtifactFiles), nil)
+	}
+	srcDirFD, err := openValidatedDirFD(sourceEnvDir, opUID, seatUID)
+	if err != nil {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("proxy env dir %s failed custody validation: %v", sourceEnvDir, err), err)
+	}
+	defer srcDirFD.Close()
+
+	if caBundleSHA256 != "" {
+		wantCA, ok := expectedArtifacts["ca-bundle.pem"]
+		if !ok || wantCA != caBundleSHA256 {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				"proxy receipt ca_bundle_sha256 disagrees with artifacts[\"ca-bundle.pem\"]", nil)
+		}
+	}
+
+	destDir := filepath.Join(filepath.Clean(seatHome), seatProxyArtifactsRelDir)
+	if err := ensureSeatSubdir(seatHome, seatProxyArtifactsRelDir, 0o755, seatUID, seatGID, asRoot); err != nil {
+		return err
+	}
+
+	names := make([]string, 0, len(expectedArtifacts))
+	for name := range expectedArtifacts {
+		if name == "" || filepath.Base(name) != name || strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("invalid proxy artifact filename %q", name), nil)
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		wantDigest := expectedArtifacts[name]
+		data, hexHash, rerr := readValidatedSourceFileFD(int(srcDirFD.Fd()), sourceEnvDir, name, opUID, seatUID, maxProxyArtifactFileBytes)
+		if rerr != nil {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("reading proxy artifact %s: %v", name, rerr), rerr)
+		}
+		gotDigest := "sha256:" + hexHash
+		if gotDigest != wantDigest {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("proxy artifact %s digest mismatch: got %s want %s", name, gotDigest, wantDigest), nil)
+		}
+		dstPath := filepath.Join(destDir, name)
+		if err := atomicWriteSeatFile(dstPath, data, 0o644, seatUID, seatGID, asRoot); err != nil {
+			return err
+		}
+	}
+
+	// Retire obsolete artifacts no longer published by the converged proxy.
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if _, keep := expectedArtifacts[ent.Name()]; !keep {
+			_ = os.Remove(filepath.Join(destDir, ent.Name()))
+		}
+	}
+	return nil
+}
+
+// VerifySeatProxyArtifacts verifies read-only that <seatHome>/.haligward-proxy/
+// matches expectedArtifacts byte-for-byte with zero stale files.
+func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]string, caBundleSHA256 string) error {
+	destDir := filepath.Join(filepath.Clean(seatHome), seatProxyArtifactsRelDir)
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("reading seat proxy artifacts dir %s: %v", destDir, err), err)
+	}
+	found := map[string]bool{}
+	for _, ent := range entries {
+		name := ent.Name()
+		wantDigest, ok := expectedArtifacts[name]
+		if !ok {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("stale seat proxy artifact %s present in %s", name, destDir), nil)
+		}
+		found[name] = true
+		diskHex, exists, serr := sha256RegularNoFollow(filepath.Join(destDir, name))
+		if serr != nil || !exists {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("seat proxy artifact %s missing or invalid", name), serr)
+		}
+		if "sha256:"+diskHex != wantDigest {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("seat proxy artifact %s digest mismatch on disk", name), nil)
+		}
+	}
+	if len(found) != len(expectedArtifacts) {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("seat proxy artifacts count mismatch: disk=%d want=%d", len(found), len(expectedArtifacts)), nil)
+	}
+	if caBundleSHA256 != "" && expectedArtifacts["ca-bundle.pem"] != caBundleSHA256 {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			"ca_bundle_sha256 mismatch in seat proxy artifacts", nil)
+	}
+	return nil
+}
+
+type generatedSessionPlan struct {
+	Binary string            `json:"binary"`
+	Args   []string          `json:"args,omitempty"`
+	CWD    string            `json:"cwd"`
+	Env    map[string]string `json:"env,omitempty"`
+}
+
+// EnsureSeatWorkspaceAndPlan materializes runtime.workspace (0700 seatUID:seatGID)
+// and publishes deterministic plan.json when runtime.command is set (or verifies
+// existing plan.json when omitted). Returns "sha256:<hex>" of effective plan.json.
+func EnsureSeatWorkspaceAndPlan(pol ResolvedSeatPolicy, seatUID, seatGID int, env map[string]string, asRoot bool) (string, error) {
+	ws := filepath.Clean(pol.Runtime.Workspace)
+	if err := checkNoSymlinkAncestors(ws); err != nil {
+		return "", newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
+	}
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(ws, 0o700); err != nil {
+		return "", err
+	}
+	if asRoot && os.Geteuid() == 0 {
+		if err := os.Chown(ws, seatUID, seatGID); err != nil {
+			return "", err
+		}
+	}
+
+	planPath := filepath.Clean(pol.ResolvedPlanFile)
+	if len(pol.Runtime.Command) == 0 {
+		hexHash, exists, err := sha256RegularNoFollow(planPath)
+		if err != nil {
+			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, err.Error(), err)
+		}
+		if !exists {
+			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+				fmt.Sprintf("no runtime.command set and session plan %s does not exist", planPath), nil)
+		}
+		var checkObj map[string]any
+		if ok, jerr := readJSONFileNoFollow(planPath, 1<<20, &checkObj); jerr != nil || !ok {
+			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+				fmt.Sprintf("existing session plan %s is not valid JSON", planPath), jerr)
+		}
+		return "sha256:" + hexHash, nil
+	}
+
+	// Materialize SanctuaryHome/sessions/Execution directories as 0700 seatUID:seatGID.
+	for _, d := range []string{
+		pol.ResolvedSanctuaryHome,
+		filepath.Join(pol.ResolvedSanctuaryHome, "sessions"),
+		filepath.Dir(planPath),
+	} {
+		if err := checkNoSymlinkAncestors(d); err != nil {
+			return "", newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
+		}
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			return "", err
+		}
+		if asRoot && os.Geteuid() == 0 {
+			if err := os.Chown(d, seatUID, seatGID); err != nil {
+				return "", err
+			}
+		}
+	}
+
+	planDoc := generatedSessionPlan{
+		Binary: pol.Runtime.Command[0],
+		Args:   append([]string(nil), pol.Runtime.Command[1:]...),
+		CWD:    ws,
+		Env:    env,
+	}
+	raw, err := json.MarshalIndent(planDoc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	raw = append(raw, '\n')
+	if err := atomicWriteSeatFile(planPath, raw, 0o600, seatUID, seatGID, asRoot); err != nil {
+		return "", err
+	}
+	return seatproxy.BytesSHA256(raw), nil
+}
+
+// ComputeExpectedPlanSHA256 computes the exact SHA-256 of the plan.json that
+// EnsureSeatWorkspaceAndPlan will produce (or the existing plan.json hash).
+func ComputeExpectedPlanSHA256(pol ResolvedSeatPolicy, env map[string]string) (string, error) {
+	if len(pol.Runtime.Command) == 0 {
+		hexHash, exists, err := sha256RegularNoFollow(filepath.Clean(pol.ResolvedPlanFile))
+		if err != nil || !exists {
+			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+				fmt.Sprintf("missing session plan %s", pol.ResolvedPlanFile), err)
+		}
+		return "sha256:" + hexHash, nil
+	}
+	planDoc := generatedSessionPlan{
+		Binary: pol.Runtime.Command[0],
+		Args:   append([]string(nil), pol.Runtime.Command[1:]...),
+		CWD:    filepath.Clean(pol.Runtime.Workspace),
+		Env:    env,
+	}
+	raw, err := json.MarshalIndent(planDoc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	raw = append(raw, '\n')
+	return seatproxy.BytesSHA256(raw), nil
+}
+
+func posixSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// UpsertSeatZshenvEnv idempotently updates (or removes when env is empty) the
+// POSIX single-quoted managed environment block in <seatHome>/.zshenv.
+// Skips rewrite when rendered bytes are identical.
+func UpsertSeatZshenvEnv(seatHome string, env map[string]string, seatUID, seatGID int, asRoot bool) (bool, error) {
+	path := filepath.Join(filepath.Clean(seatHome), ".zshenv")
+	var block string
+	if len(env) > 0 {
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		b.WriteString(zshenvEnvBeginMarker)
+		b.WriteByte('\n')
+		for _, k := range keys {
+			fmt.Fprintf(&b, "export %s=%s\n", k, posixSingleQuote(env[k]))
+		}
+		b.WriteString(zshenvEnvEndMarker)
+		b.WriteByte('\n')
+		block = b.String()
+	}
+
+	var existing string
+	existed := false
+	if raw, err := os.ReadFile(path); err == nil {
+		existing = string(raw)
+		existed = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+
+	var next string
+	startIdx := strings.Index(existing, zshenvEnvBeginMarker)
+	endIdx := strings.Index(existing, zshenvEnvEndMarker)
+	if startIdx >= 0 && endIdx > startIdx {
+		afterEnd := endIdx + len(zshenvEnvEndMarker)
+		if afterEnd < len(existing) && existing[afterEnd] == '\n' {
+			afterEnd++
+		}
+		next = existing[:startIdx] + block + existing[afterEnd:]
+	} else if block != "" {
+		if existing != "" && !strings.HasSuffix(existing, "\n") {
+			existing += "\n"
+		}
+		next = existing + block
+	} else {
+		next = existing
+	}
+
+	if existed && next == existing {
+		return false, nil
+	}
+	if !existed && next == "" {
+		return false, nil
+	}
+	if err := atomicWriteSeatFile(path, []byte(next), 0o644, seatUID, seatGID, asRoot); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Unused runtime reference guard on non-darwin if needed.
+var _ = runtime.GOOS

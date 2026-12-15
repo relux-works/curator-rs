@@ -17,12 +17,117 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/relux-works/haligward/internal/harnessregistry"
 )
+
+func TestReadinessPolicyBytesAndDigests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	valid := fmt.Sprintf(`{"seat_id":"s%d"}`, os.Getpid())
+	if _, err := LoadPolicyConfigBytes([]byte(valid + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"{}", "null", valid + "{}", valid + "null", valid + "!", strings.Replace(valid, "}", `,"unknown":true}`, 1)} {
+		if _, err := LoadPolicyConfigBytes([]byte(raw)); err == nil {
+			t.Errorf("byte loader accepted %q", raw)
+		}
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadPolicyConfig(path); err == nil {
+			t.Errorf("file loader accepted %q", raw)
+		}
+	}
+
+	ports := []int{8443, 443, 8443}
+	names := []string{"b", "a", "b"}
+	got := ComputeEffectiveConfigSHA256("", "127.0.0.1:8080", true, ports, names, names, "")
+	want := BytesSHA256([]byte(`{"block_unknown":true,"listen_addr":"127.0.0.1:8080","loaded_harnesses":["a","b"],"passthrough_ports":[443,8443],"policy_sha256":"","requested_harnesses":["a","b"],"seat_id":""}`))
+	if got != want || !slices.Equal(ports, []int{8443, 443, 8443}) || !slices.Equal(names, []string{"b", "a", "b"}) {
+		t.Fatal("config hash must canonicalize sets without mutating inputs")
+	}
+	profiles := map[string]map[string]string{"b": {"Z": "2", "A": "1"}, "a": nil}
+	env := ComputeEnvDigest(profiles, map[string]string{"X": "3"})
+	if env != BytesSHA256([]byte(`{"capability_env":{"X":"3"},"profiles":{"b":{"A":"1","Z":"2"}}}`)) {
+		t.Fatal("unexpected generated environment digest")
+	}
+	files := map[string]string{"z": "2", "a": "1"}
+	if ComputeArtifactsSHA256(files, env) != BytesSHA256([]byte(fmt.Sprintf(`{"artifacts":{"a":"1","z":"2"},"env_digest":%q}`, env))) {
+		t.Fatal("unexpected artifact digest")
+	}
+	if ComputeArtifactsSHA256(nil, env) != ComputeArtifactsSHA256(map[string]string{}, env) ||
+		ComputeEnvDigest(nil, nil) != ComputeEnvDigest(map[string]map[string]string{}, map[string]string{}) {
+		t.Fatal("omitting empty receipt fields changed a digest")
+	}
+}
+
+func TestPublishedArtifactLimit(t *testing.T) {
+	var bindings []*SecretBinding
+	for i := range 32 {
+		bindings = append(bindings, &SecretBinding{Profile: harnessregistry.SeatProxyProfile{
+			Name: fmt.Sprintf("profile-%d", i), MacroKind: "jwt-auth-json", SeatCredRelPath: "dummy.json",
+		}})
+	}
+	for _, count := range []int{31, 32} {
+		broker, err := NewBroker(BrokerConfig{Bindings: bindings[:count]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, files, err := broker.PublishSeatArtifacts(t.TempDir(), "", defaultSeatArtifactPerms())
+		_ = broker.Close()
+		// The bundle consumes one entry in addition to each profile's dummy.
+		if count == 31 && (err != nil || len(files) != 32) {
+			t.Fatalf("32 artifacts: got %d, %v", len(files), err)
+		}
+		if count == 32 && (err == nil || !strings.Contains(err.Error(), "exceeds 32") || files != nil) {
+			t.Fatalf("expected refusal without partial receipt, got %d entries and %v", len(files), err)
+		}
+	}
+}
+
+func TestHealthIdentitySnapshot(t *testing.T) {
+	var b Broker
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	check := func(set bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, req)
+		resp := w.Result()
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || w.Body.String() != "ok\n" {
+			t.Fatalf("health response changed: %d %q", resp.StatusCode, w.Body.String())
+		}
+		id := resp.Header.Get(HealthHeaderInstance)
+		if !set {
+			if id != "" || resp.Header.Get(HealthHeaderConfigSHA256) != "" || resp.Header.Get(HealthHeaderArtifactsSHA256) != "" {
+				t.Fatal("uninitialized broker sent identity headers")
+			}
+			return
+		}
+		if id == "" || resp.Header.Get(HealthHeaderConfigSHA256) != "config-"+id || resp.Header.Get(HealthHeaderArtifactsSHA256) != "files-"+id {
+			t.Fatal("mixed health identity generations")
+		}
+	}
+	check(false)
+	b.SetHealthIdentity("0", "config-0", "files-0")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for n := range 1000 {
+			id := fmt.Sprint(n)
+			b.SetHealthIdentity(id, "config-"+id, "files-"+id)
+		}
+	}()
+	for range 100 {
+		check(true)
+	}
+	<-done
+	check(true)
+}
 
 func TestRunSelfTestAllPass(t *testing.T) {
 	rep := RunSelfTest()

@@ -513,6 +513,50 @@ func WriteSeatArtifactFile(path string, data []byte, perms SeatArtifactPerms) er
 	return os.Rename(f.Name(), path)
 }
 
+// PublishSeatArtifacts writes the CA bundle and dummy files for this run.
+// Record only successful publications, using the exact bytes written and
+// relative paths so nested files with the same basename remain distinct.
+func (b *Broker) PublishSeatArtifacts(seatDir, operatorHome string, perms SeatArtifactPerms) (profileEnv map[string]map[string]string, artifacts map[string]string, err error) {
+	if err := EnsureSeatArtifactDir(seatDir, perms); err != nil {
+		return nil, nil, err
+	}
+	artifacts = make(map[string]string)
+	write := func(path string, data []byte, mode SeatArtifactPerms) error {
+		name, err := filepath.Rel(seatDir, path)
+		if err != nil || !filepath.IsLocal(name) || name == "." {
+			return fmt.Errorf("seatproxy: invalid seat artifact path %q", path)
+		}
+		name = filepath.ToSlash(name)
+		if _, exists := artifacts[name]; exists {
+			return fmt.Errorf("seatproxy: duplicate seat artifact %q", name)
+		}
+		if len(artifacts) >= 32 {
+			return errors.New("seatproxy: seat artifact inventory exceeds 32 files")
+		}
+		if err := WriteSeatArtifactFile(path, data, mode); err != nil {
+			return err
+		}
+		artifacts[name] = BytesSHA256(data)
+		return nil
+	}
+	caPerms := perms
+	if caPerms.GID < 0 {
+		caPerms.FileMode = 0o644
+	}
+	if err := write(filepath.Join(seatDir, "ca-bundle.pem"), b.ca.combinedCABundle(), caPerms); err != nil {
+		return nil, nil, fmt.Errorf("write CA bundle: %w", err)
+	}
+	profileEnv = make(map[string]map[string]string, len(b.cfg.Bindings))
+	for _, bind := range b.cfg.Bindings {
+		env, err := materializeSeatMacroFiles(seatDir, operatorHome, bind, perms, write)
+		if err != nil {
+			return nil, nil, fmt.Errorf("materialize seat macros for %s: %w", bind.Profile.Name, err)
+		}
+		profileEnv[bind.Profile.Name] = env
+	}
+	return profileEnv, artifacts, nil
+}
+
 // MaterializeSeatMacroFiles writes ONLY worthless dummy macro files (and
 // optional non-secret onboarding companions) into seatDir for b. Real secrets
 // are NEVER written to disk.
@@ -522,6 +566,10 @@ func MaterializeSeatMacroFiles(seatDir, operatorHome string, b *SecretBinding) (
 
 // MaterializeSeatMacroFilesWithPerms writes seat-visible dummy artifacts under seatDir.
 func MaterializeSeatMacroFilesWithPerms(seatDir, operatorHome string, b *SecretBinding, perms SeatArtifactPerms) (map[string]string, error) {
+	return materializeSeatMacroFiles(seatDir, operatorHome, b, perms, WriteSeatArtifactFile)
+}
+
+func materializeSeatMacroFiles(seatDir, operatorHome string, b *SecretBinding, perms SeatArtifactPerms, write func(string, []byte, SeatArtifactPerms) error) (map[string]string, error) {
 	if err := EnsureSeatArtifactDir(seatDir, perms); err != nil {
 		return nil, err
 	}
@@ -576,7 +624,7 @@ func MaterializeSeatMacroFilesWithPerms(seatDir, operatorHome string, b *SecretB
 			if err != nil {
 				return nil, err
 			}
-			if err := WriteSeatArtifactFile(dst, append(raw, '\n'), perms); err != nil {
+			if err := write(dst, append(raw, '\n'), perms); err != nil {
 				return nil, err
 			}
 		}
@@ -607,13 +655,13 @@ func MaterializeSeatMacroFilesWithPerms(seatDir, operatorHome string, b *SecretB
 			if err := ensureMacroParents(harnessDir, filepath.Dir(dst), perms); err != nil {
 				return nil, err
 			}
-			if err := WriteSeatArtifactFile(dst, raw, perms); err != nil {
+			if err := write(dst, raw, perms); err != nil {
 				return nil, err
 			}
 		}
 		if p.AppDataEnvVar != "" {
 			appDst := filepath.Join(filepath.Clean(seatDir), p.Name+"-app-data", filepath.Base(p.SeatCredRelPath))
-			if err := WriteSeatArtifactFile(appDst, raw, perms); err != nil {
+			if err := write(appDst, raw, perms); err != nil {
 				return nil, err
 			}
 		}
@@ -630,7 +678,7 @@ func MaterializeSeatMacroFilesWithPerms(seatDir, operatorHome string, b *SecretB
 			if err := ensureMacroParents(harnessDir, filepath.Dir(dst), perms); err != nil {
 				return nil, err
 			}
-			if err := WriteSeatArtifactFile(dst, compBytes, perms); err != nil {
+			if err := write(dst, compBytes, perms); err != nil {
 				return nil, err
 			}
 		}

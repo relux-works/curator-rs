@@ -239,7 +239,10 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 
 	// --apply requires root privileges.
 	if euidFn() != 0 {
-		return rep, errors.New("seatprobe: create --apply requires root (run via sudo haligward-seat create ... --apply)")
+		err := errors.New("seatprobe: create --apply requires root (run via sudo haligward-seat create ... --apply)")
+		rep.OK = false
+		rep.Error = err.Error()
+		return rep, err
 	}
 
 	// Safety guard: refuse to hijack an existing home directory belonging to a
@@ -247,7 +250,10 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 	if acct.Exists {
 		if _, statErr := os.Stat(cfg.Home); statErr == nil {
 			if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
-				return rep, fmt.Errorf("seatprobe: refusing to adopt existing user %q with home %s lacking valid seat marker: %w", cfg.User, cfg.Home, merr)
+				err := fmt.Errorf("seatprobe: refusing to adopt existing user %q with home %s lacking valid seat marker: %w", cfg.User, cfg.Home, merr)
+				rep.OK = false
+				rep.Error = err.Error()
+				return rep, err
 			}
 		}
 	}
@@ -314,7 +320,10 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 	} else {
 		ephemeral, rerr := randomHexSecret(32)
 		if rerr != nil {
-			return rep, fmt.Errorf("seatprobe: generating ephemeral password: %w", rerr)
+			err := fmt.Errorf("seatprobe: generating ephemeral password: %w", rerr)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
 		}
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		addRes := runner.Run(cctx, ExecSpec{
@@ -581,7 +590,10 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 		euidFn = os.Geteuid
 	}
 	if euidFn() != 0 {
-		return rep, errors.New("seatprobe: delete --apply requires root (run via sudo haligward-seat delete ... --apply)")
+		err := errors.New("seatprobe: delete --apply requires root (run via sudo haligward-seat delete ... --apply)")
+		rep.OK = false
+		rep.Error = err.Error()
+		return rep, err
 	}
 
 	runner := opts.Runner

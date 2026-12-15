@@ -27,6 +27,7 @@ type SanctuaryStartOptions struct {
 	Seat                  string
 	ConfigPath            string
 	SeatHome              string
+	SanctuaryHome         string
 	Execution             string
 	Harness               string
 	Command               string
@@ -156,6 +157,14 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	if execID == "" || socketPath == "" {
 		return SanctuaryStartResult{}, errors.New("seatprobe: unable to resolve execution ID or socket path")
 	}
+	if err := ValidateUnixSocketPathLength("runtime.socket", socketPath); err != nil {
+		return SanctuaryStartResult{}, err
+	}
+	if supSock := strings.TrimSpace(opts.SupervisorSocket); supSock != "" {
+		if err := ValidateUnixSocketPathLength("supervisor_socket", supSock); err != nil {
+			return SanctuaryStartResult{}, err
+		}
+	}
 	sockGroup := strings.TrimSpace(opts.SocketGroup)
 	if sockGroup == "" {
 		sockGroup = DefaultIPCGroup
@@ -226,7 +235,16 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	if resolved, rerr := providers.DefaultResolver().Resolve(config.ProviderRoleSessionHost); rerr == nil && resolved.Executable != "" {
 		sessionHostName = filepath.Base(resolved.Executable)
 	}
-	sanctuaryHome := filepath.Join(normHome, ".haligward", "sanctuary")
+	sanctuaryHome := strings.TrimSpace(opts.SanctuaryHome)
+	if sanctuaryHome == "" {
+		sanctuaryHome = filepath.Join(normHome, ".haligward", "sanctuary")
+	} else {
+		sanctuaryHome = filepath.Clean(sanctuaryHome)
+	}
+	runnerSock := filepath.Join(sanctuaryHome, "sessions", execID, "runner.sock")
+	if err := ValidateUnixSocketPathLength("runner.sock", runnerSock); err != nil {
+		return SanctuaryStartResult{}, err
+	}
 	sanctuaryBin := filepath.Join(SharedBinDir, sessionHostName)
 
 	runner := opts.Runner

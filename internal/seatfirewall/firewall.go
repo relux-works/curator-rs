@@ -31,6 +31,9 @@ const (
 	// MinSeatUID is the minimum macOS user UID eligible for seat firewalling.
 	// System/daemon accounts (< 500) and root (0) are always hard-refused.
 	MinSeatUID uint32 = 500
+
+	// MaxUnixSocketPathBytes bounds both the original and canonical socket path.
+	MaxUnixSocketPathBytes = 100
 )
 
 var validSeatNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,28}$`)
@@ -71,6 +74,9 @@ type Policy struct {
 	// bind/accept/connect AF_UNIX sockets (Seatbelt SBPL backend). Broad roots
 	// such as /, /tmp, /var/run, /opt/haligward/run are hard-refused.
 	UnixSocketDirs []string `json:"unix_socket_dirs,omitempty"`
+
+	// UnixSocketEndpoints grants client-only access to exact AF_UNIX paths.
+	UnixSocketEndpoints []string `json:"unix_socket_endpoints,omitempty"`
 }
 
 // Plan is the dry-run compilation output produced by a SeatFirewall backend.

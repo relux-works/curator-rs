@@ -2,10 +2,13 @@ package seatproxy
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -82,16 +85,87 @@ func LoadPolicyConfig(path string) (PolicyConfig, error) {
 	if err != nil {
 		return PolicyConfig{}, err
 	}
+	cfg, err := LoadPolicyConfigBytes(raw)
+	if err != nil {
+		return PolicyConfig{}, err
+	}
+	return *cfg, nil
+}
+
+// LoadPolicyConfigBytes validates exactly one policy from the bytes used for
+// the readiness digest. Credential sources are resolved separately.
+func LoadPolicyConfigBytes(raw []byte) (*PolicyConfig, error) {
 	var cfg PolicyConfig
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
-		return PolicyConfig{}, fmt.Errorf("seatproxy: decoding policy %s: %w", path, err)
+		return nil, fmt.Errorf("seatproxy: decoding policy: %w", err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return nil, errors.New("seatproxy: trailing data after policy")
 	}
 	if err := cfg.Validate(); err != nil {
-		return PolicyConfig{}, err
+		return nil, err
 	}
-	return cfg, nil
+	return &cfg, nil
+}
+
+// BytesSHA256 hashes the exact bytes, including whitespace and line endings.
+func BytesSHA256(b []byte) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(b))
+}
+
+// encoding/json sorts string map keys at every level. The receipt contains
+// only strings, booleans, integers, and maps/slices of those types.
+func receiptDigest(fields map[string]any) string {
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		panic(err)
+	}
+	return BytesSHA256(raw)
+}
+
+// ComputeEnvDigest binds only generated seat-visible environment entries.
+// Normalize omitted, empty maps so a JSON round trip preserves the digest.
+func ComputeEnvDigest(profileEnv map[string]map[string]string, capEnv map[string]string) string {
+	profiles := make(map[string]map[string]string, len(profileEnv))
+	for name, env := range profileEnv {
+		if len(env) > 0 {
+			profiles[name] = env
+		}
+	}
+	if capEnv == nil {
+		capEnv = map[string]string{}
+	}
+	return receiptDigest(map[string]any{"profiles": profiles, "capability_env": capEnv})
+}
+
+func sortedUnique[T int | string](values []T) []T {
+	out := append([]T{}, values...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ComputeEffectiveConfigSHA256 hashes the effective listener and policy with
+// ports and canonical harness names treated as sets. Inputs are never mutated.
+func ComputeEffectiveConfigSHA256(seatID, listenAddr string, blockUnknown bool, passthroughPorts []int, requestedHarnesses, loadedHarnesses []string, policySHA256 string) string {
+	return receiptDigest(map[string]any{
+		"seat_id":             seatID,
+		"listen_addr":         listenAddr,
+		"block_unknown":       blockUnknown,
+		"passthrough_ports":   sortedUnique(passthroughPorts),
+		"requested_harnesses": sortedUnique(requestedHarnesses),
+		"loaded_harnesses":    sortedUnique(loadedHarnesses),
+		"policy_sha256":       policySHA256,
+	})
+}
+
+// ComputeArtifactsSHA256 binds the published file inventory to the generated environment.
+func ComputeArtifactsSHA256(artifacts map[string]string, envDigest string) string {
+	if artifacts == nil {
+		artifacts = map[string]string{}
+	}
+	return receiptDigest(map[string]any{"artifacts": artifacts, "env_digest": envDigest})
 }
 
 // Validate checks the declarative policy without accessing credential sources.

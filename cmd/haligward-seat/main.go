@@ -21,6 +21,10 @@ import (
 const usageText = `haligward-seat: Step-0 OS-isolation, seat lifecycle, plugins, Sanctuary launcher, and credential probe CLI
 
 Usage:
+  haligward-seat apply --config <seat.json> [--dry-run] [--skip-verify] [--live-smoke] [--json]
+  haligward-seat remove --seat <name> --confirm [--dry-run] [--json]
+  haligward-seat proxy-apply --config <seat.json> [--dry-run] [--json]
+  haligward-seat proxy-remove --seat <name> [--operation-id <id>] --confirm [--dry-run] [--json]
   haligward-seat init (--seat <name> | --user <name>) [--seats-root /opt/haligward/seats] [--home <path>] [--group haligward-ipc] [--full-name <name>] [--hidden=true] [--harnesses <csv>] [--shared-bin-dir /opt/haligward/bin] [--out seat.json] [--force]
   haligward-seat register (--discover [--seats-root /opt/haligward/seats] [--run-dir /opt/haligward/run] | --seat <name> [--user <name>] [--home <path>] [--proxy-port <port>] ...) [--registry-dir /opt/haligward/etc/seats] [--force] [--dry-run] [--json]
   haligward-seat up [<seat> | --all | --config <path>] [--registry-dir /opt/haligward/etc/seats] [--sandbox-dir /opt/haligward/etc/sandbox] [--pf-token-dir /var/db/haligward-seat-pf] [--shared-bin-dir /opt/haligward/bin] [--verify=true] [--dry-run] [--quiet] [--json]
@@ -52,6 +56,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "-h", "--help", "help":
 		_, _ = fmt.Fprint(stdout, usageText)
 		return 0
+	case "apply":
+		return runApply(args[1:], stdout, stderr)
+	case "remove":
+		return runRemove(args[1:], stdout, stderr)
+	case "proxy-apply":
+		return runProxyApply(args[1:], stdout, stderr)
+	case "proxy-remove":
+		return runProxyRemove(args[1:], stdout, stderr)
 	case "init":
 		return runInit(args[1:], stdout, stderr)
 	case "register":
@@ -397,8 +409,8 @@ func runProvision(args []string, stdout, stderr io.Writer) int {
 func runVerify(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var configPath, seat, user, home, operatorHome, sandboxDir, registryDir string
-	var interactiveSudo, quiet, jsonOut bool
+	var configPath, seat, user, home, operatorHome, sandboxDir, registryDir, lockDir, opsDir, claimsDir, runDir, sharedBinDir string
+	var interactiveSudo, liveSmoke, quiet, jsonOut bool
 	var timeout time.Duration
 	fs.StringVar(&configPath, "config", "", "path to seat.json config")
 	fs.StringVar(&seat, "seat", "", "logical seat name")
@@ -407,7 +419,13 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&operatorHome, "operator-home", "", "operator home directory to verify EACCES against")
 	fs.StringVar(&sandboxDir, "sandbox-dir", "", "Seatbelt profile directory (defaults to /opt/haligward/etc/sandbox)")
 	fs.StringVar(&registryDir, "registry-dir", "", "seat registry directory (defaults to /opt/haligward/etc/seats)")
+	fs.StringVar(&lockDir, "lock-dir", "", "root-private seat lock directory")
+	fs.StringVar(&opsDir, "ops-dir", "", "root-private operation records directory")
+	fs.StringVar(&claimsDir, "claims-dir", "", "operator-readable pending claims directory")
+	fs.StringVar(&runDir, "run-dir", "", "shared IPC run directory")
+	fs.StringVar(&sharedBinDir, "shared-bin-dir", "", "shared binary directory")
 	fs.BoolVar(&interactiveSudo, "interactive-sudo", false, "pre-warm sudo -v interactively once, then run checks with sudo -n")
+	fs.BoolVar(&liveSmoke, "live-smoke", false, "run generic proxy /healthz and declared Unix endpoint live connectivity smoke")
 	fs.BoolVar(&quiet, "quiet", false, "suppress real-time progress logging on stderr")
 	fs.BoolVar(&jsonOut, "json", false, "emit structured JSON report")
 	fs.DurationVar(&timeout, "timeout", 25*time.Second, "per-check timeout")
@@ -424,6 +442,47 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	ctx := context.Background()
+	if cfg.IsV2() || liveSmoke {
+		dirs := seatprobe.EffectiveDirs{
+			RegistryDir:  registryDir,
+			SandboxDir:   sandboxDir,
+			SharedBinDir: sharedBinDir,
+			RunDir:       runDir,
+			LockDir:      lockDir,
+			OpsDir:       opsDir,
+			ClaimsDir:    claimsDir,
+		}
+		vrep, verr := seatprobe.VerifySeat(ctx, seatprobe.VerifySeatOptions{
+			Seat:       cfg.Seat,
+			ConfigPath: configPath,
+			Dirs:       dirs,
+			LiveSmoke:  liveSmoke,
+			Timeout:    timeout,
+			PluginVerify: func(vctx context.Context, vcfg seatprobe.SeatConfig, adm *seatprobe.SeatSandboxAdmission) error {
+				reg := seatplugins.DefaultRegistry(seatplugins.Runtime{
+					Timeout:         timeout,
+					InteractiveSudo: interactiveSudo,
+					SandboxDir:      sandboxDir,
+					RegistryDir:     registryDir,
+				})
+				_, ok := seatplugins.VerifyAll(vctx, vcfg, reg)
+				if !ok {
+					return errors.New("seat plugins verification failed")
+				}
+				_ = adm
+				return nil
+			},
+		})
+		if jsonOut {
+			_ = writeJSON(stdout, stderr, vrep)
+		} else {
+			_, _ = fmt.Fprint(stdout, seatprobe.RenderVerifySeatReport(vrep))
+		}
+		if verr != nil {
+			return seatprobe.ExitCodeForError(verr)
+		}
+		return 0
+	}
 	var progress io.Writer
 	if !quiet {
 		progress = stderr
@@ -652,6 +711,21 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
+	var resolvedSanctuaryHome string
+	if cfg.IsV2() {
+		sh, ex, sk, rerr := seatprobe.ResolveSeatSanctuaryRuntime(cfg, seatprobe.EffectiveDirs{RegistryDir: registryDir, SandboxDir: sandboxDir})
+		if rerr != nil {
+			_, _ = fmt.Fprintln(stderr, rerr)
+			return seatprobe.ExitCodeForError(rerr)
+		}
+		resolvedSanctuaryHome = sh
+		if strings.TrimSpace(execution) == "" {
+			execution = ex
+		}
+		if strings.TrimSpace(socket) == "" {
+			socket = sk
+		}
+	}
 	ctx := context.Background()
 	switch action {
 	case "start":
@@ -667,6 +741,7 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 			Seat:             cfg.Seat,
 			ConfigPath:       configPath,
 			SeatHome:         cfg.Home,
+			SanctuaryHome:    resolvedSanctuaryHome,
 			Execution:        execution,
 			Harness:          harness,
 			Command:          cmdStr,

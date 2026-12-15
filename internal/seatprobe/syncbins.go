@@ -1,6 +1,7 @@
 package seatprobe
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -24,13 +29,17 @@ var corePlatformBinaries = []string{"haligward", "haligward-pantheon", "haligwar
 // (0755, root:wheel) so unprivileged seats share read-only binaries with zero
 // per-seat duplication and zero symlinks pointing into the operator's 0700 home.
 type SyncBinsOptions struct {
-	Harnesses        []string
-	DestDir          string
-	SharedSystemDirs []string
-	OperatorHome     string
-	Apply            bool
-	GetEUID          func() int
-	OperatorLookPath func(binary string) string
+	Harnesses               []string
+	DestDir                 string
+	SharedSystemDirs        []string
+	OperatorHome            string
+	Apply                   bool
+	GetEUID                 func() int
+	OperatorLookPath        func(binary string) string
+	RequiredBins            []SharedBinSpec
+	ApprovedPlatformDigests map[string]string
+	RequireDestOnly         bool
+	LockDir                 string
 }
 
 // SyncBinItem records the staging verdict for one binary.
@@ -54,8 +63,72 @@ type SyncBinsReport struct {
 	Error   string        `json:"error,omitempty"`
 }
 
+type syncBinPlan struct {
+	name           string
+	expectedSHA256 string
+	required       bool
+	explicit       bool
+}
+
+func lockSharedBins(ctx context.Context, lockDir string, timeout time.Duration) (*seatLifecycleLock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, min(timeout, 15*time.Second))
+	defer cancel()
+	dir, err := openSeatLockDir(lockCtx, lockDir, true)
+	if err != nil {
+		return nil, err
+	}
+	const name = ".bins.lock"
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		f.Close()
+		dir.Close()
+		return nil, err
+	}
+	fullPath := filepath.Join(dir.Name(), name)
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || effectiveOwnerUID(fullPath, st) != 0 || st.Nlink != 1 {
+		f.Close()
+		dir.Close()
+		return nil, fmt.Errorf("unsafe shared bins lock file %s", fullPath)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		dir.Close()
+		return nil, err
+	}
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return &seatLifecycleLock{dir: dir, file: f}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			dir.Close()
+			return nil, err
+		}
+		select {
+		case <-lockCtx.Done():
+			f.Close()
+			dir.Close()
+			return nil, fmt.Errorf("timed out waiting for shared bins lock: %w", lockCtx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
 // SyncBins inspects or stages configured harness binaries plus core haligward
-// platform binaries into DestDir (default /opt/haligward/bin).
+// platform binaries (and optional v2 pinned RequiredBins) into DestDir.
 func SyncBins(opts SyncBinsOptions) (SyncBinsReport, error) {
 	targets, err := resolveTargets(opts.Harnesses)
 	if err != nil {
@@ -92,58 +165,283 @@ func SyncBins(opts SyncBinsOptions) (SyncBinsReport, error) {
 	}
 
 	if opts.Apply && euidFn() != 0 {
-		return SyncBinsReport{}, errors.New("seatprobe: sync-bins --apply requires root (run via sudo haligward-seat sync-bins --apply)")
+		return SyncBinsReport{}, newSeatError(ErrCodeRootRequired, ErrorKindUsage,
+			"sync-bins --apply requires root (run via sudo haligward-seat sync-bins --apply)", nil)
 	}
 
-	// Build deduplicated ordered list of binaries: configured harnesses + core platform tools.
-	seen := map[string]bool{}
-	var binaries []string
+	// Validate explicit RequiredBins and ApprovedPlatformDigests before acquiring any lock.
+	pinnedDigests := map[string]string{}
+	for name, digest := range opts.ApprovedPlatformDigests {
+		if !validBinNameRe.MatchString(name) || strings.Contains(name, "..") || forbiddenSharedBinaries[name] {
+			return SyncBinsReport{}, newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage,
+				fmt.Sprintf("approved_platform_digests binary %q is invalid or forbidden", name), nil)
+		}
+		if !validSHA256Re.MatchString(digest) {
+			return SyncBinsReport{}, newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage,
+				fmt.Sprintf("approved_platform_digests[%q] requires 64-hex sha256", name), nil)
+		}
+		pinnedDigests[name] = digest
+	}
+	for _, rb := range opts.RequiredBins {
+		if !validBinNameRe.MatchString(rb.Name) || strings.Contains(rb.Name, "..") || forbiddenSharedBinaries[rb.Name] {
+			return SyncBinsReport{}, newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage,
+				fmt.Sprintf("shared_bins binary %q is invalid or host-only forbidden", rb.Name), nil)
+		}
+		if !validSHA256Re.MatchString(rb.SHA256) {
+			return SyncBinsReport{}, newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage,
+				fmt.Sprintf("shared_bins binary %q requires pinned 64-hex sha256", rb.Name), nil)
+		}
+		if prev, ok := pinnedDigests[rb.Name]; ok && prev != rb.SHA256 {
+			return SyncBinsReport{}, newSeatError(ErrCodeSharedBinConflict, ErrorKindUsage,
+				fmt.Sprintf("conflicting sha256 pins for shared binary %q", rb.Name), nil)
+		}
+		pinnedDigests[rb.Name] = rb.SHA256
+	}
+
+	// Build deduplicated ordered list of binary plans.
+	seen := map[string]int{}
+	var plans []syncBinPlan
+	addPlan := func(p syncBinPlan) {
+		if idx, exists := seen[p.name]; exists {
+			if p.expectedSHA256 != "" {
+				plans[idx].expectedSHA256 = p.expectedSHA256
+			}
+			if p.required {
+				plans[idx].required = true
+			}
+			if p.explicit {
+				plans[idx].explicit = true
+			}
+			return
+		}
+		seen[p.name] = len(plans)
+		plans = append(plans, p)
+	}
 	for _, t := range targets {
-		if t.Binary != "" && !seen[t.Binary] {
-			seen[t.Binary] = true
-			binaries = append(binaries, t.Binary)
+		if t.Binary != "" {
+			addPlan(syncBinPlan{
+				name:           t.Binary,
+				expectedSHA256: pinnedDigests[t.Binary],
+				required:       opts.RequireDestOnly,
+			})
 		}
 	}
 	for _, core := range corePlatformBinaries {
-		if !seen[core] {
-			seen[core] = true
-			binaries = append(binaries, core)
+		addPlan(syncBinPlan{
+			name:           core,
+			expectedSHA256: pinnedDigests[core],
+			required:       opts.RequireDestOnly && core != "git-cow",
+		})
+	}
+	for _, rb := range opts.RequiredBins {
+		addPlan(syncBinPlan{
+			name:           rb.Name,
+			expectedSHA256: rb.SHA256,
+			required:       rb.IsRequired(),
+			explicit:       true,
+		})
+	}
+
+	if opts.Apply && strings.TrimSpace(opts.LockDir) != "" {
+		binsLock, err := lockSharedBins(context.Background(), opts.LockDir, 15*time.Second)
+		if err != nil {
+			return SyncBinsReport{}, err
 		}
+		defer binsLock.Close()
 	}
 
 	rep := SyncBinsReport{
 		Applied: opts.Apply,
 		OK:      true,
 		DestDir: destDir,
-		Items:   make([]SyncBinItem, 0, len(binaries)),
+		Items:   make([]SyncBinItem, 0, len(plans)),
 	}
 
+	asRoot := euidFn() == 0
 	if opts.Apply {
-		if err := ensureSharedBinDir(destDir, euidFn() == 0); err != nil {
+		if err := ensureSharedBinDir(destDir, asRoot); err != nil {
 			rep.OK = false
 			rep.Error = err.Error()
 			return rep, err
 		}
 	}
 
-	for _, name := range binaries {
-		item := syncOneBinary(name, destDir, sharedDirs, operatorHome, opts.Apply, euidFn() == 0, opLookPath)
-		if item.Status == "error" {
+	var firstErr error
+	for _, plan := range plans {
+		item, itemErr := syncOneBinaryPlan(plan, destDir, sharedDirs, operatorHome, opts.Apply, asRoot, opts.RequireDestOnly, opLookPath)
+		if itemErr != nil || item.Status == "error" {
 			rep.OK = false
 			if rep.Error == "" {
 				rep.Error = fmt.Sprintf("%s: %s", item.Name, item.Detail)
+			}
+			if firstErr == nil {
+				if itemErr != nil {
+					firstErr = itemErr
+				} else {
+					firstErr = errors.New(rep.Error)
+				}
 			}
 		}
 		rep.Items = append(rep.Items, item)
 	}
 
 	if !rep.OK {
-		return rep, errors.New(rep.Error)
+		return rep, firstErr
 	}
 	return rep, nil
 }
 
+func verifyDestExecutable(destPath string, asRoot bool) (hash string, size int64, ok bool, reason string) {
+	info, err := os.Lstat(destPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, false, "not installed in dest_dir"
+		}
+		return "", 0, false, fmt.Sprintf("lstat failed: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return "", 0, false, "destination is not a standalone regular file"
+	}
+	st, okSys := info.Sys().(*syscall.Stat_t)
+	if !okSys {
+		return "", 0, false, "unable to inspect file stat metadata"
+	}
+	if st.Nlink != 1 {
+		return "", 0, false, fmt.Sprintf("destination has unexpected hard-link count %d (want 1)", st.Nlink)
+	}
+	if info.Mode().Perm() != 0o755 {
+		return "", 0, false, fmt.Sprintf("destination mode is %04o (want 0755)", info.Mode().Perm())
+	}
+	if asRoot && os.Geteuid() == 0 {
+		if effectiveOwnerUID(destPath, *st) != 0 || st.Gid != 0 {
+			return "", 0, false, fmt.Sprintf("destination owner uid=%d gid=%d (want root:wheel 0:0)", st.Uid, st.Gid)
+		}
+	}
+	h, n, err := sha256File(destPath)
+	if err != nil {
+		return "", 0, false, fmt.Sprintf("hashing destination: %v", err)
+	}
+	return h, n, true, ""
+}
+
 func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome string, apply, asRoot bool, opLookPath func(string) string) SyncBinItem {
+	item, _ := syncOneBinaryPlan(syncBinPlan{name: name}, destDir, sharedDirs, operatorHome, apply, asRoot, false, opLookPath)
+	return item
+}
+
+func syncOneBinaryPlan(plan syncBinPlan, destDir string, sharedDirs []string, operatorHome string, apply, asRoot, requireDestOnly bool, opLookPath func(string) string) (SyncBinItem, error) {
+	name := plan.name
+	if forbiddenSharedBinaries[name] {
+		msg := fmt.Sprintf("host-only binary %q is forbidden in shared seat binaries", name)
+		return SyncBinItem{Name: name, Status: "error", Detail: msg}, newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, msg, nil)
+	}
+	destPath := filepath.Join(destDir, name)
+
+	// Strict v2 / RequireDestOnly path: verify destDir directly (never bypass via
+	// /opt/homebrew/bin) and NEVER silently stage unpinned operator binaries.
+	if requireDestOnly {
+		dstHash, dstSize, dstOK, dstReason := verifyDestExecutable(destPath, asRoot)
+		if dstOK {
+			if plan.expectedSHA256 == "" || dstHash == plan.expectedSHA256 {
+				return SyncBinItem{
+					Name:     name,
+					Status:   "up_to_date",
+					DestPath: destPath,
+					SHA256:   dstHash,
+					Bytes:    dstSize,
+					Detail:   "verified root:wheel 0755 regular binary in dest_dir",
+				}, nil
+			}
+		}
+		// Destination is missing, invalid metadata, or mismatched digest.
+		if plan.expectedSHA256 == "" {
+			if !plan.required {
+				return SyncBinItem{
+					Name:     name,
+					Status:   "missing",
+					DestPath: destPath,
+					Detail:   "optional binary absent in dest_dir (not staged without pinned sha256)",
+				}, nil
+			}
+			msg := fmt.Sprintf("cannot stage unpinned binary %q into %s (%s); install pre-verified root:wheel 0755 binary or pin sha256 in tooling.shared_bins / tooling.approved_platform_digests", name, destDir, dstReason)
+			return SyncBinItem{Name: name, Status: "error", DestPath: destPath, Detail: msg},
+				newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage, msg, nil)
+		}
+		// Pinned sha256 exists: resolve source and require exact digest match.
+		src := opLookPath(name)
+		if src == "" {
+			if !plan.required {
+				return SyncBinItem{Name: name, Status: "missing", DestPath: destPath, Detail: "optional binary not found in operator PATH"}, nil
+			}
+			msg := fmt.Sprintf("required binary %q not found in %s or operator PATH", name, destDir)
+			return SyncBinItem{Name: name, Status: "error", DestPath: destPath, Detail: msg},
+				newSeatError(ErrCodeRequiredBinMissing, ErrorKindUsage, msg, nil)
+		}
+		realSrc, err := filepath.EvalSymlinks(src)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !plan.required {
+				return SyncBinItem{Name: name, Status: "missing", SourcePath: src, DestPath: destPath, Detail: "optional binary source missing"}, nil
+			}
+			code := ErrCodeRequiredBinMissing
+			if !errors.Is(err, os.ErrNotExist) {
+				code = ErrCodeUnapprovedToolingSrc
+			}
+			msg := fmt.Sprintf("resolving source %s: %v", src, err)
+			return SyncBinItem{Name: name, Status: "error", SourcePath: src, DestPath: destPath, Detail: msg},
+				newSeatError(code, ErrorKindUsage, msg, err)
+		}
+		srcInfo, err := os.Stat(realSrc)
+		if err != nil || !srcInfo.Mode().IsRegular() {
+			msg := "resolved source is missing or not a regular file"
+			return SyncBinItem{Name: name, Status: "error", SourcePath: src, ResolvedPath: realSrc, DestPath: destPath, Detail: msg},
+				newSeatError(ErrCodeRequiredBinMissing, ErrorKindUsage, msg, err)
+		}
+		srcHash, srcSize, err := sha256File(realSrc)
+		if err != nil {
+			msg := fmt.Sprintf("hashing source: %v", err)
+			return SyncBinItem{Name: name, Status: "error", SourcePath: src, ResolvedPath: realSrc, DestPath: destPath, Detail: msg},
+				newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindRuntime, msg, err)
+		}
+		if srcHash != plan.expectedSHA256 {
+			msg := fmt.Sprintf("binary %q digest mismatch: source %s != pinned %s", name, srcHash, plan.expectedSHA256)
+			return SyncBinItem{Name: name, Status: "error", SourcePath: src, ResolvedPath: realSrc, DestPath: destPath, SHA256: srcHash, Bytes: srcSize, Detail: msg},
+				newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindUsage, msg, nil)
+		}
+		if !apply {
+			return SyncBinItem{
+				Name:         name,
+				Status:       "planned",
+				SourcePath:   src,
+				ResolvedPath: realSrc,
+				DestPath:     destPath,
+				SHA256:       srcHash,
+				Bytes:        srcSize,
+				Detail:       fmt.Sprintf("stage verified pinned binary %s -> %s (0755, root:wheel)", realSrc, destPath),
+			}, nil
+		}
+		if err := atomicCopyExecutable(realSrc, destPath, asRoot); err != nil {
+			return SyncBinItem{Name: name, Status: "error", SourcePath: src, ResolvedPath: realSrc, DestPath: destPath, SHA256: srcHash, Detail: err.Error()},
+				newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindRuntime, err.Error(), err)
+		}
+		postHash, postSize, postOK, postReason := verifyDestExecutable(destPath, asRoot)
+		if !postOK || postHash != plan.expectedSHA256 {
+			msg := fmt.Sprintf("post-stage verification failed for %s: %s (hash=%s want=%s)", destPath, postReason, postHash, plan.expectedSHA256)
+			return SyncBinItem{Name: name, Status: "error", SourcePath: src, ResolvedPath: realSrc, DestPath: destPath, SHA256: postHash, Detail: msg},
+				newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindRuntime, msg, nil)
+		}
+		return SyncBinItem{
+			Name:         name,
+			Status:       "staged",
+			SourcePath:   src,
+			ResolvedPath: realSrc,
+			DestPath:     destPath,
+			SHA256:       postHash,
+			Bytes:        postSize,
+			Detail:       "staged verified pinned root:wheel 0755 binary",
+		}, nil
+	}
+
+	// Legacy v1 path:
 	// 1. If already accessible in /opt/homebrew/bin or /usr/local/bin AND its
 	// resolved target does NOT live inside operator's 0700 home, skip staging.
 	for _, dir := range sharedDirs {
@@ -165,7 +463,7 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 			SourcePath:   cand,
 			ResolvedPath: realPath,
 			Detail:       fmt.Sprintf("accessible to seats via %s", cand),
-		}
+		}, nil
 	}
 
 	// 2. Resolve operator binary (e.g. ~/.local/bin/<name> -> real versioned binary).
@@ -175,7 +473,7 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 			Name:   name,
 			Status: "missing",
 			Detail: "binary not found in shared dirs or operator PATH",
-		}
+		}, nil
 	}
 	realSrc, err := filepath.EvalSymlinks(src)
 	if err != nil {
@@ -184,24 +482,25 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 				Name:   name,
 				Status: "missing",
 				Detail: "binary not found in shared dirs or operator PATH",
-			}
+			}, nil
 		}
 		return SyncBinItem{
 			Name:       name,
 			Status:     "error",
 			SourcePath: src,
 			Detail:     fmt.Sprintf("resolving symlinks: %v", err),
-		}
+		}, err
 	}
 	srcInfo, err := os.Stat(realSrc)
 	if err != nil || srcInfo.IsDir() {
+		msg := "resolved source is missing or a directory"
 		return SyncBinItem{
 			Name:         name,
 			Status:       "error",
 			SourcePath:   src,
 			ResolvedPath: realSrc,
-			Detail:       "resolved source is missing or a directory",
-		}
+			Detail:       msg,
+		}, errors.New(msg)
 	}
 	srcHash, srcSize, err := sha256File(realSrc)
 	if err != nil {
@@ -211,25 +510,22 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 			SourcePath:   src,
 			ResolvedPath: realSrc,
 			Detail:       fmt.Sprintf("hashing source: %v", err),
-		}
+		}, err
 	}
 
-	destPath := filepath.Join(destDir, name)
 	// 3. Idempotent SHA-256 skip if destPath is already a standalone regular file
-	// (never a symlink!) with matching content and 0755 permissions.
-	if dstInfo, lerr := os.Lstat(destPath); lerr == nil && dstInfo.Mode().IsRegular() && dstInfo.Mode()&os.ModeSymlink == 0 {
-		if dstHash, _, herr := sha256File(destPath); herr == nil && dstHash == srcHash && dstInfo.Mode().Perm() == 0o755 {
-			return SyncBinItem{
-				Name:         name,
-				Status:       "up_to_date",
-				SourcePath:   src,
-				ResolvedPath: realSrc,
-				DestPath:     destPath,
-				SHA256:       srcHash,
-				Bytes:        srcSize,
-				Detail:       "SHA-256 unchanged",
-			}
-		}
+	// (never a symlink!) with matching content, nlink==1, and 0755 root:wheel.
+	if dstHash, _, dstOK, _ := verifyDestExecutable(destPath, asRoot); dstOK && dstHash == srcHash {
+		return SyncBinItem{
+			Name:         name,
+			Status:       "up_to_date",
+			SourcePath:   src,
+			ResolvedPath: realSrc,
+			DestPath:     destPath,
+			SHA256:       srcHash,
+			Bytes:        srcSize,
+			Detail:       "SHA-256 unchanged",
+		}, nil
 	}
 
 	if !apply {
@@ -242,7 +538,7 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 			SHA256:       srcHash,
 			Bytes:        srcSize,
 			Detail:       fmt.Sprintf("copy %s -> %s (0755, root:wheel)", realSrc, destPath),
-		}
+		}, nil
 	}
 
 	if err := atomicCopyExecutable(realSrc, destPath, asRoot); err != nil {
@@ -254,7 +550,7 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 			DestPath:     destPath,
 			SHA256:       srcHash,
 			Detail:       err.Error(),
-		}
+		}, err
 	}
 
 	return SyncBinItem{
@@ -266,7 +562,7 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 		SHA256:       srcHash,
 		Bytes:        srcSize,
 		Detail:       "copied standalone root:wheel 0755 binary",
-	}
+	}, nil
 }
 
 func ensureSharedBinDir(destDir string, asRoot bool) error {
@@ -347,6 +643,10 @@ func atomicCopyExecutable(src, dst string, asRoot bool) error {
 	}
 	if err := os.Rename(tmpPath, dst); err != nil {
 		return err
+	}
+	if dir, derr := os.Open(filepath.Dir(dst)); derr == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
 	}
 	cleanup = false
 	return nil

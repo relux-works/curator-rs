@@ -1,0 +1,1467 @@
+package seatprobe
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/haligward/internal/seatproxy"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	seatOpRecordSchema = "seat-op/v1"
+	maxOpRecordBytes   = 65536
+)
+
+// SeatOperationRecord is the durable non-secret operation record stored outside
+// the seat home at <EffectiveDirs.OpsDir>/<seat>.op.json (0700 dir, 0600 file).
+type SeatOperationRecord struct {
+	SchemaVersion     string           `json:"schema_version"`
+	OperationID       string           `json:"operation_id"`
+	Seat              string           `json:"seat"`
+	ConfigSHA256      string           `json:"config_sha256,omitempty"`
+	Operator          OperatorIdentity `json:"operator"`
+	Dirs              EffectiveDirs    `json:"effective_dirs"`
+	LastVerifiedPhase string           `json:"last_verified_phase"`
+	AccountPreexisted bool             `json:"account_preexisted"`
+	CreatedUID        int              `json:"created_uid,omitempty"`
+	TargetUser        string           `json:"target_user"`
+	TargetHome        string           `json:"target_home"`
+	TargetGroup       string           `json:"target_group,omitempty"`
+	ListenPort        uint16           `json:"listen_port,omitempty"`
+	ReservedProxyDir  string           `json:"reserved_proxy_dir,omitempty"`
+	PendingRetirement bool             `json:"pending_retirement,omitempty"`
+	UpdatedAt         string           `json:"updated_at"`
+}
+
+// PluginVerifyFunc allows cmd/haligward-seat to inject seatplugins.VerifyAll
+// without introducing a seatprobe <-> seatplugins import cycle (HW-SEAT2-007).
+type PluginVerifyFunc func(ctx context.Context, cfg SeatConfig, adm *SeatSandboxAdmission) error
+
+// AccountAttrVerifier checks macOS directory-service attributes (UserShell, IsHidden,
+// locked password, home, IPC group) for a v2 seat account (injectable for tests).
+type AccountAttrVerifier func(ctx context.Context, cfg SeatConfig, acct UserAccount) error
+
+// ApplyOptions configures root `haligward-seat apply --config <seat.json>`.
+type ApplyOptions struct {
+	ConfigPath          string
+	Config              *SeatConfig
+	Dirs                EffectiveDirs
+	AllowedRootPrefixes []string // defaults to []string{"/opt/haligward"}
+	DryRun              bool
+	SkipVerify          bool
+	LiveSmoke           bool
+	RootOnly            bool
+	Timeout             time.Duration
+	Progress            io.Writer
+	Runner              Runner
+	HTTPClient          *http.Client
+	HealthProbe         ProxyHealthProbeFunc
+	Safety              *SafetyContext
+	GetEUID             func() int
+	LookupUserByID      LookupUserByIDFunc
+	LookupGroups        func(username string) ([]uint32, error)
+	OperatorLookPath    func(binary string) string
+	SandboxCheck        func(pid int) (bool, bool, error)
+	PeerIdentity        func(ctx context.Context, path string, expectedUID uint32) (int, error)
+	ListUIDPIDs         func(uid uint32) ([]int, error)
+	ProcessInfo         func(pid int) (ProcessIdentity, error)
+	StatHome            func(string) HomeMeta
+	PathExists          func(string) bool
+	VerifyAccountAttrs  AccountAttrVerifier
+	PluginVerify        PluginVerifyFunc
+	SkipNegativeProbes  bool // tests without root sandbox-exec can skip live kernel probes
+}
+
+// ApplyReport is the structured result of ApplySeatV2.
+type ApplyReport struct {
+	OK                     bool              `json:"ok"`
+	Status                 string            `json:"status"` // dry_run | applied | applied_unverified | unchanged | awaiting_dependency | awaiting_proxy | error
+	Seat                   string            `json:"seat"`
+	User                   string            `json:"user,omitempty"`
+	UID                    int               `json:"uid,omitempty"`
+	OperationID            string            `json:"operation_id,omitempty"`
+	Operator               OperatorIdentity  `json:"operator"`
+	Dirs                   EffectiveDirs     `json:"effective_dirs"`
+	ActiveGenerationDigest string            `json:"active_generation_digest,omitempty"`
+	MissingDependencies    []string          `json:"missing_dependencies,omitempty"`
+	Warnings               []string          `json:"warnings,omitempty"`
+	Hint                   string            `json:"hint,omitempty"`
+	Steps                  []LifecycleStep   `json:"steps,omitempty"`
+	Verify                 *VerifySeatReport `json:"verify,omitempty"`
+	Error                  string            `json:"error,omitempty"`
+	ErrorCode              string            `json:"error_code,omitempty"`
+}
+
+// RemoveOptions configures root 2-phase `haligward-seat remove --seat <name> --confirm`.
+type RemoveOptions struct {
+	Seat           string
+	Confirm        bool
+	DryRun         bool
+	Dirs           EffectiveDirs
+	Timeout        time.Duration
+	Runner         Runner
+	HealthProbe    ProxyHealthProbeFunc
+	Safety         *SafetyContext
+	GetEUID        func() int
+	LookupUserByID LookupUserByIDFunc
+	LookupGroups   func(username string) ([]uint32, error)
+	SandboxCheck   func(pid int) (bool, bool, error)
+	ListUIDPIDs    func(uid uint32) ([]int, error)
+}
+
+// RemoveReport is the structured result of RemoveSeatV2.
+type RemoveReport struct {
+	OK             bool            `json:"ok"`
+	Status         string          `json:"status"` // dry_run | awaiting_proxy_retirement | removed | error
+	Seat           string          `json:"seat"`
+	OperationID    string          `json:"operation_id,omitempty"`
+	Hint           string          `json:"hint,omitempty"`
+	UserDeleteHint string          `json:"user_delete_hint,omitempty"`
+	Steps          []LifecycleStep `json:"steps,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	ErrorCode      string          `json:"error_code,omitempty"`
+}
+
+// Typed result adapters normalizing legacy report failures into *SeatError (HW-SEAT2-007).
+func adaptProvision(rep ProvisionReport, err error) error {
+	if err != nil {
+		return err
+	}
+	if !rep.OK {
+		return newSeatError("provision_failed", ErrorKindRuntime, fallback(rep.Error, "seat provision failed"), nil)
+	}
+	return nil
+}
+
+func adaptSyncBins(rep SyncBinsReport, err error) error {
+	if err != nil {
+		return err
+	}
+	if !rep.OK {
+		return newSeatError(ErrCodeRequiredBinMissing, ErrorKindRuntime, fallback(rep.Error, "sync-bins failed"), nil)
+	}
+	return nil
+}
+
+func adaptRegister(status, sha string, err error) error {
+	if err != nil {
+		return err
+	}
+	if status != "registered" && status != "updated" {
+		return newSeatError("register_failed", ErrorKindRuntime, fmt.Sprintf("unexpected register status %q", status), nil)
+	}
+	if sha == "" {
+		return newSeatError("register_failed", ErrorKindRuntime, "manifest readback digest missing", nil)
+	}
+	return nil
+}
+
+func adaptSeatUp(rep SeatUpResult, err error) error {
+	if err != nil {
+		return err
+	}
+	if !rep.OK {
+		return newSeatError("seat_up_failed", ErrorKindRuntime, fallback(rep.Error, "seat up failed"), nil)
+	}
+	return nil
+}
+
+func adaptSeatDown(rep SeatDownResult, err error) error {
+	if err != nil {
+		return err
+	}
+	if !rep.OK {
+		return newSeatError("seat_down_failed", ErrorKindRuntime, fallback(rep.Error, "seat down failed"), nil)
+	}
+	return nil
+}
+
+func adaptCheckIsolation(rep IsolationReport, err error) error {
+	if err != nil {
+		return err
+	}
+	if !rep.Passed {
+		return newSeatError("isolation_check_failed", ErrorKindRuntime,
+			fmt.Sprintf("isolation check failed with %d error(s)", rep.ErrorCount), nil)
+	}
+	return nil
+}
+
+func opRecordPath(opsDir, seat string) string {
+	return filepath.Join(fallback(opsDir, DefaultOpsDir), seat+".op.json")
+}
+
+func readOpRecord(opsDir, seat string) (SeatOperationRecord, bool, error) {
+	if err := ValidateSeatName(seat); err != nil {
+		return SeatOperationRecord{}, false, err
+	}
+	p := opRecordPath(opsDir, seat)
+	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return SeatOperationRecord{}, false, nil
+		}
+		return SeatOperationRecord{}, false, err
+	}
+	f := os.NewFile(uintptr(fd), p)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return SeatOperationRecord{}, false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 || st.Mode&0o077 != 0 {
+		return SeatOperationRecord{}, false, fmt.Errorf("unsafe operation record %s", p)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxOpRecordBytes+1))
+	if err != nil {
+		return SeatOperationRecord{}, false, err
+	}
+	if len(raw) > maxOpRecordBytes {
+		return SeatOperationRecord{}, false, fmt.Errorf("operation record %s exceeds %d bytes", p, maxOpRecordBytes)
+	}
+	var rec SeatOperationRecord
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil {
+		return SeatOperationRecord{}, false, err
+	}
+	if rec.SchemaVersion != seatOpRecordSchema || rec.Seat != seat {
+		return SeatOperationRecord{}, false, fmt.Errorf("invalid operation record %s", p)
+	}
+	return rec, true, nil
+}
+
+func writeOpRecord(opsDir string, rec SeatOperationRecord, asRoot bool) error {
+	dir := fallback(opsDir, DefaultOpsDir)
+	if err := checkNoSymlinkAncestors(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	if asRoot && os.Geteuid() == 0 {
+		_ = os.Chown(dir, 0, 0)
+	}
+	rec.SchemaVersion = seatOpRecordSchema
+	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return atomicWriteSeatFile(opRecordPath(dir, rec.Seat), raw, 0o600, 0, 0, asRoot)
+}
+
+func removeOpRecord(opsDir, seat string) error {
+	err := os.Remove(opRecordPath(opsDir, seat))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// ComputeActiveGenerationDigest builds the pure content-based generation hash
+// (zero timestamps or random IDs) used for idempotent unchanged detection (R1:29).
+func ComputeActiveGenerationDigest(
+	configSHA256 string,
+	rp ResolvedResourcePolicy,
+	sbplSHA256 string,
+	effectiveProxyConfigSHA256 string,
+	proxyArtifactsSHA256 string,
+	toolingContentSHA256 string,
+	planSHA256 string,
+) string {
+	doc := struct {
+		ConfigSHA256               string                 `json:"config_sha256"`
+		ResourcePolicy             ResolvedResourcePolicy `json:"resource_policy"`
+		SBPLSHA256                 string                 `json:"sbpl_sha256"`
+		EffectiveProxyConfigSHA256 string                 `json:"effective_proxy_config_sha256"`
+		ProxyArtifactsSHA256       string                 `json:"proxy_artifacts_sha256"`
+		ToolingContentSHA256       string                 `json:"tooling_content_sha256"`
+		PlanSHA256                 string                 `json:"plan_sha256"`
+	}{
+		ConfigSHA256:               configSHA256,
+		ResourcePolicy:             rp,
+		SBPLSHA256:                 sbplSHA256,
+		EffectiveProxyConfigSHA256: effectiveProxyConfigSHA256,
+		ProxyArtifactsSHA256:       proxyArtifactsSHA256,
+		ToolingContentSHA256:       toolingContentSHA256,
+		PlanSHA256:                 planSHA256,
+	}
+	raw, _ := json.Marshal(doc)
+	return seatproxy.BytesSHA256(raw)
+}
+
+func defaultVerifyAccountAttrs(ctx context.Context, runner Runner, timeout time.Duration, cfg SeatConfig, acct UserAccount) error {
+	if acct.UID < MinSeatUID {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("seat user %q uid %d < %d", cfg.User, acct.UID, MinSeatUID), nil)
+	}
+	if filepath.Clean(acct.HomeDir) != filepath.Clean(cfg.Home) {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("seat user %q home %q != %q", cfg.User, acct.HomeDir, cfg.Home), nil)
+	}
+	if runner == nil {
+		runner = OSRunner{}
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	readAttr := func(attr string) (string, error) {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		res := runner.Run(cctx, ExecSpec{Binary: "dscl", Args: []string{".", "-read", "/Users/" + cfg.User, attr}})
+		if res.ExitCode != 0 {
+			return "", fmt.Errorf("dscl read %s failed: %s", attr, TruncateExcerpt(res.Stderr+res.Stdout, 200))
+		}
+		return strings.TrimSpace(res.Stdout), nil
+	}
+	shellOut, err := readAttr("UserShell")
+	if err != nil || !strings.Contains(shellOut, "/usr/bin/false") {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("seat user %q UserShell must be /usr/bin/false (got %q)", cfg.User, shellOut), err)
+	}
+	hiddenOut, err := readAttr("IsHidden")
+	if err != nil || !strings.Contains(hiddenOut, "1") {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("seat user %q IsHidden must be 1 (got %q)", cfg.User, hiddenOut), err)
+	}
+	passOut, err := readAttr("Password")
+	if err != nil || !strings.Contains(passOut, "*") {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("seat user %q password must be locked (*) (got %q)", cfg.User, passOut), err)
+	}
+	if cfg.Group != "" {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		res := runner.Run(cctx, ExecSpec{Binary: "dseditgroup", Args: []string{"-o", "checkmember", "-m", cfg.User, cfg.Group}})
+		cancel()
+		if res.ExitCode != 0 {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+				fmt.Sprintf("seat user %q is not a member of IPC group %q", cfg.User, cfg.Group), nil)
+		}
+	}
+	return nil
+}
+
+// reconcileSeatIdentityV2 executes the dedicated v2 OS identity phase (HW-SEAT2-002, R1:12):
+//
+//	creating_account -> account_created (created_uid persisted) -> identity_ready (marker last).
+//
+// Refuses blind adoption if interrupted in creating_account before created_uid was recorded.
+func reconcileSeatIdentityV2(
+	ctx context.Context,
+	pol ResolvedSeatPolicy,
+	opID OperatorIdentity,
+	opRec *SeatOperationRecord,
+	hasOpRec bool,
+	opts ApplyOptions,
+	sctx SafetyContext,
+	steps *[]LifecycleStep,
+) (UserAccount, error) {
+	cfg := pol.Config
+	dirs := pol.Dirs
+	runner := opts.Runner
+	if runner == nil {
+		runner = OSRunner{}
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	lookup := sctx.LookupUser
+	if lookup == nil {
+		lookup = defaultLookupUser
+	}
+
+	acct, err := ValidateSafety(cfg.User, cfg.Home, sctx)
+	if err != nil {
+		return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
+	}
+
+	runCmd := func(name, binary string, args ...string) error {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		res := runner.Run(cctx, ExecSpec{Binary: binary, Args: args})
+		cancel()
+		if res.ExitCode != 0 {
+			detail := TruncateExcerpt(res.Stderr+res.Stdout, 300)
+			*steps = append(*steps, LifecycleStep{Name: name, Status: "failed", Command: append([]string{binary}, args...), Detail: detail})
+			return fmt.Errorf("%s failed (exit=%d): %s", name, res.ExitCode, detail)
+		}
+		*steps = append(*steps, LifecycleStep{Name: name, Status: "applied", Command: append([]string{binary}, args...)})
+		return nil
+	}
+
+	// Ensure group, seats root, and shared run root.
+	if cfg.Group != "" {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		chk := runner.Run(cctx, ExecSpec{Binary: "dseditgroup", Args: []string{"-o", "read", cfg.Group}})
+		cancel()
+		if chk.ExitCode != 0 {
+			if err := runCmd("ensure_group", "dseditgroup", "-o", "create", cfg.Group); err != nil {
+				return UserAccount{}, err
+			}
+		}
+	}
+	seatsParent := filepath.Dir(cfg.Home)
+	if !isUnderDir(cfg.Home, "/Users") {
+		if err := os.MkdirAll(seatsParent, 0o755); err != nil {
+			return UserAccount{}, err
+		}
+		_ = os.Chmod(seatsParent, 0o755)
+		if os.Geteuid() == 0 {
+			_ = os.Chown(seatsParent, 0, 0)
+		}
+	}
+	if err := os.MkdirAll(dirs.RunDir, 0o755); err != nil {
+		return UserAccount{}, err
+	}
+	if os.Geteuid() == 0 && cfg.Group != "" {
+		_ = ensureSharedRunDir(dirs.RunDir, cfg.Group)
+	}
+
+	// Check marker / account existence recovery invariant (R1:12).
+	_, markerErr := VerifySeatMarker(cfg.User, cfg.Home)
+	if acct.Exists {
+		if markerErr != nil {
+			// Account exists without valid marker: allow deterministic resume ONLY
+			// when opRec proves WE created this exact UID in account_created phase!
+			canResume := hasOpRec &&
+				opRec.LastVerifiedPhase == "account_created" &&
+				!opRec.AccountPreexisted &&
+				opRec.CreatedUID > 0 &&
+				opRec.CreatedUID == acct.UID &&
+				opRec.TargetUser == cfg.User &&
+				filepath.Clean(opRec.TargetHome) == filepath.Clean(cfg.Home)
+			if !canResume {
+				return UserAccount{}, newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
+					fmt.Sprintf("OS user %q (uid=%d) exists without valid %s and cannot be safely resumed (phase=%q created_uid=%d)",
+						cfg.User, acct.UID, SeatMarkerFilename, opRec.LastVerifiedPhase, opRec.CreatedUID), markerErr)
+			}
+		}
+		if acct.UID == opID.UID || acct.UID < MinSeatUID {
+			return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("seat user %q has unsafe uid=%d (operator uid=%d)", cfg.User, acct.UID, opID.UID), nil)
+		}
+	} else {
+		// Step 2: Persist creating_account BEFORE calling sysadminctl.
+		opRec.AccountPreexisted = false
+		opRec.LastVerifiedPhase = "creating_account"
+		opRec.TargetUser = cfg.User
+		opRec.TargetHome = cfg.Home
+		opRec.TargetGroup = cfg.Group
+		if err := writeOpRecord(dirs.OpsDir, *opRec, true); err != nil {
+			return UserAccount{}, err
+		}
+
+		ephemeral, rerr := randomHexSecret(32)
+		if rerr != nil {
+			return UserAccount{}, rerr
+		}
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		addRes := runner.Run(cctx, ExecSpec{
+			Binary: "sysadminctl",
+			Args:   []string{"-addUser", cfg.User, "-fullName", cfg.FullName, "-home", cfg.Home, "-shell", "/usr/bin/false", "-password", ephemeral},
+		})
+		cancel()
+		if addRes.ExitCode != 0 {
+			detail := TruncateExcerpt(addRes.Stderr+addRes.Stdout, 300)
+			*steps = append(*steps, LifecycleStep{Name: "ensure_user_v2", Status: "failed", Detail: detail})
+			return UserAccount{}, fmt.Errorf("sysadminctl -addUser %s failed (exit=%d): %s", cfg.User, addRes.ExitCode, detail)
+		}
+		*steps = append(*steps, LifecycleStep{Name: "ensure_user_v2", Status: "applied", Detail: cfg.User})
+
+		// Immediately capture OS-assigned UID and persist account_created!
+		acct = lookup(cfg.User)
+		if !acct.Exists || acct.UID < MinSeatUID || acct.UID == opID.UID {
+			return UserAccount{}, newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindRuntime,
+				fmt.Sprintf("newly created user %q failed UID lookup (exists=%t uid=%d)", cfg.User, acct.Exists, acct.UID), nil)
+		}
+		opRec.CreatedUID = acct.UID
+		opRec.LastVerifiedPhase = "account_created"
+		if err := writeOpRecord(dirs.OpsDir, *opRec, true); err != nil {
+			return UserAccount{}, err
+		}
+
+		if err := runCmd("lock_password_v2", "dscl", ".", "-create", "/Users/"+cfg.User, "Password", "*"); err != nil {
+			return UserAccount{}, err
+		}
+		if err := runCmd("set_shell_false_v2", "dscl", ".", "-create", "/Users/"+cfg.User, "UserShell", "/usr/bin/false"); err != nil {
+			return UserAccount{}, err
+		}
+		if err := runCmd("hide_user_v2", "dscl", ".", "-create", "/Users/"+cfg.User, "IsHidden", "1"); err != nil {
+			return UserAccount{}, err
+		}
+		if cfg.Group != "" {
+			if err := runCmd("add_seat_to_group_v2", "dseditgroup", "-o", "edit", "-a", cfg.User, "-t", "user", cfg.Group); err != nil {
+				return UserAccount{}, err
+			}
+			if opID.Username != "" {
+				if err := runCmd("add_operator_to_group_v2", "dseditgroup", "-o", "edit", "-a", opID.Username, "-t", "user", cfg.Group); err != nil {
+					return UserAccount{}, err
+				}
+			}
+		}
+	}
+
+	// Verify locked/hidden/shell/group invariants before creating directories & marker.
+	attrVerify := opts.VerifyAccountAttrs
+	if attrVerify == nil {
+		attrVerify = func(c context.Context, sc SeatConfig, a UserAccount) error {
+			return defaultVerifyAccountAttrs(c, runner, timeout, sc, a)
+		}
+	}
+	if err := attrVerify(ctx, cfg, acct); err != nil {
+		return UserAccount{}, err
+	}
+
+	// Materialize 0700 home, .tmp, workspace, harness dirs, and distinct proxy/sanctuary run dirs.
+	for _, d := range append([]string{cfg.Home, filepath.Join(cfg.Home, ".tmp"), pol.Runtime.Workspace}, mustHarnessDirs(cfg)...) {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return UserAccount{}, err
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			return UserAccount{}, err
+		}
+		if os.Geteuid() == 0 {
+			if err := os.Chown(d, acct.UID, acct.GID); err != nil {
+				return UserAccount{}, err
+			}
+		}
+	}
+	seatRunBase := filepath.Join(dirs.RunDir, cfg.Seat)
+	proxyRunDir := filepath.Dir(pol.Runtime.ProxyReadyFile)
+	sancRunDir := filepath.Dir(pol.Runtime.Socket)
+	socketGID := lookupGroupGID(pol.Runtime.SocketGroup, acct.GID)
+	if err := os.MkdirAll(seatRunBase, 0o755); err != nil {
+		return UserAccount{}, err
+	}
+	_ = os.Chmod(seatRunBase, 0o755)
+	if os.Geteuid() == 0 {
+		_ = os.Chown(seatRunBase, 0, 0)
+	}
+	if err := os.MkdirAll(proxyRunDir, 0o750); err != nil {
+		return UserAccount{}, err
+	}
+	_ = os.Chmod(proxyRunDir, 0o750)
+	if os.Geteuid() == 0 {
+		_ = os.Chown(proxyRunDir, opID.UID, socketGID)
+	}
+	if err := os.MkdirAll(sancRunDir, 0o770); err != nil {
+		return UserAccount{}, err
+	}
+	_ = os.Chmod(sancRunDir, 0o770)
+	if os.Geteuid() == 0 {
+		_ = os.Chown(sancRunDir, acct.UID, socketGID)
+	}
+
+	// Publish root-owned 0644 .haligward-seat.json marker LAST (skipping rewrite if valid).
+	if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
+		marker := SeatMarker{
+			Version:   SeatMarkerSchemaVersion,
+			User:      cfg.User,
+			Home:      cfg.Home,
+			Group:     cfg.Group,
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			CreatedBy: opID.Username,
+		}
+		if err := writeSeatMarkerFile(MarkerPath(cfg.Home), marker); err != nil {
+			return UserAccount{}, err
+		}
+		*steps = append(*steps, LifecycleStep{Name: "write_seat_marker_v2", Status: "applied", Detail: MarkerPath(cfg.Home)})
+	}
+	opRec.CreatedUID = acct.UID
+	opRec.LastVerifiedPhase = "identity_ready"
+	if err := writeOpRecord(dirs.OpsDir, *opRec, true); err != nil {
+		return UserAccount{}, err
+	}
+	return acct, nil
+}
+
+func mustHarnessDirs(cfg SeatConfig) []string {
+	dirs, err := SeatHarnessDirs(cfg.Home, cfg.Harnesses)
+	if err != nil {
+		return nil
+	}
+	return dirs
+}
+
+func lookupGroupGID(name string, fallbackGID int) int {
+	if strings.TrimSpace(name) == "" {
+		return fallbackGID
+	}
+	g, err := user.LookupGroup(strings.TrimSpace(name))
+	if err != nil {
+		return fallbackGID
+	}
+	id, err := strconv.Atoi(g.Gid)
+	if err != nil {
+		return fallbackGID
+	}
+	return id
+}
+
+func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, allowedRoots []string) error {
+	if len(allowedRoots) == 0 {
+		allowedRoots = []string{"/opt/haligward"}
+	}
+	checks := []struct {
+		field, path string
+	}{
+		{"registry_dir", pol.Dirs.RegistryDir},
+		{"sandbox_dir", pol.Dirs.SandboxDir},
+		{"shared_bin_dir", pol.Dirs.SharedBinDir},
+		{"run_dir", pol.Dirs.RunDir},
+		{"lock_dir", pol.Dirs.LockDir},
+		{"ops_dir", pol.Dirs.OpsDir},
+		{"claims_dir", pol.Dirs.ClaimsDir},
+		{"seat.home", pol.Config.Home},
+		{"runtime.socket", pol.ResolvedHostSocket},
+		{"runtime.sanctuary_home", pol.ResolvedSanctuaryHome},
+		{"runtime.workspace", pol.Runtime.Workspace},
+		{"runtime.proxy_ready_file", pol.Runtime.ProxyReadyFile},
+	}
+	for _, c := range checks {
+		if err := ValidateRootDestinationPath(c.field, c.path, opID.HomeDir, allowedRoots); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ApplySeatV2 executes the declarative seat-config/v2 root convergence orchestrator
+// (HW-SEAT2-001..009): pure zero-write preflight -> single-lock convergence ->
+// resumable awaiting_dependency / awaiting_proxy (rc=3) -> controlled replacement ->
+// lock-held extended verify inside upLocked's rollback boundary.
+func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	euidFn := opts.GetEUID
+	if euidFn == nil {
+		euidFn = os.Geteuid
+	}
+	euid := euidFn()
+	fail := func(rep ApplyReport, err error) (ApplyReport, error) {
+		rep.OK = false
+		if rep.Status == "" {
+			rep.Status = "error"
+		}
+		rep.Error = err.Error()
+		var se *SeatError
+		if errors.As(err, &se) {
+			rep.ErrorCode = se.Code
+		}
+		var we *WaitingError
+		if errors.As(err, &we) {
+			rep.Status = we.Status
+			rep.ErrorCode = we.Code
+			rep.MissingDependencies = we.MissingDependencies
+			rep.Hint = we.Hint
+		}
+		return rep, err
+	}
+
+	if !opts.DryRun && euid != 0 {
+		return fail(ApplyReport{}, newSeatError(ErrCodeRootRequired, ErrorKindUsage,
+			"apply requires root (run via sudo haligward-seat apply --config <seat.json>)", nil))
+	}
+
+	// Stage 0: Pure zero-mutation preflight (ZERO locks, ZERO disk writes).
+	var rawConfig []byte
+	var cfg SeatConfig
+	var err error
+	if opts.Config != nil {
+		cfg = *opts.Config
+		rawConfig, err = json.Marshal(cfg)
+		if err != nil {
+			return fail(ApplyReport{}, err)
+		}
+	} else {
+		if strings.TrimSpace(opts.ConfigPath) == "" {
+			return fail(ApplyReport{}, newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, "apply requires --config <seat.json>", nil))
+		}
+		rawConfig, err = os.ReadFile(opts.ConfigPath)
+		if err != nil {
+			return fail(ApplyReport{}, newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, fmt.Sprintf("reading %s: %v", opts.ConfigPath, err), err))
+		}
+		cfg, err = DecodeSeatConfig(rawConfig, MaxRegistryManifestBytes)
+		if err != nil {
+			return fail(ApplyReport{}, err)
+		}
+	}
+	if !cfg.IsV2() {
+		return fail(ApplyReport{Seat: cfg.Seat}, newSeatError(ErrCodeUnsupportedVersion, ErrorKindUsage,
+			fmt.Sprintf("apply requires %s (got %q)", SeatConfigSchemaVersionV2, cfg.Version), nil))
+	}
+	configSHA256 := seatproxy.BytesSHA256(rawConfig)
+
+	sctx := defaultSafetyContext()
+	if opts.Safety != nil {
+		sctx = *opts.Safety
+	}
+	if sctx.LookupUser == nil {
+		sctx.LookupUser = defaultLookupUser
+	}
+	var opID OperatorIdentity
+	if euid == 0 {
+		sudoUID := os.Getenv("SUDO_UID")
+		sudoUser := sctx.SudoUser
+		if sudoUser == "" {
+			sudoUser = os.Getenv("SUDO_USER")
+		}
+		opID, err = ResolveOperatorIdentityForRoot(cfg, sudoUID, sudoUser, sctx.LookupUser, opts.LookupUserByID)
+	} else {
+		opID, err = ResolveOperatorIdentityForOperator(cfg, euid, opts.LookupUserByID)
+	}
+	if err != nil {
+		return fail(ApplyReport{Seat: cfg.Seat}, err)
+	}
+	sctx.OperatorHome = opID.HomeDir
+	if sctx.SudoUser == "" {
+		sctx.SudoUser = opID.Username
+	}
+	if err := cfg.Validate(sctx); err != nil {
+		return fail(ApplyReport{Seat: cfg.Seat, Operator: opID}, err)
+	}
+
+	dirs := DefaultEffectiveDirs(opts.Dirs)
+	pol, err := resolveSeatPolicy(cfg, dirs, &opID)
+	if err != nil {
+		return fail(ApplyReport{Seat: cfg.Seat, Operator: opID, Dirs: dirs}, err)
+	}
+	if err := validateAllRootDestinations(pol, opID, opts.AllowedRootPrefixes); err != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
+	}
+	if _, err := ValidateSerializedManifestSize(pol.Config); err != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
+	}
+	if _, err := PrepareToolingPlan(pol.Config, opID, 0); err != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
+	}
+	if len(pol.Runtime.Command) == 0 {
+		if _, exists, perr := sha256RegularNoFollow(pol.ResolvedPlanFile); perr != nil || !exists {
+			return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
+				newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+					fmt.Sprintf("runtime.command omitted and no existing plan.json at %s", pol.ResolvedPlanFile), perr))
+		}
+	}
+
+	a := newManifestAccess(euid, &sctx)
+	if err := checkPolicyCrossSeatCollisions(pol, dirs, a, euid == 0); err != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
+	}
+	if claim, exists, cerr := readPendingClaim(dirs.ClaimsDir, pol.Config.Seat); cerr == nil && exists && claim.PendingRetirement {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
+			newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
+				fmt.Sprintf("seat %q has pending retirement (operation %s); complete proxy-remove and remove first", pol.Config.Seat, claim.OperationID), nil))
+	}
+
+	rep := ApplyReport{
+		OK:       true,
+		Seat:     pol.Config.Seat,
+		User:     pol.Config.User,
+		Operator: opID,
+		Dirs:     dirs,
+	}
+
+	if opts.DryRun {
+		rep.Status = "dry_run"
+		rep.Steps = []LifecycleStep{
+			{Name: "preflight", Status: "planned", Detail: fmt.Sprintf("seat-config/v2 validated (port=%d, endpoints=%d)", pol.EffectiveProxyPort, len(pol.ExternalUnixEndpoints))},
+			{Name: "sync_bins", Status: "planned", Detail: dirs.SharedBinDir},
+			{Name: "reconcile_identity_v2", Status: "planned", Detail: fmt.Sprintf("user=%s shell=/usr/bin/false hidden=1", pol.Config.User)},
+			{Name: "publish_claim", Status: "planned", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)},
+			{Name: "verify_proxy_convergence", Status: "planned", Detail: pol.Runtime.ProxyReadyFile},
+			{Name: "materialize_tooling_and_plan", Status: "planned", Detail: pol.ResolvedPlanFile},
+			{Name: "register_and_up", Status: "planned", Detail: pol.ResolvedHostSocket},
+		}
+		return rep, nil
+	}
+
+	// Stage 1+: Acquire Level-1 <seat>.lock (single lock held across full convergence!).
+	lifeLock, err := lockSeatLifecycle(ctx, dirs.LockDir, pol.Config.Seat, opts.Timeout)
+	if err != nil {
+		return fail(rep, err)
+	}
+	defer lifeLock.Close()
+
+	// Re-verify --config SHA-256 preimage after acquiring lock (HW-SEAT2-007).
+	if opts.ConfigPath != "" {
+		rawNow, rerr := os.ReadFile(opts.ConfigPath)
+		if rerr != nil {
+			return fail(rep, rerr)
+		}
+		if seatproxy.BytesSHA256(rawNow) != configSHA256 {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("config file %s changed concurrently during apply", opts.ConfigPath), nil))
+		}
+	}
+
+	// Read & validate durable .ops/<seat>.op.json (OperatorIdentity + EffectiveDirs + retirement guard).
+	opRec, hasOpRec, err := readOpRecord(dirs.OpsDir, pol.Config.Seat)
+	if err != nil {
+		return fail(rep, err)
+	}
+	if hasOpRec {
+		if opRec.PendingRetirement {
+			return fail(rep, newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
+				fmt.Sprintf("seat %q has pending retirement (operation %s)", pol.Config.Seat, opRec.OperationID), nil))
+		}
+		if opRec.Operator.UID != opID.UID || opRec.Operator.Username != opID.Username || opRec.Operator.HomeDir != opID.HomeDir {
+			return fail(rep, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("operator identity drift: persisted %s (uid=%d) != current %s (uid=%d)",
+					opRec.Operator.Username, opRec.Operator.UID, opID.Username, opID.UID), nil))
+		}
+		if opRec.Dirs != dirs {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				"effective_dirs override disagrees with persisted operation record", nil))
+		}
+	} else {
+		opIDHex, gerr := randomHexSecret(12)
+		if gerr != nil {
+			return fail(rep, gerr)
+		}
+		opRec = SeatOperationRecord{
+			SchemaVersion:     seatOpRecordSchema,
+			OperationID:       "op-" + opIDHex,
+			Seat:              pol.Config.Seat,
+			Operator:          opID,
+			Dirs:              dirs,
+			LastVerifiedPhase: "preflight",
+			TargetUser:        pol.Config.User,
+			TargetHome:        pol.Config.Home,
+			TargetGroup:       pol.Config.Group,
+		}
+	}
+	opRec.ConfigSHA256 = configSHA256
+	opRec.ListenPort = pol.EffectiveProxyPort
+	opRec.ReservedProxyDir = pol.ReservedProxyDir
+	rep.OperationID = opRec.OperationID
+
+	// Stage 2: SyncBins ONCE explicitly under Level-2 .bins.lock (never silently unpinned in v2).
+	var reqBins []SharedBinSpec
+	var approvedDigests map[string]string
+	if pol.Config.Tooling != nil {
+		reqBins = pol.Config.Tooling.SharedBins
+		approvedDigests = pol.Config.Tooling.ApprovedPlatformDigests
+	}
+	syncRep, serr := SyncBins(SyncBinsOptions{
+		Harnesses:               pol.Config.Harnesses,
+		DestDir:                 dirs.SharedBinDir,
+		OperatorHome:            opID.HomeDir,
+		Apply:                   true,
+		GetEUID:                 euidFn,
+		OperatorLookPath:        opts.OperatorLookPath,
+		RequiredBins:            reqBins,
+		ApprovedPlatformDigests: approvedDigests,
+		RequireDestOnly:         true,
+		LockDir:                 dirs.LockDir,
+	})
+	if err := adaptSyncBins(syncRep, serr); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "sync_bins", Status: "applied", Detail: dirs.SharedBinDir})
+
+	// Stage 3: Dedicated v2 OS identity reconciliation.
+	acct, err := reconcileSeatIdentityV2(ctx, pol, opID, &opRec, hasOpRec, opts, sctx, &rep.Steps)
+	if err != nil {
+		return fail(rep, err)
+	}
+	rep.UID = acct.UID
+
+	// Stage 4: Publish operator-readable pending claim under Level-2 <registryDir>/.registry.lock
+	// BEFORE checking external dependencies or proxy convergence.
+	regOwner := euid
+	if euid == 0 && !opts.RootOnly && a.sudo >= MinSeatUID {
+		regOwner = a.sudo
+	}
+	regLock, err := lockRegistryDir(ctx, dirs.RegistryDir, a, true, regOwner, opts.Timeout)
+	if err != nil {
+		return fail(rep, err)
+	}
+	collErr := checkPolicyCrossSeatCollisions(pol, dirs, a, true)
+	if collErr == nil {
+		claim := buildClaimFromPolicy(pol, opID, opRec.OperationID, false)
+		collErr = writePendingClaim(dirs.ClaimsDir, claim, true)
+	}
+	regLock.Close()
+	if collErr != nil {
+		return fail(rep, collErr)
+	}
+	opRec.LastVerifiedPhase = "claim_published"
+	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "publish_claim", Status: "applied", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)})
+
+	// Stage 5: Check external Unix socket dependencies exist as S_IFSOCK (exit 3 awaiting_dependency).
+	var missingDeps []string
+	for _, ep := range pol.Config.UnixSocketEndpoints {
+		p := canonicalizeDarwinPrefix(filepath.Clean(ep.Path))
+		info, lerr := os.Lstat(p)
+		if lerr != nil || info.Mode().Type() != os.ModeSocket {
+			missingDeps = append(missingDeps, fmt.Sprintf("%s (%s)", ep.Name, ep.Path))
+		}
+	}
+	if len(missingDeps) > 0 {
+		we := &WaitingError{
+			Code:                ErrCodeAwaitingDependency,
+			Status:              "awaiting_dependency",
+			Seat:                pol.Config.Seat,
+			SeatUID:             acct.UID,
+			OperationID:         opRec.OperationID,
+			MissingDependencies: missingDeps,
+			Detail:              fmt.Sprintf("external Unix socket endpoint(s) missing: %s", strings.Join(missingDeps, ", ")),
+			Hint:                fmt.Sprintf("start external endpoint service(s) for seat uid=%d, then re-run: sudo haligward-seat apply --config %s", acct.UID, fallback(opts.ConfigPath, "<seat.json>")),
+		}
+		return fail(rep, we)
+	}
+
+	// Stage 6: Verify operator-owned proxy convergence (exit 3 awaiting_proxy).
+	_, _, desiredPolicySHA256, err := BuildDesiredProxyPolicy(pol.Config, opID.HomeDir)
+	if err != nil {
+		return fail(rep, err)
+	}
+	probeFn := opts.HealthProbe
+	if probeFn == nil {
+		probeFn = DefaultProxyHealthProbe
+	}
+	receipt, _, perr := ReadAndVerifyProxyConvergence(ctx, pol, opID, acct.UID, desiredPolicySHA256, probeFn)
+	if perr != nil {
+		we := &WaitingError{
+			Code:        ErrCodeAwaitingProxy,
+			Status:      "awaiting_proxy",
+			Seat:        pol.Config.Seat,
+			SeatUID:     acct.UID,
+			OperationID: opRec.OperationID,
+			Detail:      perr.Error(),
+			Hint:        fmt.Sprintf("run as operator (%s): haligward-seat proxy-apply --config %s", opID.Username, fallback(opts.ConfigPath, "<seat.json>")),
+		}
+		return fail(rep, we)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "proxy_converged", Status: "applied", Detail: fmt.Sprintf("instance=%s", receipt.InstanceID)})
+
+	// Stage 7: Prepare tooling plan (now with real seatUID), ResolvedEnv, SBPL, and content digest.
+	toolingPlan, err := PrepareToolingPlan(pol.Config, opID, acct.UID)
+	if err != nil {
+		return fail(rep, err)
+	}
+	seatProxyDir := filepath.Join(pol.Config.Home, seatProxyArtifactsRelDir)
+	profileEnvMap := make(map[string]map[string]string, len(receipt.Profiles))
+	for pname, psum := range receipt.Profiles {
+		if len(psum.SeatEnv) > 0 {
+			profileEnvMap[pname] = psum.SeatEnv
+		}
+	}
+	resolvedEnv, err := ResolveSeatEnvV2(pol, seatProxyDir, receipt.CapabilityEnv, profileEnvMap)
+	if err != nil {
+		return fail(rep, err)
+	}
+	expectedPlanSHA, err := ComputeExpectedPlanSHA256(pol, resolvedEnv)
+	if err != nil {
+		return fail(rep, err)
+	}
+	fw := seatfirewall.NewMacOSSeatbeltBackend()
+	family := proxyLoopbackFamily(receipt.ListenAddr)
+	fwPol := seatfirewall.Policy{
+		SeatName:            pol.Config.Seat,
+		Execution:           pol.Runtime.Execution,
+		SeatUID:             uint32(acct.UID),
+		OperatorUID:         uint32(opID.UID),
+		SudoUID:             uint32(max(0, a.sudo)),
+		ProxyPort:           pol.EffectiveProxyPort,
+		ProxyLoopbackFamily: family,
+		UnixSocketDirs:      pol.SeatUnixSocketDirs,
+		UnixSocketEndpoints: pol.ExternalUnixEndpoints,
+	}
+	sbPlan, err := fw.Plan(fwPol)
+	if err != nil {
+		return fail(rep, err)
+	}
+	desiredDigest := ComputeActiveGenerationDigest(
+		configSHA256,
+		pol.ResourcePolicy,
+		sha256Hex(sbPlan.Rules),
+		receipt.EffectiveConfigSHA256,
+		receipt.ArtifactsSHA256,
+		toolingPlan.ContentDigest,
+		expectedPlanSHA,
+	)
+	rep.ActiveGenerationDigest = desiredDigest
+
+	eng := newSeatEngine(&sctx, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, opts.PeerIdentity, opts.ListUIDPIDs, opts.ProcessInfo)
+	prevState, prevStateErr := readSeatLaunchState(lifeLock.dir, pol.Config.Seat)
+
+	// Fast-path unchanged check (R1:29): requires Verified==true, matching ActiveGenerationDigest,
+	// healthy live status, AND verified on-disk managed files + proxy artifacts!
+	if !opts.SkipVerify && prevStateErr == nil && prevState.Verified && prevState.ActiveGenerationDigest == desiredDigest {
+		invOK := VerifyManagedInventory(pol.Config.Home, toolingPlan) == nil
+		artOK := VerifySeatProxyArtifacts(pol.Config.Home, receipt.Artifacts, receipt.CABundleSHA256) == nil
+		if invOK && artOK {
+			regMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+			var stRes SeatStatusResult
+			stOpts := SeatStatusOptions{
+				Seat:               pol.Config.Seat,
+				RegistryDir:        dirs.RegistryDir,
+				SandboxDir:         dirs.SandboxDir,
+				LockDir:            dirs.LockDir,
+				ClaimsDir:          dirs.ClaimsDir,
+				SharedBinDir:       dirs.SharedBinDir,
+				AllowedOperatorUID: opID.UID,
+				HTTPClient:         opts.HTTPClient,
+			}
+			if stErr := eng.status(ctx, regMan, stOpts, &stRes); stErr == nil && stRes.Proxy.Healthy && stRes.Sanctuary.Alive && stRes.Sandbox.Status == "active" {
+				_ = removePendingClaim(dirs.ClaimsDir, pol.Config.Seat)
+				opRec.LastVerifiedPhase = "active"
+				_ = writeOpRecord(dirs.OpsDir, opRec, true)
+				rep.Status = "unchanged"
+				rep.Steps = append(rep.Steps, LifecycleStep{Name: "unchanged_fast_path", Status: "skipped", Detail: "verified active generation and on-disk files unchanged"})
+				return rep, nil
+			}
+		}
+	}
+
+	// Stage 8: Copy public proxy artifacts + post-copy /healthz recheck (closes copy TOCTOU).
+	sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
+	if err := SyncSeatProxyArtifacts(pol.Config.Home, sourceEnvDir, opID.UID, acct.UID, acct.GID, receipt.Artifacts, receipt.CABundleSHA256, true); err != nil {
+		return fail(rep, err)
+	}
+	postProbe, postErr := probeFn(ctx, pol.EffectiveProxyPort)
+	if postErr != nil || !postProbe.OK || postProbe.InstanceID != receipt.InstanceID || postProbe.ArtifactsSHA256 != receipt.ArtifactsSHA256 {
+		return fail(rep, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			"proxy rotated or became unhealthy during artifact copy; re-run apply", postErr))
+	}
+
+	// Materialize managed skills/AGENTS.md, workspace+plan.json, and .zshenv blocks.
+	toolRes, err := ApplyToolingPlan(pol.Config.Home, acct.UID, acct.GID, toolingPlan, true)
+	if err != nil {
+		return fail(rep, err)
+	}
+	rep.Warnings = append(rep.Warnings, toolRes.Warnings...)
+	if _, err := EnsureSeatWorkspaceAndPlan(pol, acct.UID, acct.GID, resolvedEnv, true); err != nil {
+		return fail(rep, err)
+	}
+	if _, err := UpsertSeatZshenv(pol.Config.Home); err != nil {
+		return fail(rep, err)
+	}
+	if os.Geteuid() == 0 {
+		_ = os.Chown(filepath.Join(pol.Config.Home, ".zshenv"), acct.UID, acct.GID)
+	}
+	if _, err := UpsertSeatZshenvEnv(pol.Config.Home, resolvedEnv, acct.UID, acct.GID, true); err != nil {
+		return fail(rep, err)
+	}
+	opRec.LastVerifiedPhase = "materialized"
+	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "materialize", Status: "applied", Detail: fmt.Sprintf("written=%d removed=%d", len(toolRes.Written), len(toolRes.Removed))})
+
+	// Stage 9: Controlled replacement if prior generation/crash state exists.
+	if prevStateErr == nil && (prevState.HostPID > 0 || prevState.LaunchAttempted) {
+		prevMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+		if loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess); lerr == nil && len(loaded) == 1 {
+			prevMan = loaded[0]
+		}
+		var downRes SeatDownResult
+		downOpts := SeatDownOptions{
+			Seat:         pol.Config.Seat,
+			RegistryDir:  dirs.RegistryDir,
+			SandboxDir:   dirs.SandboxDir,
+			LockDir:      dirs.LockDir,
+			ClaimsDir:    dirs.ClaimsDir,
+			SharedBinDir: dirs.SharedBinDir,
+			Timeout:      opts.Timeout,
+			Runner:       opts.Runner,
+			Safety:       &sctx,
+			GetEUID:      euidFn,
+			LookupGroups: opts.LookupGroups,
+			SandboxCheck: opts.SandboxCheck,
+			ListUIDPIDs:  opts.ListUIDPIDs,
+		}
+		dErr := eng.downLocked(ctx, prevMan, downOpts, lifeLock, &downRes)
+		downRes.OK = dErr == nil
+		if dErr != nil {
+			downRes.Error = dErr.Error()
+		}
+		if err := adaptSeatDown(downRes, dErr); err != nil {
+			return fail(rep, err)
+		}
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "controlled_replacement_down", Status: "applied", Detail: "stopped prior generation"})
+	}
+
+	// Stage 10: Register manifest under Level-2 .registry.lock (with readback digest verification).
+	regStatus, regSHA, rerr := registerLocked(ctx, pol, dirs, RegisterOptions{
+		RegistryDir:  dirs.RegistryDir,
+		SharedBinDir: dirs.SharedBinDir,
+		ClaimsDir:    dirs.ClaimsDir,
+		Force:        true,
+		RootOnly:     opts.RootOnly,
+		Safety:       &sctx,
+		GetEUID:      euidFn,
+	}, a)
+	if err := adaptRegister(regStatus, regSHA, rerr); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "register", Status: "applied", Detail: fmt.Sprintf("%s sha256=%s", regStatus, regSHA[:12])})
+
+	// Stage 11: Activate via upLocked with extended verify INSIDE rollbackNew boundary!
+	man := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+	var verifyRep *VerifySeatReport
+	upOpts := SeatUpOptions{
+		Seat:                   pol.Config.Seat,
+		RegistryDir:            dirs.RegistryDir,
+		SandboxDir:             dirs.SandboxDir,
+		LockDir:                dirs.LockDir,
+		ClaimsDir:              dirs.ClaimsDir,
+		SharedBinDir:           dirs.SharedBinDir,
+		Verify:                 !opts.SkipVerify,
+		SkipVerifyPromote:      opts.SkipVerify,
+		AllowedOperatorUID:     opID.UID,
+		ResolvedEnv:            resolvedEnv,
+		ActiveGenerationDigest: desiredDigest,
+		Timeout:                opts.Timeout,
+		Runner:                 opts.Runner,
+		HTTPClient:             opts.HTTPClient,
+		Safety:                 &sctx,
+		GetEUID:                euidFn,
+		LookupGroups:           opts.LookupGroups,
+		SandboxCheck:           opts.SandboxCheck,
+		PeerIdentity:           opts.PeerIdentity,
+		ListUIDPIDs:            opts.ListUIDPIDs,
+		ProcessInfo:            opts.ProcessInfo,
+	}
+	if !opts.SkipVerify {
+		upOpts.VerifyLockedHook = func(vctx context.Context) error {
+			vr, verr := verifySeatLocked(vctx, pol, opID, acct, lifeLock.dir, VerifySeatOptions{
+				Seat:               pol.Config.Seat,
+				Dirs:               dirs,
+				LiveSmoke:          opts.LiveSmoke,
+				Timeout:            opts.Timeout,
+				Runner:             opts.Runner,
+				HTTPClient:         opts.HTTPClient,
+				HealthProbe:        probeFn,
+				Safety:             &sctx,
+				GetEUID:            euidFn,
+				LookupUserByID:     opts.LookupUserByID,
+				LookupGroups:       opts.LookupGroups,
+				SandboxCheck:       opts.SandboxCheck,
+				PeerIdentity:       opts.PeerIdentity,
+				ListUIDPIDs:        opts.ListUIDPIDs,
+				ProcessInfo:        opts.ProcessInfo,
+				StatHome:           opts.StatHome,
+				PathExists:         opts.PathExists,
+				PluginVerify:       opts.PluginVerify,
+				SkipNegativeProbes: opts.SkipNegativeProbes,
+			}, &toolingPlan, receipt)
+			verifyRep = &vr
+			return verr
+		}
+	}
+	var upRes SeatUpResult
+	uErr := eng.upLocked(ctx, man, upOpts, lifeLock, &upRes)
+	upRes.OK = uErr == nil
+	if uErr != nil {
+		upRes.Error = uErr.Error()
+	}
+	rep.Verify = verifyRep
+	if err := adaptSeatUp(upRes, uErr); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "up_locked", Status: "applied", Detail: pol.ResolvedHostSocket})
+
+	// Clear pending claim and mark active.
+	_ = removePendingClaim(dirs.ClaimsDir, pol.Config.Seat)
+	opRec.LastVerifiedPhase = "active"
+	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
+		return fail(rep, err)
+	}
+	if opts.SkipVerify {
+		rep.Status = "applied_unverified"
+	} else {
+		rep.Status = "applied"
+	}
+	return rep, nil
+}
+
+// RemoveSeatV2 executes strict operation-bound 2-phase teardown (HW-SEAT2-008):
+// Phase A stops runtime + marks pending_retirement + waits (exit 3) for operator
+// proxy-remove retired.json + unreachable /healthz; Phase B unregisters and cleans
+// claims/ops while preserving /opt/haligward/bin and OS user hw-*.
+func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	euidFn := opts.GetEUID
+	if euidFn == nil {
+		euidFn = os.Geteuid
+	}
+	euid := euidFn()
+	fail := func(rep RemoveReport, err error) (RemoveReport, error) {
+		rep.OK = false
+		if rep.Status == "" {
+			rep.Status = "error"
+		}
+		rep.Error = err.Error()
+		var se *SeatError
+		if errors.As(err, &se) {
+			rep.ErrorCode = se.Code
+		}
+		var we *WaitingError
+		if errors.As(err, &we) {
+			rep.Status = we.Status
+			rep.ErrorCode = we.Code
+			rep.OperationID = we.OperationID
+			rep.Hint = we.Hint
+		}
+		return rep, err
+	}
+
+	if err := ValidateSeatName(opts.Seat); err != nil {
+		return fail(RemoveReport{Seat: opts.Seat}, newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, err.Error(), err))
+	}
+	if !opts.DryRun && euid != 0 {
+		return fail(RemoveReport{Seat: opts.Seat}, newSeatError(ErrCodeRootRequired, ErrorKindUsage,
+			"remove requires root (run via sudo haligward-seat remove --seat <name> --confirm)", nil))
+	}
+	if !opts.DryRun && !opts.Confirm {
+		return fail(RemoveReport{Seat: opts.Seat}, newSeatError(ErrCodeConfirmationRequired, ErrorKindUsage,
+			"remove is destructive and requires --confirm", nil))
+	}
+
+	dirs := DefaultEffectiveDirs(opts.Dirs)
+	rep := RemoveReport{
+		OK:             true,
+		Seat:           opts.Seat,
+		UserDeleteHint: fmt.Sprintf("sudo haligward-seat delete --seat %s --apply", opts.Seat),
+	}
+	if opts.DryRun {
+		rep.Status = "dry_run"
+		rep.Steps = []LifecycleStep{
+			{Name: "phase_a_stop_runtime", Status: "planned", Detail: "stop Sanctuary, remove .sb, verify zero seat PIDs, mark pending_retirement"},
+			{Name: "operator_proxy_remove", Status: "planned", Detail: fmt.Sprintf("haligward-seat proxy-remove --seat %s --confirm", opts.Seat)},
+			{Name: "phase_b_unregister", Status: "planned", Detail: "verify retired.json + unreachable /healthz, remove manifest, claim, and .ops (preserving /opt/haligward/bin and OS user)"},
+		}
+		return rep, nil
+	}
+
+	lifeLock, err := lockSeatLifecycle(ctx, dirs.LockDir, opts.Seat, opts.Timeout)
+	if err != nil {
+		return fail(rep, err)
+	}
+	defer lifeLock.Close()
+
+	sctx := defaultSafetyContext()
+	if opts.Safety != nil {
+		sctx = *opts.Safety
+	}
+	if sctx.LookupUser == nil {
+		sctx.LookupUser = defaultLookupUser
+	}
+	a := newManifestAccess(euid, &sctx)
+	eng := newSeatEngine(&sctx, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, nil, opts.ListUIDPIDs, nil)
+
+	opRec, hasOpRec, err := readOpRecord(dirs.OpsDir, opts.Seat)
+	if err != nil {
+		return fail(rep, err)
+	}
+	claim, hasClaim, err := readPendingClaim(dirs.ClaimsDir, opts.Seat)
+	if err != nil {
+		return fail(rep, err)
+	}
+	var regMan *registeredManifest
+	if loaded, lerr := resolveTargetManifests(opts.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, a); lerr == nil && len(loaded) == 1 {
+		regMan = &loaded[0]
+	} else if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+		return fail(rep, lerr)
+	}
+
+	// Determine operation ID, operator UID, proxy port, and proxy run dir.
+	opIDStr := ""
+	if hasOpRec && opRec.PendingRetirement && opRec.OperationID != "" {
+		opIDStr = opRec.OperationID
+	} else if hasClaim && claim.PendingRetirement && claim.OperationID != "" {
+		opIDStr = claim.OperationID
+	} else {
+		hexID, gerr := randomHexSecret(12)
+		if gerr != nil {
+			return fail(rep, gerr)
+		}
+		opIDStr = "retire-" + hexID
+	}
+	rep.OperationID = opIDStr
+
+	var opUID int
+	var listenPort uint16
+	proxyRunDir := filepath.Join(dirs.RunDir, opts.Seat, "proxy")
+	sancRunDir := filepath.Join(dirs.RunDir, opts.Seat, "sanctuary")
+	if hasOpRec {
+		opUID = opRec.Operator.UID
+		if opRec.ListenPort > 0 {
+			listenPort = opRec.ListenPort
+		}
+		if opRec.ReservedProxyDir != "" {
+			proxyRunDir = opRec.ReservedProxyDir
+		}
+	}
+	if hasClaim {
+		if opUID == 0 {
+			opUID = claim.OperatorUID
+		}
+		if listenPort == 0 {
+			listenPort = claim.ListenPort
+		}
+		if claim.ReservedProxyDir != "" {
+			proxyRunDir = claim.ReservedProxyDir
+		}
+	}
+	if regMan != nil && regMan.cfg.IsV2() && regMan.cfg.Proxy != nil {
+		if listenPort == 0 {
+			listenPort = regMan.cfg.Proxy.ListenPort
+		}
+		if regMan.cfg.Runtime != nil {
+			if regMan.cfg.Runtime.ProxyReadyFile != "" {
+				proxyRunDir = filepath.Dir(regMan.cfg.Runtime.ProxyReadyFile)
+			}
+			if regMan.cfg.Runtime.Socket != "" {
+				sancRunDir = filepath.Dir(regMan.cfg.Runtime.Socket)
+			}
+		}
+		if opUID == 0 {
+			if resolvedOp, rerr := ResolveOperatorIdentityForRoot(regMan.cfg, os.Getenv("SUDO_UID"), fallback(sctx.SudoUser, os.Getenv("SUDO_USER")), sctx.LookupUser, opts.LookupUserByID); rerr == nil {
+				opUID = resolvedOp.UID
+			}
+		}
+	}
+
+	// Mark pending_retirement on .ops and claim before stopping runtime (blocks concurrent Apply/SeatUp).
+	if hasOpRec {
+		opRec.OperationID = opIDStr
+		opRec.PendingRetirement = true
+		opRec.LastVerifiedPhase = "retiring"
+		if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
+			return fail(rep, err)
+		}
+	}
+	if hasClaim || (regMan != nil && regMan.cfg.IsV2()) {
+		c := claim
+		c.SchemaVersion = pendingClaimSchema
+		c.Seat = opts.Seat
+		c.OperationID = opIDStr
+		c.OperatorUID = opUID
+		c.ListenPort = listenPort
+		c.ReservedProxyDir = proxyRunDir
+		c.PendingRetirement = true
+		if err := writePendingClaim(dirs.ClaimsDir, c, true); err != nil {
+			return fail(rep, err)
+		}
+	}
+
+	// Phase A: Stop runtime via downLocked if manifest exists.
+	if regMan != nil {
+		var downRes SeatDownResult
+		downOpts := SeatDownOptions{
+			Seat:         opts.Seat,
+			RegistryDir:  dirs.RegistryDir,
+			SandboxDir:   dirs.SandboxDir,
+			LockDir:      dirs.LockDir,
+			ClaimsDir:    dirs.ClaimsDir,
+			SharedBinDir: dirs.SharedBinDir,
+			Timeout:      opts.Timeout,
+			Runner:       opts.Runner,
+			Safety:       &sctx,
+			GetEUID:      euidFn,
+			LookupGroups: opts.LookupGroups,
+			SandboxCheck: opts.SandboxCheck,
+			ListUIDPIDs:  opts.ListUIDPIDs,
+		}
+		dErr := eng.downLocked(ctx, *regMan, downOpts, lifeLock, &downRes)
+		downRes.OK = dErr == nil
+		if dErr != nil {
+			downRes.Error = dErr.Error()
+		}
+		if err := adaptSeatDown(downRes, dErr); err != nil {
+			return fail(rep, err)
+		}
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "down_locked", Status: "applied", Detail: "runtime stopped and Seatbelt profile removed"})
+	} else {
+		_ = removeSeatLaunchState(lifeLock.dir, opts.Seat)
+		_ = removeAdmittedProcesses(lifeLock.dir, opts.Seat)
+	}
+	if err := os.RemoveAll(sancRunDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(rep, err)
+	}
+
+	// Determine whether operator proxy retirement is required before unregistering.
+	probeFn := opts.HealthProbe
+	if probeFn == nil {
+		probeFn = DefaultProxyHealthProbe
+	}
+	proxyNeeded := false
+	if regMan != nil && regMan.cfg.IsV2() {
+		proxyNeeded = true
+	} else if listenPort > 0 {
+		// Unpublished claim: check if proxy-ready.json exists OR /healthz answers.
+		if _, serr := os.Lstat(filepath.Join(proxyRunDir, "proxy-ready.json")); serr == nil {
+			proxyNeeded = true
+		} else if pr, perr := probeFn(ctx, listenPort); perr == nil && pr.OK {
+			proxyNeeded = true
+		}
+	}
+
+	if proxyNeeded {
+		retiredPath := filepath.Join(proxyRunDir, "retired.json")
+		_, retErr := readProxyRetiredReceipt(retiredPath, opIDStr, opts.Seat, opUID)
+		healthAlive := false
+		if listenPort > 0 {
+			if pr, perr := probeFn(ctx, listenPort); perr == nil && pr.OK {
+				healthAlive = true
+			}
+		}
+		if retErr != nil || healthAlive {
+			detail := "operator proxy retirement receipt missing or invalid"
+			if retErr != nil {
+				detail = retErr.Error()
+			}
+			if healthAlive {
+				detail = fmt.Sprintf("proxy on 127.0.0.1:%d is still answering /healthz", listenPort)
+			}
+			we := &WaitingError{
+				Code:        ErrCodeAwaitingProxyRetire,
+				Status:      "awaiting_proxy_retirement",
+				Seat:        opts.Seat,
+				OperationID: opIDStr,
+				Detail:      detail,
+				Hint:        fmt.Sprintf("run as operator: haligward-seat proxy-remove --seat %s --operation-id %s --confirm, then re-run: sudo haligward-seat remove --seat %s --confirm", opts.Seat, opIDStr, opts.Seat),
+			}
+			return fail(rep, we)
+		}
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "verify_proxy_retired", Status: "applied", Detail: retiredPath})
+	}
+
+	// Phase B: Finalize unregistration under Level-2 .registry.lock & clear claim/ops.
+	if err := unregisterLocked(ctx, opts.Seat, dirs, a); err != nil {
+		return fail(rep, err)
+	}
+	_ = removePendingClaim(dirs.ClaimsDir, opts.Seat)
+	_ = removeOpRecord(dirs.OpsDir, opts.Seat)
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "unregister_and_cleanup", Status: "applied", Detail: "manifest, claim, and operation record removed; /opt/haligward/bin and OS user preserved"})
+	rep.Status = "removed"
+	return rep, nil
+}

@@ -16,10 +16,22 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/relux-works/haligward/internal/harnessregistry"
 )
+
+// Health response headers identify the running proxy and its readiness receipt.
+const (
+	HealthHeaderInstance        = "X-Haligward-Proxy-Instance"
+	HealthHeaderConfigSHA256    = "X-Haligward-Proxy-Config-SHA256"
+	HealthHeaderArtifactsSHA256 = "X-Haligward-Proxy-Artifacts-SHA256"
+)
+
+type healthIdentity struct {
+	instanceID, configSHA256, artifactsSHA256 string
+}
 
 // AuditEvent records one sanitized proxy decision. It MUST NEVER contain
 // secret values or raw authorization headers.
@@ -75,6 +87,7 @@ type BrokerConfig struct {
 // forward proxy with ephemeral CA + pure TCP passthrough on non-allowlisted
 // hosts). Real credentials exist strictly in host RAM inside Bindings.
 type Broker struct {
+	health                  atomic.Pointer[healthIdentity]
 	allowedPassthroughPorts map[int]struct{}
 	lookupIPAddr            func(context.Context, string) ([]net.IPAddr, error)
 	cfg                     BrokerConfig
@@ -366,6 +379,11 @@ func (b *Broker) responseReplacePairs() []replacePair {
 	return pairs
 }
 
+// SetHealthIdentity publishes all three readiness headers in one atomic update.
+func (b *Broker) SetHealthIdentity(instanceID, configSHA256, artifactsSHA256 string) {
+	b.health.Store(&healthIdentity{instanceID, configSHA256, artifactsSHA256})
+}
+
 // ServeHTTP dispatches Mode B CONNECT tunnels and Mode A BASE_URL reverse-proxy
 // requests.
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +393,12 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/healthz" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if id := b.health.Load(); id != nil {
+			w.Header().Set(HealthHeaderInstance, id.instanceID)
+			w.Header().Set(HealthHeaderConfigSHA256, id.configSHA256)
+			w.Header().Set(HealthHeaderArtifactsSHA256, id.artifactsSHA256)
+		}
+		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 		return
 	}

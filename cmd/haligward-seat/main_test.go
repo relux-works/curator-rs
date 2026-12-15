@@ -262,3 +262,81 @@ func TestCLIInitProvisionDestroyPlanAndProbeConfig(t *testing.T) {
 		t.Fatalf("expected legacy /Users/fleettest preserved on delete:\n%s", out.String())
 	}
 }
+
+// HW-SEAT2-010: CLI contract tests for apply, remove, proxy-apply, proxy-remove, and exit codes 0|2.
+func TestApplyCLIV2Contracts(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "v2.json")
+	raw := `{
+  "version": "seat-config/v2",
+  "seat": "clidemo",
+  "user": "hw-clidemo",
+  "home": "/opt/haligward/seats/clidemo",
+  "runtime": {
+    "command": ["/opt/haligward/bin/haligward", "status"]
+  },
+  "proxy": {
+    "listen_port": 18555,
+    "block_unknown": true
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	// 1. remove without --confirm exits 2 (confirmation_required).
+	if code := run([]string{"remove", "--seat", "clidemo", "--json"}, &out, &errBuf); code != 2 {
+		t.Fatalf("remove without --confirm exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var remRep seatprobe.RemoveReport
+	if err := json.Unmarshal(out.Bytes(), &remRep); err != nil || remRep.OK {
+		t.Fatalf("invalid remove refusal JSON: err=%v rep=%+v", err, remRep)
+	}
+
+	// 2. remove --dry-run exits 0 with zero host writes.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"remove", "--seat", "clidemo", "--dry-run", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("remove --dry-run exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+
+	// 3. proxy-remove without --confirm exits 2.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"proxy-remove", "--seat", "clidemo", "--json"}, &out, &errBuf); code != 2 {
+		t.Fatalf("proxy-remove without --confirm exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+
+	// 4. proxy-apply --dry-run exits 0 (when run as non-root) and prints gui/<uid>.
+	if os.Geteuid() != 0 {
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"proxy-apply", "--config", cfgPath, "--dry-run", "--json"}, &out, &errBuf); code != 0 {
+			t.Fatalf("proxy-apply --dry-run exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
+		}
+		var pRep seatprobe.ProxyApplyReport
+		if err := json.Unmarshal(out.Bytes(), &pRep); err != nil || !pRep.OK || pRep.Status != "dry_run" || !strings.HasPrefix(pRep.LaunchDomain, "gui/") {
+			t.Fatalf("unexpected proxy-apply dry-run report: err=%v rep=%+v", err, pRep)
+		}
+	}
+
+	// 5. apply without --config exits 2.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"apply", "--json"}, &out, &errBuf); code != 2 {
+		t.Fatalf("apply without --config exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+
+	// 6. Help text documents apply, remove, proxy-apply, proxy-remove.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--help"}, &out, &errBuf); code != 0 {
+		t.Fatalf("--help exit=%d", code)
+	}
+	for _, cmd := range []string{"apply", "remove", "proxy-apply", "proxy-remove"} {
+		if !strings.Contains(out.String(), "haligward-seat "+cmd) {
+			t.Fatalf("--help missing subcommand %q", cmd)
+		}
+	}
+}

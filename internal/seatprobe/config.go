@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -18,18 +17,23 @@ import (
 )
 
 const (
-	SeatConfigSchemaVersion = "seat-config/v1"
-	SeatMarkerSchemaVersion = "seat-marker/v1"
-	SeatMarkerFilename      = ".haligward-seat.json"
-	DefaultSeatsRoot        = "/opt/haligward/seats"
-	DefaultRunDir           = "/opt/haligward/run"
-	DefaultVoxloomDir       = "/opt/haligward/voxloom"
-	DefaultRegistryDir      = "/opt/haligward/etc/seats"
-	DefaultSandboxDir       = seatfirewall.DefaultSandboxProfileDir
-	DefaultLockDir          = "/opt/haligward/etc/.sandbox-locks"
-	DefaultPFTokenDir       = "/var/db/haligward-seat-pf"
-	DefaultUserPrefix       = "hw-"
-	MinSeatUID              = 500
+	SeatConfigSchemaVersion   = "seat-config/v1"
+	SeatConfigSchemaVersionV2 = "seat-config/v2"
+	SeatMarkerSchemaVersion   = "seat-marker/v1"
+	SeatMarkerFilename        = ".haligward-seat.json"
+	DefaultSeatsRoot          = "/opt/haligward/seats"
+	DefaultRunDir             = "/opt/haligward/run"
+	DefaultVoxloomDir         = "/opt/haligward/voxloom"
+	DefaultRegistryDir        = "/opt/haligward/etc/seats"
+	DefaultSandboxDir         = seatfirewall.DefaultSandboxProfileDir
+	DefaultLockDir            = "/opt/haligward/etc/.sandbox-locks"
+	DefaultOpsDir             = "/opt/haligward/etc/.ops"
+	DefaultClaimsDir          = "/opt/haligward/etc/claims"
+	DefaultPFTokenDir         = "/var/db/haligward-seat-pf"
+	DefaultUserPrefix         = "hw-"
+	MinSeatUID                = 500
+	MaxUnixSocketPathBytes    = 100
+	MaxRegistryManifestBytes  = 65536
 )
 
 // ErrSeatUserNotFound reports that the target seat OS account does not exist yet.
@@ -151,23 +155,27 @@ type SeatRuntimeConfig struct {
 	AxiloomHome    string   `json:"axiloom_home,omitempty"`
 	AxiloomHost    string   `json:"axiloom_host,omitempty"`
 	UnixSocketDirs []string `json:"unix_socket_dirs,omitempty"`
+	Command        []string `json:"command,omitempty"`
 }
 
 // SeatConfig is the declarative seat definition stored in seat.json and
 // registered manifests under /opt/haligward/etc/seats/<seat>.json.
 type SeatConfig struct {
-	Version    string                `json:"version"`
-	Seat       string                `json:"seat,omitempty"`
-	User       string                `json:"user"`
-	FullName   string                `json:"full_name,omitempty"`
-	Home       string                `json:"home"`
-	Group      string                `json:"group,omitempty"`
-	Hidden     bool                  `json:"hidden"`
-	Harnesses  []string              `json:"harnesses,omitempty"`
-	Plugins    *SeatPluginsConfig    `json:"plugins,omitempty"`
-	ZeroSecret     *SeatZeroSecretConfig `json:"zero_secret,omitempty"`
-	Runtime        *SeatRuntimeConfig    `json:"runtime,omitempty"`
-	ResourcePolicy *SeatResourcePolicy   `json:"resource_policy,omitempty"`
+	Version             string                   `json:"version"`
+	Seat                string                   `json:"seat,omitempty"`
+	User                string                   `json:"user"`
+	FullName            string                   `json:"full_name,omitempty"`
+	Home                string                   `json:"home"`
+	Group               string                   `json:"group,omitempty"`
+	Hidden              bool                     `json:"hidden"`
+	Harnesses           []string                 `json:"harnesses,omitempty"`
+	Plugins             *SeatPluginsConfig       `json:"plugins,omitempty"`
+	ZeroSecret          *SeatZeroSecretConfig    `json:"zero_secret,omitempty"`
+	Runtime             *SeatRuntimeConfig       `json:"runtime,omitempty"`
+	ResourcePolicy      *SeatResourcePolicy      `json:"resource_policy,omitempty"`
+	Proxy               *SeatProxyConfig         `json:"proxy,omitempty"`
+	UnixSocketEndpoints []UnixSocketEndpointSpec `json:"unix_socket_endpoints,omitempty"`
+	Tooling             *SeatToolingConfig       `json:"tooling,omitempty"`
 }
 
 // SeatMarker is written into <home>/.haligward-seat.json by provision --apply
@@ -416,8 +424,9 @@ func ValidateSeatHome(home, operatorHome string) error {
 
 // Validate checks schema version, user/home/group safety guards, and harnesses.
 func (c SeatConfig) Validate(sctx SafetyContext) error {
-	if c.Version != SeatConfigSchemaVersion {
-		return fmt.Errorf("seatprobe: unsupported seat config version %q (want %q)", c.Version, SeatConfigSchemaVersion)
+	if c.Version != SeatConfigSchemaVersion && c.Version != SeatConfigSchemaVersionV2 {
+		return newSeatError(ErrCodeUnsupportedVersion, ErrorKindUsage,
+			fmt.Sprintf("seatprobe: unsupported seat config version %q (want %q or %q)", c.Version, SeatConfigSchemaVersion, SeatConfigSchemaVersionV2), nil)
 	}
 	if _, err := ValidateSafety(c.User, c.Home, sctx); err != nil {
 		return err
@@ -429,6 +438,12 @@ func (c SeatConfig) Validate(sctx SafetyContext) error {
 		if _, err := resolveTargets(c.Harnesses); err != nil {
 			return err
 		}
+	}
+	if c.IsV2() {
+		return c.validateV2(sctx)
+	}
+	if c.Proxy != nil || len(c.UnixSocketEndpoints) > 0 || c.Tooling != nil || (c.Runtime != nil && len(c.Runtime.Command) > 0) {
+		return newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, "seatprobe: v2-only fields (proxy, unix_socket_endpoints, tooling, runtime.command) are forbidden in seat-config/v1", nil)
 	}
 	if c.Plugins != nil {
 		if c.Plugins.GitHub != nil {
@@ -568,20 +583,16 @@ func validateGitHostPlugin(name string, cfg GitHostPluginConfig) error {
 }
 
 // LoadSeatConfig strictly decodes a seat.json file (rejecting unknown fields).
+// Standalone v1 files remain uncapped for backward compatibility; v2 files are
+// bounded by MaxRegistryManifestBytes (65,536 bytes).
 func LoadSeatConfig(path string) (SeatConfig, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return SeatConfig{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var cfg SeatConfig
-	if err := dec.Decode(&cfg); err != nil {
+	cfg, err := DecodeSeatConfig(raw, 0)
+	if err != nil {
 		return SeatConfig{}, fmt.Errorf("seatprobe: decoding %s: %w", path, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return SeatConfig{}, fmt.Errorf("seatprobe: trailing data in %s", path)
 	}
 	return cfg.WithDefaults(), nil
 }

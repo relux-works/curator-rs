@@ -29,14 +29,15 @@ type PFCheckResult struct {
 
 // SandboxCheckResult captures macOS Seatbelt (SBPL) egress-isolation state.
 type SandboxCheckResult struct {
-	Backend               string   `json:"backend"`
-	ProfilePath           string   `json:"profile_path"`
-	Status                string   `json:"status"` // planned | active | unsandboxed | unverified_non_root | removed | missing | failed
-	ProcessSandboxed      bool     `json:"process_sandboxed"`
-	NetworkRestricted     bool     `json:"network_restricted"`
-	AllowedLoopbackPort   uint16   `json:"allowed_loopback_port,omitempty"`
-	AllowedUnixSocketDirs []string `json:"allowed_unix_socket_dirs,omitempty"`
-	Detail                string   `json:"detail,omitempty"`
+	Backend                    string   `json:"backend"`
+	ProfilePath                string   `json:"profile_path"`
+	Status                     string   `json:"status"` // planned | active | unsandboxed | unverified_non_root | removed | missing | failed
+	ProcessSandboxed           bool     `json:"process_sandboxed"`
+	NetworkRestricted          bool     `json:"network_restricted"`
+	AllowedLoopbackPort        uint16   `json:"allowed_loopback_port,omitempty"`
+	AllowedUnixSocketDirs      []string `json:"allowed_unix_socket_dirs,omitempty"`
+	AllowedUnixSocketEndpoints []string `json:"allowed_unix_socket_endpoints,omitempty"`
+	Detail                     string   `json:"detail,omitempty"`
 }
 
 // SanctuaryCheckResult captures cross-UID Sanctuary host liveness and metadata.
@@ -77,46 +78,52 @@ type ProcessIdentity struct {
 
 // SeatUpOptions configures `haligward-seat up [<seat>|--all]`.
 type SeatUpOptions struct {
-	Seat         string
-	All          bool
-	ConfigPath   string
-	RegistryDir  string
-	SandboxDir   string
-	LockDir      string
-	PFTokenDir   string
-	SharedBinDir string
-	DryRun       bool
-	Verify       bool
-	Timeout      time.Duration
-	Progress     io.Writer
-	Runner       Runner
-	HTTPClient   *http.Client
-	Safety       *SafetyContext
-	GetEUID      func() int
-	LookupGroups func(username string) ([]uint32, error)
-	SandboxCheck func(pid int) (sandboxed bool, netRestricted bool, err error)
-	PeerIdentity func(ctx context.Context, path string, expectedUID uint32) (int, error)
-	ListUIDPIDs  func(uid uint32) ([]int, error)
-	ProcessInfo  func(pid int) (ProcessIdentity, error)
+	Seat                   string
+	All                    bool
+	ConfigPath             string
+	RegistryDir            string
+	SandboxDir             string
+	LockDir                string
+	ClaimsDir              string
+	PFTokenDir             string
+	SharedBinDir           string
+	DryRun                 bool
+	Verify                 bool
+	SkipVerifyPromote      bool
+	AllowedOperatorUID     int
+	ResolvedEnv            map[string]string
+	ActiveGenerationDigest string
+	VerifyLockedHook       func(ctx context.Context) error
+	Timeout                time.Duration
+	Progress               io.Writer
+	Runner                 Runner
+	HTTPClient             *http.Client
+	Safety                 *SafetyContext
+	GetEUID                func() int
+	LookupGroups           func(username string) ([]uint32, error)
+	SandboxCheck           func(pid int) (sandboxed bool, netRestricted bool, err error)
+	PeerIdentity           func(ctx context.Context, path string, expectedUID uint32) (int, error)
+	ListUIDPIDs            func(uid uint32) ([]int, error)
+	ProcessInfo            func(pid int) (ProcessIdentity, error)
 }
 
 // SeatUpResult reports bring-up outcome for a single OS-isolated seat.
 type SeatUpResult struct {
-	Seat         string               `json:"seat"`
-	User         string               `json:"user"`
-	UID          int                  `json:"uid,omitempty"`
-	Home         string               `json:"home"`
-	ManifestPath string               `json:"manifest_path,omitempty"`
+	Seat           string                  `json:"seat"`
+	User           string                  `json:"user"`
+	UID            int                     `json:"uid,omitempty"`
+	Home           string                  `json:"home"`
+	ManifestPath   string                  `json:"manifest_path,omitempty"`
 	DryRun         bool                    `json:"dry_run"`
 	OK             bool                    `json:"ok"`
 	ResourcePolicy *ResolvedResourcePolicy `json:"resource_policy,omitempty"`
 	Proxy          ProxyCheckResult        `json:"proxy"`
-	Sandbox      SandboxCheckResult   `json:"sandbox"`
-	PF           PFCheckResult        `json:"pf"`
-	Sanctuary    SanctuaryCheckResult `json:"sanctuary"`
-	Verify       *VerifyCheckResult   `json:"verify,omitempty"`
-	Steps        []LifecycleStep      `json:"steps"`
-	Error        string               `json:"error,omitempty"`
+	Sandbox        SandboxCheckResult      `json:"sandbox"`
+	PF             PFCheckResult           `json:"pf"`
+	Sanctuary      SanctuaryCheckResult    `json:"sanctuary"`
+	Verify         *VerifyCheckResult      `json:"verify,omitempty"`
+	Steps          []LifecycleStep         `json:"steps"`
+	Error          string                  `json:"error,omitempty"`
 }
 
 // SeatUpBatchResult aggregates bring-up outcomes across one or more seats.
@@ -135,6 +142,7 @@ type SeatDownOptions struct {
 	RegistryDir  string
 	SandboxDir   string
 	LockDir      string
+	ClaimsDir    string
 	PFTokenDir   string
 	SharedBinDir string
 	DryRun       bool
@@ -174,23 +182,25 @@ type SeatDownBatchResult struct {
 
 // SeatStatusOptions configures read-only `haligward-seat status [<seat>|--all]`.
 type SeatStatusOptions struct {
-	Seat         string
-	All          bool
-	ConfigPath   string
-	RegistryDir  string
-	SandboxDir   string
-	LockDir      string
-	SharedBinDir string
-	Timeout      time.Duration
-	Runner       Runner
-	HTTPClient   *http.Client
-	Safety       *SafetyContext
-	GetEUID      func() int
-	LookupGroups func(username string) ([]uint32, error)
-	SandboxCheck func(pid int) (sandboxed bool, netRestricted bool, err error)
-	PeerIdentity func(ctx context.Context, path string, expectedUID uint32) (int, error)
-	ListUIDPIDs  func(uid uint32) ([]int, error)
-	ProcessInfo  func(pid int) (ProcessIdentity, error)
+	Seat               string
+	All                bool
+	ConfigPath         string
+	RegistryDir        string
+	SandboxDir         string
+	LockDir            string
+	ClaimsDir          string
+	SharedBinDir       string
+	AllowedOperatorUID int
+	Timeout            time.Duration
+	Runner             Runner
+	HTTPClient         *http.Client
+	Safety             *SafetyContext
+	GetEUID            func() int
+	LookupGroups       func(username string) ([]uint32, error)
+	SandboxCheck       func(pid int) (sandboxed bool, netRestricted bool, err error)
+	PeerIdentity       func(ctx context.Context, path string, expectedUID uint32) (int, error)
+	ListUIDPIDs        func(uid uint32) ([]int, error)
+	ProcessInfo        func(pid int) (ProcessIdentity, error)
 }
 
 // SeatStatusResult reports read-only runtime health for one OS-isolated seat.
@@ -223,6 +233,8 @@ type RegisterOptions struct {
 	SeatsRoot    string
 	RunDir       string
 	RegistryDir  string
+	LockDir      string
+	ClaimsDir    string
 	SharedBinDir string
 	ConfigPath   string
 	Seat         string
