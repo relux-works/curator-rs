@@ -1,5 +1,5 @@
 {
-  "board_seq": 1515,
+  "board_seq": 1541,
   "edges": [
     {
       "kind": "supports",
@@ -40,6 +40,11 @@
       "kind": "supports",
       "source": "AXIOM-261126-39atr4",
       "target": "SPEC-028"
+    },
+    {
+      "kind": "supports",
+      "source": "AXIOM-261126-39atr4",
+      "target": "SPEC-029"
     },
     {
       "kind": "supports",
@@ -268,6 +273,11 @@
     },
     {
       "kind": "supports",
+      "source": "SPEC-017",
+      "target": "SPEC-029"
+    },
+    {
+      "kind": "supports",
       "source": "SPEC-018",
       "target": "CONF-011"
     },
@@ -275,6 +285,11 @@
       "kind": "supports",
       "source": "SPEC-018",
       "target": "REG-001"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-018",
+      "target": "SPEC-029"
     },
     {
       "kind": "supports",
@@ -673,6 +688,18 @@
     },
     {
       "depth": 4,
+      "entity_id": "ent_zcywqujyqhhxar6lcqo2tkkfla",
+      "file": "specs/SPEC-029.md",
+      "key": "SPEC-029",
+      "rev_id": "rev_hmneed2uwoj5h4xlefgliw7nu4",
+      "rev_no": 2,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "SPEC-029: Declarative OS Seat Provisioning (seat-config/v2), Single-Writer Custody, Client-Only Unix Socket Endpoints & Resumable Convergence (HW-SEAT2-001..010)",
+      "type": "spec"
+    },
+    {
+      "depth": 4,
       "entity_id": "ent_7ckf4jcahtjzyiv7ijjr25r7ry",
       "file": "specs/REG-001.md",
       "key": "REG-001",
@@ -930,7 +957,7 @@
   "schema": "axiloom-spec-graph/v2",
   "stats": {
     "by_state": {
-      "accepted": 45
+      "accepted": 46
     },
     "by_type": {
       "axiom": 1,
@@ -938,9 +965,9 @@
       "fspec": 1,
       "proof": 1,
       "registry": 1,
-      "spec": 23
+      "spec": 24
     },
-    "support_edges": 76,
-    "total_nodes": 45
+    "support_edges": 79,
+    "total_nodes": 46
   }
 }

@@ -1,8 +1,8 @@
 # Haligward — Unified Compiled Specification
 
 - **Project ID:** `proj_l55wt34i7pombcantpkdyridpy`
-- **Board Sequence (`board_seq`):** `1515`
-- **Published Nodes:** `45` (`76` support edges)
+- **Board Sequence (`board_seq`):** `1541`
+- **Published Nodes:** `46` (`79` support edges)
 
 ## Table of Contents
 
@@ -32,6 +32,7 @@
   - [`SPEC-026` — SPEC-026: Decoupled Push Ingress (attachment-ingress/v1) & Host Attachment Resolution (HW-ATT-007..009)](./specs/SPEC-026.md) (`accepted`)
   - [`SPEC-027` — SPEC-027: Native Offline Profile Repository Validation (`haligward profile validate-repo`), Core-Shell Seam Closure & Gate-4 LOC Amendment (`HW-VREPO-001..008`)](./specs/SPEC-027.md) (`accepted`)
   - [`SPEC-028` — SPEC-028: Ecosystem-Agnostic User-Defined Seat Presets, Declarative Seat Listing (seat list), and Ordered Provider-Agnostic up --preset (HW-PRESET-001..007)](./specs/SPEC-028.md) (`accepted`)
+  - [`SPEC-029` — SPEC-029: Declarative OS Seat Provisioning (seat-config/v2), Single-Writer Custody, Client-Only Unix Socket Endpoints & Resumable Convergence (HW-SEAT2-001..010)](./specs/SPEC-029.md) (`accepted`)
 - **5. SSOT Registries & Schemas**
   - [`REG-001` — REG-001: Haligward Closed Manifest Schema, Provider Role, Diagnostic & Refusal Code Registry](./specs/REG-001.md) (`accepted`)
 - **7. Executable Conformance Suites**
@@ -64,7 +65,7 @@
 ### AXIOM-261126-39atr4: Haligward Agent Environment, Composition & Decoupled Provider Foundation
 
 - **Key:** `AXIOM-261126-39atr4` · **Type:** `axiom` · **State:** `accepted` · **Support:** `supported` · **Depth:** `0` · **Revision:** `r3` (`rev_ppunrs567esaz7ziz4px2yudae`)
-- **Supports:** `FSPEC-001`, `SPEC-004`, `SPEC-005`, `SPEC-006`, `SPEC-007`, `SPEC-009`, `SPEC-013`, `SPEC-028`
+- **Supports:** `FSPEC-001`, `SPEC-004`, `SPEC-005`, `SPEC-006`, `SPEC-007`, `SPEC-009`, `SPEC-013`, `SPEC-028`, `SPEC-029`
 
 # AXIOM-261126-39atr4: Haligward Agent Environment, Composition & Decoupled Provider Foundation
 
@@ -692,7 +693,7 @@ Keywords MUST, MUST NOT, REQUIRED, SHALL, SHOULD, MAY follow RFC 2119 / RFC 8174
 
 - **Key:** `SPEC-017` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `2` · **Revision:** `r4` (`rev_5wsybivgmqou4yjjo6xixyz4xy`)
 - **Grounded On:** `SPEC-006`, `SPEC-007`
-- **Supports:** `CONF-010`, `REG-001`, `SPEC-018`, `SPEC-019`, `SPEC-020`
+- **Supports:** `CONF-010`, `REG-001`, `SPEC-018`, `SPEC-019`, `SPEC-020`, `SPEC-029`
 
 # SPEC-017: OS Seat Provider (haligward-seat) — Isolated Agent Homes, Zero-Secret Provisioning & git-cow Staging (HW-SEAT-001..009)
 
@@ -739,7 +740,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHOULD`, and `MAY` are t
 
 - **Key:** `SPEC-018` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `3` · **Revision:** `r4` (`rev_eoo7bftb4ecoeetyoan4y463fm`)
 - **Grounded On:** `SPEC-007`, `SPEC-017`
-- **Supports:** `CONF-011`, `REG-001`
+- **Supports:** `CONF-011`, `REG-001`, `SPEC-029`
 
 # SPEC-018: Universal Zero-Secret Capability Proxy & Host-Side sign.sock (haligward-proxy) (HW-PROXY-001..010)
 
@@ -1453,6 +1454,191 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | `HW-PRESET-005` | `up --preset` exclusivity (exit 2), `--preset=NAME`, single-snapshot preflight (missing 2nd seat, required attachment, profile/cwd, preimages, `X_OK`) | `haligward-conformance::conf019::hw_preset_005_up_exclusivity_and_preflight` |
 | `HW-PRESET-006` | Ordered per-seat dispatch, `already_running`, exit-1 domain failures (`action:"started",ok:false`), `--fresh` atomic no-replace rollback, exit precedence, bounded compaction | `haligward-conformance::conf019::hw_preset_006_ordered_launch_rollback_and_aggregation` |
 | `HW-PRESET-007` | Amended Gate-4 LOC ceilings (`25,800` prod / `17,000` tests / `42,800` grand total) derived from `Ceilings::SPEC` | `haligward-conformance::conf019::hw_preset_007_amended_gate4_ceilings` |
+
+---
+
+### SPEC-029: Declarative OS Seat Provisioning (seat-config/v2), Single-Writer Custody, Client-Only Unix Socket Endpoints & Resumable Convergence (HW-SEAT2-001..010)
+
+- **Key:** `SPEC-029` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_hmneed2uwoj5h4xlefgliw7nu4`)
+- **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-017`, `SPEC-018`
+
+# SPEC-029: Declarative OS Seat Provisioning (`seat-config/v2`), Single-Writer Custody, Client-Only Unix Socket Endpoints & Resumable Convergence (`HW-SEAT2-001..010`)
+
+## 1. Scope & Non-Goals
+This specification (`SPEC-029`) defines declarative OS seat provisioning (`seat-config/v2`) extending the Go OS Seat Provider (`cmd/haligward-seat`, `internal/seatprobe`, `internal/seatfirewall`, `SPEC-017`) and Go Capability Proxy readiness convergence (`cmd/haligward-proxy`, `internal/seatproxy`, `SPEC-018`). It replaces multi-hundred-line ad-hoc provisioning scripts with a resumable, idempotent, custody-separated convergence model featuring strict single-writer resource ownership, Darwin `sun_path <= 100` bytes preflight (`HS-IPC-005`), empirically verified client-only external Unix socket endpoints under Darwin Seatbelt, declarative tooling provenance, unified locking and cross-seat pending claims, and two-phase teardown.
+
+**Non-Goals & Enforced Anti-Bloat Cuts:**
+- `seat-config/v1` manifests (existing host registry files and standalone `v1` manifests) and `registry.go` ownership modes (`sudo` operator-owned vs `RootOnly`) MUST remain 100% backward compatible.
+- `seat-config/v2` MUST NOT hardcode any external product, ecosystem, fleet, or seat names in code, defaults, specs, or tests.
+- External transport daemons and account enrollment are strictly out of scope (coordinated via resumable `awaiting_dependency` / `awaiting_proxy` states).
+- Explicitly excluded and refused under closed-world decoding (`DisallowUnknownFields()`): arbitrary `extra_read_paths[]`, `extra_passthrough_hosts[]`, user-configurable `dir_allow_traverse`, any second SBPL publisher (reuse `SeatUp` exclusively), any duplicate `verify` command (extend existing `verify` + `CheckIsolation` + `SeatStatus`), generated shell wrappers where fixed argv arrays suffice, automatic OS-user purge in `remove`, legacy `plugins` on `v2` manifests, and product-specific checks inside `haligward-seat`.
+- No Rust crates (`crates/`) or Lean 4 proof artifacts (`lean/`) are modified by this specification.
+
+## 2. Terminology & Numbered Rule Inventory
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in RFC 2119 and RFC 8174.
+
+- `HW-SEAT2-001` (`decided`): **Shared Version-Dispatch Decoder (`seat-config/v1` vs `seat-config/v2`), Distinct Runtime Directories & Achievable Fresh-Seat Activation:**
+  - A single shared `DecodeSeatConfig(raw []byte, maxBytes int) (SeatConfig, error)` MUST govern both standalone `LoadSeatConfig` and registry manifest reads. Standalone `v1` manifests MUST preserve existing uncapped decode compatibility (`maxBytes == 0`), while `v2` manifests and all registry manifests MUST enforce `<= 65,536` bytes.
+  - Before struct unmarshaling, the decoder MUST inspect raw top-level keys (`map[string]json.RawMessage`) and raw `runtime` object keys so explicit `null` or empty values cannot bypass version gating:
+    - `version` MUST be `""` (defaulted to `"seat-config/v1"`), `"seat-config/v1"`, or `"seat-config/v2"`. Any other value MUST fail closed (`unsupported_seat_config_version`).
+    - On `v1`: presence of ANY `v2`-only key (`proxy`, `unix_socket_endpoints`, `tooling`, or `runtime.command`) — including explicit `null` or `{}` — MUST fail closed (`v1_v2_field_mismatch`).
+    - On `v2`: presence of legacy product-specific or `v1`-only keys (`plugins`, `runtime.axiloom_home`, `runtime.axiloom_host`) — including explicit `null` — MUST fail closed (`v1_v2_field_mismatch`); `proxy` MUST be non-nil (`proxy_required_in_v2`); unknown keys and trailing JSON tokens MUST fail closed.
+  - **`v2` Runtime Defaults & Strict Separation:**
+    - `runtime.sanctuary_home`: defaults to `<home>/.sanctuary` (strictly inside `<home>`).
+    - `runtime.proxy_ready_file`: defaults to `<run_dir>/<seat>/proxy/proxy-ready.json`.
+    - `runtime.socket`: defaults to `<run_dir>/<seat>/sanctuary/host.sock`.
+    - `runtime.execution`: defaults to `<seat>` (deterministic; zero implicit `<seat>-lead` probing on `v2`).
+    - `runtime.supervisor`: defaults to `""` on `v2`.
+    - `runtime.workspace`: defaults to `<home>/workspace` on `v2`; `apply` MUST materialize and verify `0700 seatUID:seatGID` ownership of `runtime.workspace`.
+    - `v2` MUST refuse any config where `filepath.Dir(proxy_ready_file)` equals or overlaps `filepath.Dir(socket)` (`runtime_dir_collision`).
+  - **Fresh-Seat Session Plan (`runtime.command []string`, `v2`-only):**
+    - `runtime.command` accepts a fixed executable argv array (`argv[0]` clean absolute path under `/opt/haligward/bin`, `/usr/bin`, `/opt/homebrew/bin`, or `/usr/local/bin`, zero control/NUL chars, no shell wrapper).
+    - One effective plan path `filepath.Join(SanctuaryHome, "sessions", Execution, "plan.json")` governs `v2`; if both `runtime.command` and an explicit conflicting `runtime.plan_file` are supplied, validation MUST fail closed (`conflicting_plan_config`). When `runtime.command` is set, `apply` creates `<SanctuaryHome>/sessions/<Execution>/` (`0700 seatUID:seatGID`) and atomically publishes structured JSON `plan.json` (`0600 seatUID:seatGID`, `{"binary", "args", "cwd", "env"}`). If `runtime.command` is omitted and no valid existing `plan.json` exists, preflight MUST fail closed (`missing_session_plan`, exit `2`) before mutating host state.
+  - **`v2` Clean Isolation:** `v2` MUST NOT unconditionally inject legacy product directories or env vars (`AXILOOM_*`, `VOXLOOM_*`, `GH_TOKEN`, `GITLAB_TOKEN`) or add `Dir(proxy_ready_file)` to `UnixSocketDirs`. `v1` behavior and `registry.go` ownership modes (`sudo` operator-owned vs `RootOnly`) MUST remain unchanged.
+
+- `HW-SEAT2-002` (`decided`): **Single-Writer Custody Matrix, Durable Operator Identity, Root Destination Authorization & Dedicated `v2` Identity Phase:**
+  - **Canonical `OperatorIdentity { Username, UID, GID, HomeDir, LaunchDomain }`:**
+    - Operator commands (`proxy-apply`, `proxy-remove`) MUST refuse `os.Geteuid() == 0` (`custody_violation`), resolve operator identity from `user.LookupId(euid)`, verify `UID >= 500`, derive `LaunchDomain = fmt.Sprintf("gui/%d", UID)` (NEVER hardcoding `gui/501`), and reject disagreement with `proxy.operator_user` / `proxy.operator_home` (`custody_violation`).
+    - Root commands (`apply`, `remove`, `verify`) resolve operator identity from `SUDO_UID` (cross-checked with `SUDO_USER` if set) and/or `proxy.operator_user` / `proxy.operator_home`. All supplied inputs MUST agree on one OS account (`UID >= 500`, `!= seatUID`); conflicts -> `custody_violation`, unresolvable -> `operator_identity_required`.
+    - The canonical `OperatorIdentity` (`operator_uid`, `operator_username`, `operator_home`, `operator_launch_domain`) MUST be persisted in `/opt/haligward/etc/.ops/<seat>.op.json` on creation and MUST match on every subsequent reconciliation, resume, and retirement (`custody_violation` on drift).
+    - `proxyMetadata` MUST accept `allowedOperatorUID` explicitly so direct-root `apply` (without `SUDO_UID`) trusts `uid == 0 || uid == allowedOperatorUID` (never `seatUID`), independent of `registry.go` `RootOnly` vs `SUDO_UID` manifest ownership.
+  - **Root Destination Authorization (`EffectiveDirs`):**
+    - Every root mutation path (`registry_dir`, `sandbox_dir`, `shared_bin_dir`, `run_dir`, `ops_dir`, `claims_dir`, `seat.home`, `rt.socket`, `rt.sanctuary_home`, `rt.workspace`) MUST be derived from ONE validated, persisted `EffectiveDirs` configuration stored in `.ops/<seat>.op.json` (inconsistent overrides across resumed phases -> `inconsistent_runtime_override`).
+    - Every root destination MUST be a clean absolute path, symlink-free across existing ancestors (`openDirChain`), strictly OUTSIDE `<operator_home>` (forbidding both equality and case-insensitive subtree containment), and under authorized production roots (`/opt/haligward/...`; injectable test roots in tests).
+    - Root MUST NEVER write inside `<operator_home>`, read operator `token_file`/Keychain, or run `launchctl` on `gui/<opUID>`.
+  - **Dedicated `v2` Identity Phase (`reconcileSeatIdentityV2`):**
+    1. Probe OS account existence (`account_preexisted`) before mutation.
+    2. If absent: persist `.ops/<seat>.op.json` (`last_verified_phase: "creating_account"`, `account_preexisted: false`, `target_user`, `target_home`, `target_group`) BEFORE OS account creation (`UserShell=/usr/bin/false`, `IsHidden=1`, locked auth, `NFSHomeDirectory=cfg.Home`, primary group `staff` + IPC group `cfg.Group`).
+    3. Immediately capture OS-assigned `UID`/`GID` and persist `created_uid` (`last_verified_phase: "account_created"`).
+    4. Materialize/verify `0700 seatUID:seatGID` home + `.tmp` + `rt.Workspace`, `<run_dir>/<seat>/` (`0755 root:wheel`), `<run_dir>/<seat>/proxy/` (`0750 opUID:socketGID`), `<run_dir>/<seat>/sanctuary/` (`0770 seatUID:socketGID`).
+    5. Verify `UID >= 500`, locked auth, `UserShell == /usr/bin/false`, `IsHidden == 1`, home, and IPC group.
+    6. ONLY AFTER steps 2–5 succeed, atomically publish `0644 root:wheel` `.haligward-seat.json` marker (skipping rewrite if existing valid marker matches) and advance `last_verified_phase` to `"identity_ready"`.
+    7. Recovery: if OS account exists without `.haligward-seat.json`, auto-resume is permitted ONLY when `.ops/<seat>.op.json` has `last_verified_phase == "account_created"` AND `!account_preexisted` AND persisted `created_uid > 0` matches the live OS account UID alongside `target_user`/`target_home` and all locked/hidden/group invariants. Interruption in `creating_account` BEFORE `created_uid` was persisted MUST fail closed (`ambiguous_seat_account_ownership`, never blindly adopting an account).
+
+- `HW-SEAT2-003` (`decided`): **Complete Darwin `sun_path <= 100` Bytes Preflight (`HS-IPC-005`):**
+  - `MaxUnixSocketPathBytes = 100`.
+  - Preflight MUST resolve and validate EVERY effective Unix socket path (after Darwin canonicalization) BEFORE any host mutation:
+    1. `ResolvedHostSocket` (`runtime.socket`)
+    2. `ResolvedRunnerSocket` (`filepath.Join(SanctuaryHome, "sessions", Execution, "runner.sock")`)
+    3. `SupervisorSocket` (when configured/supplied)
+    4. `SignSocket` (when `zero_secret != nil`: on `v2`, defaults to operator-writable `<run_dir>/<seat>/proxy/sign.sock` with client-only endpoint grant, NEVER root-only `0755` `<run_dir>/<seat>/`)
+    5. Every `unix_socket_endpoints[].path`
+    6. Every `proxy.apis[].vault_socket` (explicit OR resolved default `<opHome>/.vaultward-pq/broker.sock` when `vault_ref != ""` — always passed explicitly to `haligward-proxy` so ambient `$VAULTWARD_BROKER_SOCK` cannot drift)
+  - Any effective path exceeding 100 bytes MUST fail closed (`unix_socket_path_too_long`, exit `2`).
+  - `SanctuaryStart`, `SanctuaryControl`, `SanctuaryAttach`, and `cmd/haligward-seat sanctuary ...` MUST consume the resolved `SanctuaryHome` and `Socket` from `ResolvedSeatPolicy`.
+
+- `HW-SEAT2-004` (`decided`): **Declarative `proxy` Spec, Unified Effective Port, Full Generation Convergence & Empty-Mount Retirement:**
+  - `SeatProxyConfig` (`v2`, required): `listen_port` (`1024..65535`; if `runtime.proxy_port != 0`, MUST equal `listen_port`; propagated everywhere as `EffectiveProxyPort`), `block_unknown *bool` (MUST be explicitly `true`, else `proxy_block_unknown_required`), optional `operator_user`, `operator_home`, `passthrough_ports` (default `[443]`, `1..65535`), `apis []SeatProxyAPIMountSpec` (restricted declarative subset of `seatproxy.APIPolicySpec`: `provider`, `host`, `mount`, `upstream`, `macro_env_var`, `url_env_var`, `match_paths`, `match_methods`, `deny_methods`, `header`, `macro`, mutually exclusive `token_file` strictly inside `<opHome>` OR `vault_ref` + optional `vault_socket`; zero inline tokens, zero `token_env`).
+  - **Deterministic Credential-Free Policy Compilation (`BuildDesiredProxyPolicy`):**
+    - Because legacy `plugins` are explicitly refused on `v2` (`HW-SEAT2-001`), the complete effective proxy rule set comes exclusively from `proxy.apis[]`.
+    - Non-empty `proxy.apis[]` compiles to canonical sorted `haligward-proxy-policy/v1` JSON (`desiredPolicySHA256 = sha256(exactBytes)`).
+    - Empty `proxy.apis[]` produces `desiredPolicyBytes = nil`, `desiredPolicySHA256 = ""`: `proxy-apply` MUST remove obsolete `<opHome>/.haligward/proxy/<seat>/policy.json`, relaunch without `--policy`, and confirm `policy_sha256 == ""` & `capability_rules == 0`; root `apply` MUST retire obsolete capability env vars and managed proxy artifacts from `<seat_home>/.haligward-proxy/` and `.zshenv`.
+  - **Full Proxy Generation Convergence (`cmd/haligward-proxy` + `internal/seatproxy`, additive backward-compatible):**
+    - `runSummary` (`proxy-ready.json`) adds additive `omitempty` non-secret fields: `pid`, `started_at`, `instance_id` (128-bit random hex), `policy_sha256` (exact loaded `--policy` bytes, `""` if absent), `block_unknown` (`bool`), `passthrough_ports` (`[]int`), `requested_harnesses` (`[]string`), `loaded_harnesses` (`[]string`), `ca_bundle_sha256` (SHA-256 of exact published `ca-bundle.pem` bytes — system roots + ephemeral CA), `env_digest` (canonical SHA-256 of generated non-secret `profiles.*.seat_env` + `capability_env`), `artifacts` (`map[string]string`, bounded `<= 32` entries in `--seat-env-dir` -> `sha256:<hex>`), `effective_config_sha256` (canonical SHA-256 of `{seat_id, listen_addr, block_unknown, passthrough_ports, requested_harnesses, loaded_harnesses, policy_sha256}`), and `artifacts_sha256` (canonical SHA-256 of `{artifacts, env_digest}`).
+    - `GET /healthz` preserves exact body `"ok\n"` (`200 OK`) and emits 3 non-secret headers: `X-Haligward-Proxy-Instance`, `X-Haligward-Proxy-Config-SHA256`, `X-Haligward-Proxy-Artifacts-SHA256`.
+    - `proxy-apply`, `apply`, and `verify` MUST read `proxy-ready.json` via `proxyMetadata(..., allowedOperatorUID)`, **recompute** `effective_config_sha256` and `artifacts_sha256` from the receipt fields to verify self-consistency, assert desired `seat_id`, `listen_addr`, `block_unknown == true`, `policy_sha256`, every `requested_harnesses` entry present in `loaded_harnesses`, `ca_bundle_sha256 == artifacts["ca-bundle.pem"]`, AND confirm live `GET /healthz` (`200 "ok"`, no proxy/redirects) matches all 3 headers.
+    - Root `apply` copies verified public `ca-bundle.pem` and dummy macro files from `<run_dir>/<seat>/proxy/env/` (`O_NOFOLLOW`, `opUID`-owned, `mode & 0022 == 0`, `nlink == 1`) into `<seat_home>/.haligward-proxy/`, verifies every copied file against `ready.Artifacts[name]` (incl. `ca_bundle_sha256`), and re-verifies live `/healthz` `Instance` + `Artifacts-SHA256` AFTER copying (closing copy TOCTOU).
+
+- `HW-SEAT2-005` (`decided`): **One Authoritative `ResolvedSeatPolicy`, Extended `seatfirewall.Policy`, Client-Only `unix_socket_endpoints[]` & Full Policy-Aware SBPL Validation:**
+  - Introduce ONE version-aware `resolveSeatPolicy(cfg, effectiveDirs, opID) (ResolvedSeatPolicy, error)` consumed identically by sibling inspection, `SeatUp`/`upLocked`, `AcquireSeatSandboxLaunch`/`acquireSeatSandboxLaunchLocked`, `SeatStatus`, `Apply`, and `Verify`.
+  - **Version-Aware Self & Cross-Seat Overlap Matrix:**
+    - On `v2`: `SeatUnixSocketDirs`, `ExternalUnixEndpoints`, and `ReservedProxyDir` (`Dir(proxy_ready_file)`) MUST be mutually disjoint (`unix_socket_overlap` / `runtime_dir_collision`). On `v1`: preserve legacy shared-dir self-grants verbatim.
+    - Cross-seat comparison across ALL registered manifests (mixed `v1`/`v2`) AND pending claims MUST check the complete symmetric matrix (case-insensitive on Darwin): `dirs <-> dirs`, `dirs <-> endpoints`, `endpoints <-> endpoints`, `proxyDir <-> proxyDir`, `proxyDir <-> dirs`, `proxyDir <-> endpoints`, `ports <-> ports`, and `claimedExecSegments <-> claimedExecSegments`.
+  - Extend **`seatfirewall.Policy`** (`internal/seatfirewall/firewall.go`) with `UnixSocketEndpoints []string` and add **`ValidateProfileForPolicy(pol Policy, profile string) error`** alongside legacy `ValidateProfile`/`ValidateProfileFamily`.
+  - EVERY `v2` SBPL compilation, admission (`bringup.go:1547`), status/inspection (`bringup.go:1841`), and activation (`bringup.go:2479`) call site MUST dispatch through `ValidateProfileForPolicy`; legacy validators remain strictly for `v1`.
+  - `ValidateUnixSocketEndpoint(path)`: clean abs path, `len <= 100B`, single encoder `encodeSBPLLiteral` (printable ASCII excluding `"`, `\`, `(`, `)`, `;`, whitespace, controls), symlink-free (`verifyNoUnixDirSymlinks` + Darwin `/tmp|/var|/etc` canonicalization), neither `path` nor `filepath.Dir(path)` in forbidden roots/subtrees.
+  - Empirically verified minimal Darwin SBPL rules per endpoint `P` (`D = filepath.Dir(P)`):
+    - Deny block (before file allows, deduplicated with `protectedSeatParentDirs`): `(deny file-write* (subpath "<D>"))` and `(deny file-read-data (subpath "<D>"))` (leaving Darwin `O_SEARCH`/`file-read-metadata` traversal active while denying `readdir`/`bind`/`unlink`/sibling-connect).
+    - Network allow block: ONLY `(allow network-outbound (remote unix-socket (literal "<P>")))` (zero bind/inbound/file-allow rules).
+  - `ValidateProfileForPolicy` mechanically verifies exact denied-parent and client-only literal sets against `pol`.
+
+- `HW-SEAT2-006` (`decided`): **Declarative `tooling` Provenance, Approved Shared Binary Digests, Managed Skills Inventory & Collision-Free Unified Environment:**
+  - **`shared_bins[]` (`{ name, sha256, required? }`):**
+    - Restricted binary grammar (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), hard-denies host-only/privileged binaries (`haligward-seat`, `haligward-proxy`, `haligward-firewall`, `sudo`, `su`, `launchctl`, `dscl`, `security`, `ssh-keygen`, `ssh-agent` -> `forbidden_shared_binary`).
+    - **Authoritative Approved Release Policy (`R1:25`):** In `v2`, EVERY entry in `tooling.shared_bins[]` MUST provide a pinned 64-hex `sha256` (`unpinned_shared_binary`). Optional `tooling.approved_platform_digests` (`map[string]string` of pinned 64-hex `sha256`) governs any implicitly required platform/harness binaries: `v2` `apply` NEVER silently stages unpinned operator binaries into `/opt/haligward/bin` (an implicit platform binary not in `shared_bins[]` or `approved_platform_digests` is accepted ONLY if already installed in `shared_bin_dir` as verified `root:wheel 0755` `nlink == 1` non-symlink; staging any new/updated binary requires an approved pinned `sha256`!).
+    - Required-Binary Mode (`RequireDestOnly: true`): verifies `shared_bin_dir/<name>` directly (never bypassing via `/opt/homebrew/bin`), checks `sha256`, regular file, `nlink == 1`, zero symlinks, `root:wheel 0755` even when hash already matches; missing required binary fails closed (`required_binary_missing`).
+    - Serialized under `<LockDir>/.bins.lock` (`LOCK_EX`, Level 2; never nested with `.registry.lock`); cross-seat conflicting pinned `sha256` fails closed (`shared_bin_version_conflict`). `Apply` calls `SyncBins` ONCE explicitly and passes `SkipSyncBins: true` to identity setup. Shared binaries survive single-seat rollback/remove.
+  - **`skills[]` (`{ name, source, sha256? }`) & `skill_roots[]`:**
+    - Non-empty `skill_roots[]` required whenever `skills[]` or `agents_md_source` is set; roots MUST be clean abs non-symlink dirs owned by root or `opUID`, `mode & 0022 == 0`, outside seat home/`/tmp`/`/etc`/`/var`.
+    - Each `skill.source` inside `skill_roots[]` is either a single regular file OR a directory of `<= 64` regular non-symlink files (`<= 1 MiB`/file, `<= 4 MiB` total). Digest: file SHA-256 for single file; canonical tree SHA-256 (`<posix_relpath>\0<file_sha256>\n`, sorted) for directory.
+    - Descriptor validation on ALL skill files & `agents_md_source`: `openat(O_NOFOLLOW)`, `Fstat` (`S_IFREG`, `Nlink == 1`, `mode & 0002 == 0`, owner in `{0, opUID}` and `!= seatUID`, Darwin extended ACL check rejecting unexpected write/seat ACLs), bounded `io.LimitReader` copy.
+    - Managed inventory `<seat_home>/.haligward-managed/inventory.json` records `map[relpath]sha256` (pure content map, no timestamp/random ID). First publication onto an existing unmanaged destination file MUST fail closed (`unmanaged_destination_conflict`, never overwriting unrelated seat files). Update/removal verifies on-disk SHA-256 matches `inventory.json` (`managed_file_locally_modified` on conflicting update; preserve & warn on removal). Recoverable publication writes `.inventory.pending` storing `{ previous_hashes, intended_hashes }` before file renames and atomically commits `inventory.json` after renames so interrupted runs deterministically distinguish old vs new bytes!
+  - **`agents_md_source` + `template_vars`:** `agents_md_source` inside `skill_roots[]` (`<= 256 KiB`). Pure literal `{{VAR_NAME}}` substitution ONLY (zero `text/template` execution); keys `^[A-Z][A-Z0-9_]{0,63}$`, values `<= 256` UTF-8 bytes, zero control/BiDi chars, undefined `{{VAR}}` -> `undefined_template_var`, secret key names & secret value patterns -> `secret_pattern_rejected`.
+  - **Collision-Free Unified `v2` Environment (`resolveSeatEnvV2`):**
+    - Validates the COMPLETE slice of derived `(key, value, source)` tuples BEFORE constructing a map (catching duplicate derived `<PROVIDER>_DUMMY_MACRO` keys before collapse!).
+    - Declares ONE canonical owner for each shared proxy/TLS binding (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, rebased to `<seat_home>/.haligward-proxy/ca-bundle.pem`), rejects conflicting declarations across harness macros, `proxy.apis[]` macros/URLs, `unix_socket_endpoints[].env_var`, and `tooling.env_allowlist` (`env_var_collision` / `reserved_env_var_forbidden`), and applies secret-key and secret-value pattern rejection (`secret_pattern_rejected`) to `env_allowlist`.
+    - Delivers the EXACT same `ResolvedEnv` map to direct Sanctuary launch (`sanctuarySpec`), `plan.json`, `RunAsSeat` admission env, and the POSIX single-quoted `# >>> haligward-seat MANAGED ENV >>>` block in `.zshenv` (skipped if bytes unchanged; removed if empty).
+
+- `HW-SEAT2-007` (`decided`): **Unified Lock Protocol Across Both Ownership Modes, Readable Pending Claims, Authoritative Content-Based `ActiveGenerationDigest`, Crash-Safe Launch Recovery & Typed Adapters:**
+  - **Pure Zero-Mutation Preflight First:** Validate schema, `sun_path <= 100B`, operator identity, `EffectiveDirs`, tooling/templates/env, exact serialized registry JSON size (`<= 65,536B` after default expansion and formatting!), and read-only collision scan BEFORE creating/acquiring any lock. `--dry-run` acquires ZERO locks, creates ZERO files/dirs, exits `0` on valid plan or `2` on refusal.
+  - **Unified Total Lock Order (0 AB-BA, 0 Recursive Lock, Both Ownership Modes):**
+    - Level 1: `<LockDir>/<seat>.lock` (`LOCK_EX` for `Apply`, `Remove`, `SeatUp`, `SeatDown`, root `RegisterSeats`; `LOCK_SH` for standalone `AcquireSeatSandboxLaunch`). Batch `--all`/`--discover` acquires one `<seat>.lock` at a time in sorted seat order.
+    - Level 2 (disjoint, never nested with each other, never acquiring Level 1):
+      - **`<registryDir>/.registry.lock`** (`LOCK_EX`, owned by the registry owner so BOTH root AND operator-owned non-root `v1` `register` acquire the EXACT SAME lock file!). Inside `.registry.lock`, `Apply` calls `registerLocked` (zero recursive `<seat>.lock`!). Non-root `register` is restricted strictly to `v1` seats and MUST fail closed (`v2_requires_root`) if `<registryDir>/<seat>.json` is `v2` OR an operator-readable pending claim exists at `/opt/haligward/etc/claims/<seat>.claim.json`!
+      - `<LockDir>/.bins.lock` (`LOCK_EX` for `/opt/haligward/bin` staging).
+    - Level 3: `<LockDir>/<seat>.admitted.lock` (`LOCK_EX`, held by `registerAdmittedProcess`, idempotent `unregister`, and `removeAdmittedProcesses`) -> `<PFTokenDir>` (`LOCK_EX`) -> `<sessionDir>/host.lock` (`LOCK_EX|LOCK_NB`).
+    - **Post-lock authoritative re-read:** `SeatUp`, `SeatDown`, `Apply`, and `Remove` ALWAYS re-read the registered manifest (or verify `--config` SHA-256 preimage) AFTER acquiring `<seat>.lock`.
+    - **Lock-held verification admission (`acquireSeatSandboxLaunchLocked`):** Used inside `Apply` (holding `<seat>.lock` `LOCK_EX`), preserving SBPL profile validation + `.admitted.lock` PID registration without recursive `flock`. Plugin verification injected via CLI callback `PluginVerifyFunc` (zero `seatprobe <-> seatplugins` import cycle).
+    - **Idempotent `unregister`:** Bound to `ActivationGeneration`; if `<seat>.admitted.json` is absent (`ENOENT`) or entry absent, returns `nil` without recreating an empty file.
+  - **Operator-Readable Non-Secret Pending Claims (`/opt/haligward/etc/claims/<seat>.claim.json`, `0755 root` dir, `0644 root` file, ZERO secrets):**
+    - Published under `<registryDir>/.registry.lock` during Stage-1 `apply` BEFORE stopping in `awaiting_dependency` / `awaiting_proxy`. Records `operation_id`, `seat`, `listen_port`, `unix_socket_dirs`, `unix_socket_endpoints`, `reserved_proxy_dir`, `execution`, `shared_bins`, `pending_retirement`.
+    - Inspected alongside `<registryDir>/*.json` by EVERY cross-seat collision check (`apply`, `register`, standalone `SeatUp`, and non-root `proxy-apply` read-only scan).
+    - Unpublished claims can be explicitly cancelled via `sudo haligward-seat remove --seat <name> --confirm` (clears claim + `.ops` when no active runtime/proxy exists).
+    - While `pending_retirement == true`, `apply` and `SeatUp` MUST refuse activation (`seat_retirement_pending`).
+  - **Content-Based `ActiveGenerationDigest` & Crash-Safe Launch Recovery:**
+    - Extend `seatLaunchState` (`<LockDir>/<seat>.state.json`, additive `omitempty` preserving `v1` compat) with `ActivationGeneration`, `LaunchAttempted`, `ActiveGenerationDigest` (pure canonical content SHA-256 over `{config_digest, resource_policy, sbpl_sha256, effective_proxy_config_sha256, proxy_artifacts_sha256, tooling_content_sha256, plan_sha256}` — zero timestamps or random IDs!), and `Verified`.
+    - Persist `LaunchAttempted: true` + `ActivationGeneration` + `ActiveGenerationDigest` + `Verified: false` BEFORE detached `sanctuary_start`. On resume, inspect `seatLaunchState` + authenticated `proc_listpids`/`LOCAL_PEERPID` and reconstruct or cleanly stop prior launch via `downLocked` before starting anew.
+    - Required extended `verify` runs INSIDE `upLocked`'s rollback boundary (`rollbackNew`); failure on a newly started seat triggers full rollback (`stop` + remove `.sb` + `ensureZeroSeatPIDs`, preserving `.state.json` if ambiguous).
+    - Promote `Verified = true` ONLY after required `verify` succeeds (NEVER under `--skip-verify`; `--skip-verify` returns `status: "applied_unverified"`, `ok: true`, and never qualifies for `unchanged`).
+    - Fast-path `unchanged` requires: `seatLaunchState.Verified == true && seatLaunchState.ActiveGenerationDigest == desiredDigest` AND live `SeatStatus` + proxy `/healthz` healthy AND read-only SHA-256 verification of all managed files in `inventory.json` (plus `plan.json` & `.haligward-proxy/*`) matching expected hashes!
+  - **Result Adapters & Deterministic Exit Codes:**
+    - Typed adapters (`adaptProvision`, `adaptSyncBins`, `adaptRegister` verifying `status in {"registered","updated"}` AND manifest digest readback, `adaptSeatUp`, `adaptSeatDown`, `adaptCheckIsolation`) normalize every failed report into `*SeatError{Code, Kind, Message, Cause}` while preserving legacy `v1` batch APIs.
+    - Single CLI exit-code mapping (`apply`, `remove`, `proxy-apply`, `proxy-remove`, `verify`): `0` success/unchanged/applied_unverified/valid-dry-run; `1` runtime/verify error; `2` usage/validation/custody/collision/confirmation refusal; `3` explicit `WaitingError` (`awaiting_dependency`, `awaiting_proxy`, `awaiting_proxy_retirement`, structured JSON `{ok:false, status:"awaiting_*", ...}`).
+
+- `HW-SEAT2-008` (`decided`): **Extended `verify` & Strict Operation-Bound 2-Phase `remove` / `proxy-remove`:**
+  - `haligward-seat verify` extends `CheckIsolation` + `seatplugins.VerifyAll` (via lock-held admission inside `Apply`) + `SeatStatus` with: (1) `v2` proxy convergence + receipt digest recomputation + seat-local `ca-bundle.pem` digest, (2) negative Darwin Seatbelt network egress probe, (3) negative POSIX/cross-UID/parent-`readdir` checks + `ScanSeatForSecrets` 0 findings, (4) `unix_socket_endpoints[]` `<= 100B` / `S_IFSOCK` / parent-deny / seat-sandboxed `O_SEARCH` traversal checks, (5) optional `--live-smoke` (generic proxy + declared endpoint connect smoke).
+  - **Strict Operation-Bound 2-Phase Teardown:**
+    - `sudo haligward-seat remove --seat <name> --confirm` (refuses without `--confirm` exit `2`; `--dry-run` zero writes exit `0`):
+      - Phase A: acquires `<seat>.lock`, persists `operation_id` + `pending_retirement: true` on `.ops` & claim, runs `downLocked` (stops Sanctuary, removes `<seat>.sb`, confirms zero seat PIDs, clears `.state.json`/`.admitted.json`), cleans `<run_dir>/<name>/sanctuary`. If `v2` proxy is configured and no valid operation-bound `retired.json` exists (OR proxy `/healthz` is still reachable): retains `<registryDir>/<name>.json` + claim (`pending_retirement: true`) and exits `3` (`awaiting_proxy_retirement`) with exact command `haligward-seat proxy-remove --seat <name> --operation-id <op_id> --confirm`.
+      - Operator runs `haligward-seat proxy-remove --seat <name> [--operation-id <op_id>] --confirm` (non-root; refuses root `custody_violation` & missing `--confirm` exit `2`; verifies operator matches `.ops`/claim identity): boots out `gui/<opUID>/works.relux.haligward-proxy.<name>`, removes ONLY managed plist `works.relux.haligward-proxy.<name>.plist`, managed `policy.json`, and managed runtime files (`proxy-ready.json`, `env/`) — **preserving operator-managed input files (e.g. `token_file`s) and `audit.jsonl`!** — and writes `0600` operator-owned `<run_dir>/<name>/proxy/retired.json` (`operation_id`, `seat`, `operator_uid`, `retired_at`, `plist_removed: true`).
+      - Phase B (re-run `sudo haligward-seat remove --seat <name> --confirm`): verifies BOTH valid `retired.json` (matching current `operation_id`, `seat`, `operator_uid`, `plist_removed: true`) AND unreachable proxy `/healthz` (no absent-readiness-file shortcut!), THEN under `<registryDir>/.registry.lock` deletes `<registryDir>/<name>.json`, claim, and `.ops/<name>.op.json`, leaving `/opt/haligward/bin` and OS user `hw-*` intact (printing explicit `sudo haligward-seat delete --seat <name> --apply`), exits `0`.
+
+- `HW-SEAT2-009` (`decided`): **Crash, Partial-Failure, Recovery & `v1`-Compat Transition Table (14 States):**
+  - Covers: (1a) `--dry-run` zero writes exit `0`; (1b) preflight refusal incl. serialized `> 65,536B` zero writes exit `2`; (2) concurrent writers serialized via `<seat>.lock` + `<registryDir>/.registry.lock` + post-lock manifest re-read + readable claims; (3) `.bins.lock` staged shared binaries with approved pinned digests surviving single-seat rollback/remove; (4) interrupted account creation (`creating_account` before `created_uid` refuses `ambiguous_seat_account_ownership`; `account_created` with matching `created_uid` + locked/hidden/group verifies & completes marker); (5) missing external socket -> durable claim + `awaiting_dependency` exit `3`; (6) unconverged proxy -> durable claim + `awaiting_proxy` exit `3`; (7) `proxy-apply` convergence via `proxy-ready.json` digest recomputation + 3 `/healthz` headers (`Instance`, `Config-SHA256`, `Artifacts-SHA256`); (8) empty `proxy.apis[]` retires `policy.json`, capability env vars, and seat proxy artifacts; (9) `.inventory.pending` (`previous_hashes` + `intended_hashes`) recovers interrupted materialization & refuses unmanaged destination overwrites; (10) `LaunchAttempted` persisted before detach recovers crashed startup, and failed extended `verify` inside `upLocked` triggers `rollbackNew`; (11) `unchanged` fast-path verifies `Verified == true`, content-based `ActiveGenerationDigest`, live health, AND on-disk managed files; (12) changed `resource_policy`/endpoints/proxy/tooling performs controlled replacement (`downLocked(prev)` -> publish -> `upLocked(new)` -> `verify`); (13) 2-phase `remove` -> operation-bound `proxy-remove` (preserving inputs & `audit.jsonl`) -> finalize `remove` + idempotent `unregister`; (14) `seat-config/v1` 100% preserved.
+
+- `HW-SEAT2-010` (`decided`): **Executable Rule-to-Vector Conformance Matrix (`CONF-020`, Scoped Go Verification):**
+  - Offloaded verification on `work-mac` runs `go vet` and `go test -race -count=1` on active provider packages (`./cmd/haligward-seat/... ./cmd/haligward-proxy/... ./internal/seatprobe/... ./internal/seatfirewall/... ./internal/seatproxy/... ./internal/seatplugins/... ./internal/harnessregistry/...`).
+  - Acceptance evidence explicitly distinguishes root-skipped tests from executed passes, records Darwin client-only Unix socket traversal/connect evidence under Seatbelt, verifies staged arm64 codesigned binaries on read-only live `v1` seats + isolated temp `v2` fixtures (positive & refusal), and explicitly records that installed-binary live `v2` acceptance runs during operator cutover per zero-live-mutation policy.
+
+## 3. State Machine, Verdict Semantics & Data Model
+- **Convergence State Machine:** `Declared(v2) -> Preflight(schema, <=64KiB serialized, sun_path<=100B, opID, EffectiveDirs, collisions/claims) -> SyncBins(.bins.lock) -> IdentityV2(creating_account -> account_created -> identity_ready) -> ClaimPublished(claims/<seat>.claim.json) -> [MissingEndpoint: AwaitingDependency(rc=3) | UnconvergedProxy: AwaitingProxy(rc=3)] -> OperatorProxyApply(gui/<opUID>, policy, ready+healthz) -> Materialize(workspace, skills/inventory.pending, AGENTS.md, plan.json, seat-local proxy artifacts, .zshenv) -> RegisterLocked(.registry.lock) -> UpLocked(LaunchAttempted -> SBPL ValidateProfileForPolicy -> Sanctuary -> KernelCheck -> LockHeldVerify -> Verified=true) -> Active -> [RemovePhaseA(pending_retirement, downLocked, rc=3) -> OperatorProxyRemove(retired.json) -> RemovePhaseB(unregister, clear claim/ops, rc=0)]`.
+- **Exit Codes:** `0` success/unchanged/applied_unverified/valid-dry-run; `1` runtime/verify failure; `2` usage/schema/custody/collision/preflight/confirmation refusal; `3` resumable `WaitingError` (`awaiting_dependency`, `awaiting_proxy`, `awaiting_proxy_retirement`).
+
+## 4. Closed Wire / CLI / Config Contract & Deterministic Refusal Codes
+- **Config Versions:** `seat-config/v1` (preserved verbatim), `seat-config/v2` (closed `DisallowUnknownFields()`).
+- **New/Extended CLIs:** `haligward-seat proxy-apply`, `haligward-seat proxy-remove`, `haligward-seat apply`, `haligward-seat remove`, `haligward-seat verify [--live-smoke]`; `haligward-proxy run` additive readiness fields + 3 `/healthz` headers.
+- **Closed Refusal Codes:** `unsupported_seat_config_version`, `v1_v2_field_mismatch`, `proxy_required_in_v2`, `runtime_dir_collision`, `conflicting_plan_config`, `missing_session_plan`, `custody_violation`, `root_required`, `operator_identity_required`, `inconsistent_runtime_override`, `ambiguous_seat_account_ownership`, `unix_socket_path_too_long`, `proxy_port_collision`, `proxy_port_mismatch`, `proxy_block_unknown_required`, `proxy_not_converged`, `unix_socket_overlap`, `forbidden_shared_binary`, `unpinned_shared_binary`, `required_binary_missing`, `binary_digest_mismatch`, `shared_bin_version_conflict`, `unapproved_tooling_source`, `unmanaged_destination_conflict`, `managed_file_locally_modified`, `undefined_template_var`, `secret_pattern_rejected`, `reserved_env_var_forbidden`, `env_var_collision`, `v2_requires_root`, `seat_retirement_pending`, `confirmation_required`, `awaiting_dependency`, `awaiting_proxy`, `awaiting_proxy_retirement`.
+
+## 5. Honest Threat Model & Security Invariants
+- **Privilege & Custody Isolation:** Strict root/operator/seat separation prevents root from touching operator credentials/home/LaunchAgents, prevents `gui/501` hardcoding, and binds operator identity durably in `.ops` across resume and retirement.
+- **SBPL & IPC Boundary Integrity:** Client-only literal endpoints deny parent `file-write*` and `file-read-data` while preserving Darwin `O_SEARCH` traversal, verified by closed-world AST validation (`ValidateProfileForPolicy`) across every `v2` activation, admission, and status path, and protected against APFS case-folded self/cross-seat overlap.
+- **Stale-Proxy & Copy TOCTOU Defense:** Recomputing `effective_config_sha256` and `artifacts_sha256` from `proxy-ready.json`, matching 3 live `/healthz` headers, verifying copied seat-local bytes against `ready.Artifacts`, and re-checking `/healthz` after copying closes stale-file and rotation races.
+- **Tooling Provenance & Local-Edit Preservation:** Pinned `sha256` shared binaries, fd-validated (`O_NOFOLLOW`, `Nlink==1`, ACL-checked) approved `skill_roots`, pure `{{VAR}}` substitution, unmanaged-destination refusal, and `.inventory.pending` dual-hash recovery prevent arbitrary file disclosure, template injection, or seat data clobbering.
+- **Deadlock & Orphan Prevention:** Strict 3-level lock hierarchy (`<seat>.lock` -> `<registryDir>/.registry.lock` | `.bins.lock` -> `.admitted.lock` -> `PFTokenDir` -> `host.lock`) shared across both ownership modes, lock-held verification admission, pre-detach `LaunchAttempted` persistence, rollback inside `upLocked`, and idempotent `unregister` eliminate AB-BA deadlocks, recursive `flock`, duplicate Sanctuary processes, and orphan admission files.
+
+## 6. Conformance Matrix (`HW-SEAT2-001..010` -> `CONF-020`)
+| Rule ID | Verification Target | Executable Test Vector (`CONF-020`, `TOOL-003`) |
+|---|---|---|
+| `HW-SEAT2-001` | Shared decoder, `v1`/`v2` gating (incl. `null`), uncapped standalone `v1`, 64 KiB `v2`, distinct runtime dirs, `runtime.command` plan & workspace | `internal/seatprobe::TestSeatConfigV2DecodeAndV1Compat` |
+| `HW-SEAT2-002` | Custody refusal, durable `OperatorIdentity`, `EffectiveDirs`, operator-home subtree refusal, `sudo`/`RootOnly`, `v2` `/usr/bin/false` + `IsHidden=1` + interrupted creation | `internal/seatprobe::TestCustodyMatrixOperatorResolutionAndRootDestinations` |
+| `HW-SEAT2-003` | `sun_path` 99/100/101B boundaries on host/runner/supervisor/sign/endpoint/vault sockets + `sanctuary` resolved runtime | `internal/seatprobe::TestUnixSocketPathLengthBoundaries` |
+| `HW-SEAT2-004` | Port collisions, mandatory `block_unknown`, `ca_bundle_sha256`, `env_digest`, `effective_config_sha256`, `artifacts_sha256`, 3 `/healthz` headers, post-copy recheck, empty-mount retirement | `internal/seatprobe::TestProxyConvergenceAndEmptyMountRetirement` + `cmd/haligward-proxy::TestProxyReadinessConvergenceHeaders` |
+| `HW-SEAT2-005` | `Policy.UnixSocketEndpoints`, `ValidateProfileForPolicy` across all `v2` consumers, mixed `v1`/`v2` symmetric overlap matrix, live Darwin `sandbox-exec` client traversal/sibling-deny | `internal/seatfirewall::TestSeatbeltClientEndpointsAndPolicyValidation` + `internal/seatprobe::TestMixedV1V2SymmetricOverlapMatrix` |
+| `HW-SEAT2-006` | Pinned `shared_bins`, host-only denylist, cross-seat digest conflict, fd/ACL-validated `skills`, `.inventory.pending`, unmanaged-dest refusal, `{{VAR}}`, collision-free `ResolvedEnv` | `internal/seatprobe::TestToolingProvenanceInventoryAndUnifiedEnv` |
+| `HW-SEAT2-007` | Pure preflight incl. serialized size, unified `<registryDir>/.registry.lock`, readable claims, lock-held verify, post-lock re-read, `LaunchAttempted` recovery, `ActiveGenerationDigest`, `unchanged` file check, adapters & exit codes | `internal/seatprobe::TestApplyOrchestratorTransitionsAndRecovery` |
+| `HW-SEAT2-008` | Extended `verify` negative checks, operation-bound 2-phase `remove` -> `proxy-remove` (preserving inputs & `audit.jsonl`) -> finalize, idempotent `unregister` | `internal/seatprobe::TestVerifyAndTwoPhaseCustodyTeardown` |
+| `HW-SEAT2-009` | All 14 crash/partial-failure/recovery/`v1`-compat transition table states | `internal/seatprobe::TestCrashRecoveryTransitionTable14States` |
+| `HW-SEAT2-010` | Scoped `work-mac` `go vet` + `go test -race -count=1`, staged arm64 codesigned binaries, live `v1` read-only + temp `v2` Darwin Real-Seam | `cmd/haligward-seat::TestApplyCLIV2Contracts` + recorded Darwin Real-Seam evidence |
 
 ---
 

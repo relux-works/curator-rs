@@ -2,7 +2,7 @@
 
 > **Key:** `SPEC-018` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r4` (`rev_eoo7bftb4ecoeetyoan4y463fm`)
 > **Grounded On:** [SPEC-007](./SPEC-007.md), [SPEC-017](./SPEC-017.md)
-> **Supports:** [CONF-011](./CONF-011.md), [REG-001](./REG-001.md)
+> **Supports:** [CONF-011](./CONF-011.md), [REG-001](./REG-001.md), [SPEC-029](./SPEC-029.md)
 
 # SPEC-018: Universal Zero-Secret Capability Proxy & Host-Side sign.sock (haligward-proxy) (HW-PROXY-001..010)
 
