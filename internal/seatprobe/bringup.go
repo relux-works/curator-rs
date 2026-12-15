@@ -1396,7 +1396,11 @@ func resolveSeatSandboxLaunchWithLock(seat string, seatUID uint32, sandboxDir, r
 }
 
 func acquireSeatSandboxLaunchWithLock(seat string, seatUID uint32, sandboxDir, registryDir string, euid int, lockDir string, httpClient *http.Client) (*SeatSandboxAdmission, error) {
-	return acquireSeatSandboxLaunchCore(seat, seatUID, sandboxDir, registryDir, "", euid, lockDir, nil, false, -1, httpClient)
+	allowedOpUID := -1
+	if euid >= MinSeatUID {
+		allowedOpUID = euid
+	}
+	return acquireSeatSandboxLaunchCore(seat, seatUID, sandboxDir, registryDir, "", euid, lockDir, nil, false, allowedOpUID, httpClient)
 }
 
 // acquireSeatSandboxLaunchLocked performs full Seatbelt profile validation and
@@ -1586,7 +1590,7 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	}
 	proxyEnvSlice := seatProxyEnv(cfg, listenAddr)
 	if cfg.IsV2() {
-		if v2Env, verr := resolveV2EnvFromReadyFile(resPol, allowedOperatorUID, int(seatUID)); verr == nil && len(v2Env) > 0 {
+		if v2Env, verr := resolveV2EnvFromReadyFileWithContext(resPol, allowedOperatorUID, euid, int(seatUID)); verr == nil && len(v2Env) > 0 {
 			proxyEnvSlice = formatSortedEnvMap(v2Env)
 		} else if verr != nil {
 			return fail(fmt.Errorf("seatprobe: resolving unified v2 admission environment for %q: %w", seat, verr))
@@ -1618,13 +1622,30 @@ func formatSortedEnvMap(m map[string]string) []string {
 }
 
 func resolveV2EnvFromReadyFile(pol ResolvedSeatPolicy, allowedOperatorUID, seatUID int) (map[string]string, error) {
+	return resolveV2EnvFromReadyFileWithContext(pol, allowedOperatorUID, os.Geteuid(), seatUID)
+}
+
+func resolveV2EnvFromReadyFileWithContext(pol ResolvedSeatPolicy, allowedOperatorUID, euid, seatUID int) (map[string]string, error) {
 	opUID := allowedOperatorUID
+	if opUID <= 0 && euid >= MinSeatUID {
+		opUID = euid
+	}
 	if opUID <= 0 {
 		if u, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SUDO_UID"))); err == nil && u >= MinSeatUID {
 			opUID = u
-		} else if pol.Config.Proxy != nil && pol.Config.Proxy.OperatorUser != "" {
-			if acct := defaultLookupUser(pol.Config.Proxy.OperatorUser); acct.Exists {
+		} else if su := strings.TrimSpace(os.Getenv("SUDO_USER")); su != "" {
+			if acct := defaultLookupUser(su); acct.Exists && acct.UID >= MinSeatUID {
 				opUID = acct.UID
+			}
+		} else if pol.Config.Proxy != nil && pol.Config.Proxy.OperatorUser != "" {
+			if acct := defaultLookupUser(pol.Config.Proxy.OperatorUser); acct.Exists && acct.UID >= MinSeatUID {
+				opUID = acct.UID
+			}
+		} else if euid == 0 {
+			if opRec, ok, oerr := readOpRecord(pol.Dirs.OpsDir, pol.Config.Seat); oerr == nil && ok {
+				if liveOp, rerr := ReconcilePersistedOperatorAgainstOS(opRec.Operator, nil, nil); rerr == nil {
+					opUID = liveOp.UID
+				}
 			}
 		}
 	}
@@ -2668,6 +2689,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	}
 
 	var activeState *seatLaunchState
+	var recordedGenerationDigest string
 	r.Sanctuary, err = e.probe(ctx, cfg, cred, cred.UID)
 	if err == nil && r.Sanctuary.Alive {
 		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, v2PolicyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
@@ -2677,9 +2699,8 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 			return err
 		}
 		if curSt, stErr := readSeatLaunchState(lifeLock.dir, cfg.Seat); stErr == nil {
-			if o.ActiveGenerationDigest != "" {
-				curSt.ActiveGenerationDigest = o.ActiveGenerationDigest
-			}
+			// Preserve the ACTUAL recorded generation digest before any comparison (P1-12 / HW-SEAT2-007).
+			recordedGenerationDigest = curSt.ActiveGenerationDigest
 			activeState = &curSt
 		}
 		r.Steps = append(r.Steps, LifecycleStep{Name: "sanctuary_start", Status: "skipped", Detail: "already running under Seatbelt"})
@@ -2894,9 +2915,13 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	}
 	if activeState != nil && !o.SkipVerifyPromote {
 		// On seat-config/v2, bind Verified=true strictly to successful extended
-		// verification (VerifyLockedHook) AND matching ActiveGenerationDigest so
-		// standalone SeatUp cannot promote an unverified v2 generation (HW-SEAT2-007).
-		canPromote := !cfg.IsV2() || (o.VerifyLockedHook != nil && o.ActiveGenerationDigest != "" && activeState.ActiveGenerationDigest == o.ActiveGenerationDigest)
+		// verification (VerifyLockedHook) AND matching ACTUAL recorded ActiveGenerationDigest
+		// (never overwriting the recorded digest before comparing; P1-12 / HW-SEAT2-007).
+		actualGen := activeState.ActiveGenerationDigest
+		if recordedGenerationDigest != "" {
+			actualGen = recordedGenerationDigest
+		}
+		canPromote := !cfg.IsV2() || (o.VerifyLockedHook != nil && o.ActiveGenerationDigest != "" && actualGen == o.ActiveGenerationDigest)
 		if canPromote {
 			activeState.Verified = true
 			if werr := writeSeatLaunchState(lifeLock.dir, *activeState); werr != nil {

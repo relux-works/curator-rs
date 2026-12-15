@@ -121,11 +121,16 @@ func VerifySeat(ctx context.Context, opts VerifySeatOptions) (VerifySeatReport, 
 			opID, err = ResolveOperatorIdentityForOperator(cfg, euid, opts.LookupUserByID)
 		}
 		if err != nil {
-			// NEVER swallow custody_violation! Only adopt persisted .ops operator identity
-			// when direct root invocation had no SUDO_UID / proxy.operator_user context.
+			// NEVER swallow custody_violation! When direct root invocation had no
+			// SUDO_UID / proxy.operator_user context, reconcile the persisted .ops
+			// operator identity against the live OS account database (5 fields, P0-03).
 			var se *SeatError
 			if errors.As(err, &se) && se.Code == ErrCodeOperatorIdentityReq && hasOpRec {
-				opID = opRec.Operator
+				liveOp, oserr := ReconcilePersistedOperatorAgainstOS(opRec.Operator, sctx.LookupUser, opts.LookupUserByID)
+				if oserr != nil {
+					return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: oserr.Error()}, oserr
+				}
+				opID = liveOp
 			} else {
 				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: err.Error()}, err
 			}
@@ -398,10 +403,22 @@ func verifySeatCore(
 					if lsRes.ExitCode == 0 {
 						negErrs = append(negErrs, fmt.Errorf("seat unexpectedly listed endpoint parent directory %s under Seatbelt", parent))
 					}
-					// Verify O_SEARCH traversal + S_IFSOCK lookup without parent readdir (cd parent && test -S leaf).
+					// Verify actual Darwin O_SEARCH (O_EXEC|O_DIRECTORY = 0x40000000|O_DIRECTORY)
+					// traversal + S_IFSOCK lookup without parent readdir (P1-17 / HW-SEAT2-008).
+					pyProbe := `import os, stat, sys
+parent, leaf = sys.argv[1], sys.argv[2]
+search = getattr(os, "O_SEARCH", 0x40000000 | os.O_DIRECTORY)
+fd = os.open(parent, search)
+try:
+    st = os.lstat(os.path.join(parent, leaf))
+    if not stat.S_ISSOCK(st.st_mode):
+        raise SystemExit("not a socket")
+finally:
+    os.close(fd)
+`
 					travRes := runner.Run(ctx, ExecSpec{
 						Binary:     sandboxExecBinary,
-						Args:       []string{"-f", profilePath, "/bin/sh", "-c", `cd "$1" && test -S "$2"`, "_", parent, filepath.Base(canon)},
+						Args:       []string{"-f", profilePath, "/usr/bin/python3", "-I", "-B", "-c", pyProbe, parent, filepath.Base(canon)},
 						Credential: cred,
 						Dir:        neutralSeatExecDir,
 						Env:        []string{"PATH=/usr/bin:/bin"},
@@ -417,7 +434,7 @@ func verifySeatCore(
 			if opts.SkipNegativeProbes {
 				reason = "skipped (SkipNegativeProbes enabled by test harness)"
 			}
-			rep.Checks = append(rep.Checks, VerifyCheckItem{Name: "negative_seatbelt_probes", Passed: true, Skipped: true, Detail: reason})
+			rep.Checks = append(rep.Checks, VerifyCheckItem{Name: "negative_seatbelt_probes", Passed: false, Skipped: true, Detail: reason})
 		}
 
 		// Optional generic --live-smoke (proxy /healthz + endpoint AF_UNIX connect).
@@ -537,7 +554,10 @@ func RenderVerifySeatReport(r VerifySeatReport) string {
 	fmt.Fprintf(&b, "Haligward Seat Verify: seat=%s version=%s ok=%t\n", r.Seat, r.Version, r.OK)
 	for _, c := range r.Checks {
 		mark := "PASS"
-		if !c.Passed {
+		switch {
+		case c.Skipped:
+			mark = "SKIP"
+		case !c.Passed:
 			mark = "FAIL"
 		}
 		fmt.Fprintf(&b, "  [%s] %s: %s\n", mark, c.Name, c.Detail)

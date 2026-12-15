@@ -461,18 +461,18 @@ func NewBearerAPIRule(provider, host string, matchPaths, matchMethods, denyMetho
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var reservedSeatEnvKeys = map[string]struct{}{
-	"HTTPS_PROXY":                     {},
-	"HTTP_PROXY":                      {},
-	"NO_PROXY":                        {},
-	"SSL_CERT_FILE":                   {},
-	"NODE_EXTRA_CA_CERTS":             {},
-	"REQUESTS_CA_BUNDLE":              {},
-	"CURL_CA_BUNDLE":                  {},
+	"HTTPS_PROXY":                      {},
+	"HTTP_PROXY":                       {},
+	"NO_PROXY":                         {},
+	"SSL_CERT_FILE":                    {},
+	"NODE_EXTRA_CA_CERTS":              {},
+	"REQUESTS_CA_BUNDLE":               {},
+	"CURL_CA_BUNDLE":                   {},
 	"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH": {},
-	"PATH":                            {},
-	"HOME":                            {},
-	"LD_PRELOAD":                      {},
-	"DYLD_INSERT_LIBRARIES":           {},
+	"PATH":                             {},
+	"HOME":                             {},
+	"LD_PRELOAD":                       {},
+	"DYLD_INSERT_LIBRARIES":            {},
 }
 
 func isLoopbackUpstreamHost(host string) bool {
@@ -559,7 +559,7 @@ func BuildCapabilitySeatEnv(proxyAddr string, rules []CredentialRule) map[string
 	for _, rule := range rules {
 		key := rule.MacroEnvVar
 		if key == "" && rule.ModeAMount != "" && rule.Provider != "" {
-			key = sanitizeEnvIdent(rule.Provider) + "_DUMMY_MACRO"
+			key = SanitizeEnvIdent(rule.Provider) + "_DUMMY_MACRO"
 		}
 		if key != "" && rule.Macro != "" {
 			env[key] = rule.Macro
@@ -571,7 +571,9 @@ func BuildCapabilitySeatEnv(proxyAddr string, rules []CredentialRule) map[string
 	return env
 }
 
-func sanitizeEnvIdent(provider string) string {
+// SanitizeEnvIdent converts a capability provider name into an uppercase POSIX
+// environment identifier prefix (shared across seatproxy and seatprobe preflight).
+func SanitizeEnvIdent(provider string) string {
 	ident := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z':
@@ -581,11 +583,15 @@ func sanitizeEnvIdent(provider string) string {
 		default:
 			return '_'
 		}
-	}, provider)
+	}, strings.TrimSpace(provider))
 	if ident != "" && ident[0] >= '0' && ident[0] <= '9' {
 		return "_" + ident
 	}
 	return ident
+}
+
+func sanitizeEnvIdent(provider string) string {
+	return SanitizeEnvIdent(provider)
 }
 
 func validRepoSlug(repo string) bool {

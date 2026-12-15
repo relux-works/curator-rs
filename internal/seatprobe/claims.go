@@ -200,27 +200,27 @@ func lockRegistryDir(ctx context.Context, registryDir string, a manifestAccess, 
 		system := isUnderDir(dirPath, "/opt/haligward")
 		p, perr := openDirChain(parent, !system || a.euid == 0, 0o755, a.trusts)
 		if perr != nil {
-			return nil, perr
+			return nil, fmt.Errorf("opening registry parent %s: %w", parent, perr)
 		}
 		merr := unix.Mkdirat(int(p.Fd()), filepath.Base(dirPath), 0o700)
 		created := merr == nil
 		_ = p.Close()
-		if !created && !errors.Is(merr, os.ErrExist) {
-			return nil, merr
+		if !created && !errors.Is(merr, syscall.EEXIST) && !errors.Is(merr, os.ErrExist) {
+			return nil, fmt.Errorf("creating registry dir %s: %w", dirPath, merr)
 		}
 		d, st, err = openPrivateDir(dirPath, a)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("opening created registry dir %s: %w", dirPath, err)
 		}
 		if created {
 			if cerr := d.Chmod(0o700); cerr != nil {
 				d.Close()
-				return nil, cerr
+				return nil, fmt.Errorf("chmod registry dir %s: %w", dirPath, cerr)
 			}
 			if a.euid == 0 && owner >= 0 && int(effectiveOwnerUID(dirPath, st)) != owner {
 				if cerr := chownPrivateFile(d, owner); cerr != nil {
 					d.Close()
-					return nil, cerr
+					return nil, fmt.Errorf("chown registry dir %s: %w", dirPath, cerr)
 				}
 				st.Uid = uint32(owner)
 			}
@@ -231,10 +231,20 @@ func lockRegistryDir(ctx context.Context, registryDir string, a manifestAccess, 
 
 	regOwner := int(effectiveOwnerUID(dirPath, st))
 	const lockName = ".registry.lock"
-	fd, err := unix.Openat(int(d.Fd()), lockName, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	var fd int
+	for attempt := 0; attempt < 5; attempt++ {
+		fd, err = unix.Openat(int(d.Fd()), lockName, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.EEXIST) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if err != nil {
 		d.Close()
-		return nil, err
+		return nil, fmt.Errorf("opening registry lock %s: %w", filepath.Join(d.Name(), lockName), err)
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(d.Name(), lockName))
 	var lst syscall.Stat_t
@@ -313,6 +323,21 @@ type seatCollisionEntry struct {
 	ClaimedSegs map[string]string
 }
 
+// seatCollisionExecSegments derives the exact equivalent execution-segment set
+// for BOTH resolved manifests and pending claims using identical inputs (P1-02 / R1:16).
+func seatCollisionExecSegments(seat, execution string, socketDirs []string, reservedProxyDir string) map[string]string {
+	synCfg := SeatConfig{
+		Seat:    seat,
+		Runtime: &SeatRuntimeConfig{Execution: execution},
+	}
+	allDirs := make([]string, 0, len(socketDirs)+1)
+	allDirs = append(allDirs, socketDirs...)
+	if strings.TrimSpace(reservedProxyDir) != "" {
+		allDirs = append(allDirs, reservedProxyDir)
+	}
+	return seatClaimedExecSegments(synCfg, allDirs)
+}
+
 func collisionEntryFromPolicy(pol ResolvedSeatPolicy) seatCollisionEntry {
 	bins := map[string]string{}
 	if pol.Config.Tooling != nil {
@@ -336,20 +361,11 @@ func collisionEntryFromPolicy(pol ResolvedSeatPolicy) seatCollisionEntry {
 		Endpoints:   pol.ExternalUnixEndpoints,
 		Execution:   pol.Runtime.Execution,
 		SharedBins:  bins,
-		ClaimedSegs: seatClaimedExecSegments(pol.Config, pol.SeatUnixSocketDirs),
+		ClaimedSegs: seatCollisionExecSegments(pol.Config.Seat, pol.Runtime.Execution, pol.SeatUnixSocketDirs, pol.ReservedProxyDir),
 	}
 }
 
 func collisionEntryFromClaim(c PendingSeatClaim) seatCollisionEntry {
-	synCfg := SeatConfig{
-		Seat:    c.Seat,
-		Runtime: &SeatRuntimeConfig{Execution: c.Execution},
-	}
-	allDirs := make([]string, 0, len(c.UnixSocketDirs)+1)
-	allDirs = append(allDirs, c.UnixSocketDirs...)
-	if c.ReservedProxyDir != "" {
-		allDirs = append(allDirs, c.ReservedProxyDir)
-	}
 	return seatCollisionEntry{
 		Seat:        c.Seat,
 		IsV2:        true,
@@ -359,7 +375,7 @@ func collisionEntryFromClaim(c PendingSeatClaim) seatCollisionEntry {
 		Endpoints:   c.UnixSocketEndpoints,
 		Execution:   c.Execution,
 		SharedBins:  c.SharedBins,
-		ClaimedSegs: seatClaimedExecSegments(synCfg, allDirs),
+		ClaimedSegs: seatCollisionExecSegments(c.Seat, c.Execution, c.UnixSocketDirs, c.ReservedProxyDir),
 	}
 }
 
@@ -669,32 +685,35 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 }
 
 // finalizeRetirementLocked atomically deletes <registryDir>/<seat>.json,
-// <claimsDir>/<seat>.claim.json, and <opsDir>/<seat>.op.json while holding
-// Level-2 <registryDir>/.registry.lock, propagating every deletion error (HW-SEAT2-008).
+// <claimsDir>/<seat>.claim.json, and <opsDir>/<seat>.op.json in strict recovery
+// order while ALWAYS holding a Level-2 transaction lock (P1-01 / HW-SEAT2-008):
+//   - Acquires <registryDir>/.registry.lock (creating registryDir if absent when
+//     no unlocked cleanup is permitted; never executes unlocked).
+//   - Deletes manifest -> syncs dir -> deletes claim -> deletes op record LAST so
+//     any prior failure retains durable recovery metadata in .ops.
 func finalizeRetirementLocked(ctx context.Context, seat string, dirs EffectiveDirs, a manifestAccess) error {
 	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
-	regLock, err := lockRegistryDir(ctx, regDir, a, false, a.euid, 15*time.Second)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	regLock, err := lockRegistryDir(ctx, regDir, a, true, a.euid, 15*time.Second)
+	if err != nil {
+		return fmt.Errorf("acquiring registry transaction lock for retirement: %w", err)
 	}
-	if regLock != nil {
-		defer regLock.Close()
-		uerr := unix.Unlinkat(int(regLock.dir.Fd()), seat+".json", 0)
-		if uerr != nil && !errors.Is(uerr, os.ErrNotExist) && !errors.Is(uerr, syscall.ENOENT) {
-			return uerr
-		}
-		if serr := regLock.dir.Sync(); serr != nil {
-			return serr
-		}
+	defer regLock.Close()
+
+	uerr := unix.Unlinkat(int(regLock.dir.Fd()), seat+".json", 0)
+	if uerr != nil && !errors.Is(uerr, os.ErrNotExist) && !errors.Is(uerr, syscall.ENOENT) {
+		return fmt.Errorf("removing registry manifest: %w", uerr)
 	}
-	var errs []error
+	if serr := regLock.dir.Sync(); serr != nil {
+		return fmt.Errorf("syncing registry directory: %w", serr)
+	}
 	if cerr := removePendingClaim(dirs.ClaimsDir, seat); cerr != nil {
-		errs = append(errs, fmt.Errorf("removing pending claim: %w", cerr))
+		// Retain .ops/<seat>.op.json until claim removal succeeds!
+		return fmt.Errorf("removing pending claim (operation record retained for recovery): %w", cerr)
 	}
 	if oerr := removeOpRecord(dirs.OpsDir, seat); oerr != nil {
-		errs = append(errs, fmt.Errorf("removing operation record: %w", oerr))
+		return fmt.Errorf("removing operation record: %w", oerr)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // Keep slices import available when sorting claims/peers.

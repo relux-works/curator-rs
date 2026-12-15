@@ -108,6 +108,45 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 		ctx = context.Background()
 	}
 
+	// Validate ALL effective Unix socket paths (<= 100B, P1-04 / HW-SEAT2-003)
+	// BEFORE account lookup or sandbox admission so invalid overrides always fail
+	// closed with typed unix_socket_path_too_long (exit 2).
+	execID, socketPath := ResolveSeatSanctuarySocket(normSeat, normUser, opts.Execution, opts.RunDir, opts.Socket)
+	if execID == "" || socketPath == "" {
+		return SanctuaryStartResult{}, errors.New("seatprobe: unable to resolve execution ID or socket path")
+	}
+	if err := ValidateUnixSocketPathLength("runtime.socket", socketPath); err != nil {
+		return SanctuaryStartResult{}, err
+	}
+	if supSock := strings.TrimSpace(opts.SupervisorSocket); supSock != "" {
+		if err := ValidateUnixSocketPathLength("supervisor_socket", supSock); err != nil {
+			return SanctuaryStartResult{}, err
+		}
+	}
+	sockGroup := strings.TrimSpace(opts.SocketGroup)
+	if sockGroup == "" {
+		sockGroup = DefaultIPCGroup
+	}
+	if err := ValidateGroupName(sockGroup); err != nil {
+		return SanctuaryStartResult{}, err
+	}
+	sockMode := strings.TrimSpace(opts.SocketMode)
+	if sockMode == "" {
+		sockMode = "0660"
+	}
+	if sockMode != "0600" && sockMode != "0660" {
+		return SanctuaryStartResult{}, fmt.Errorf("seatprobe: invalid --socket-mode %q (want 0600 or 0660)", sockMode)
+	}
+	sanctuaryHome := strings.TrimSpace(opts.SanctuaryHome)
+	if sanctuaryHome == "" {
+		sanctuaryHome = filepath.Join(normHome, ".haligward", "sanctuary")
+	} else {
+		sanctuaryHome = filepath.Clean(sanctuaryHome)
+	}
+	if err := ValidateUnixSocketPathLength("runner.sock", filepath.Join(sanctuaryHome, "sessions", execID, "runner.sock")); err != nil {
+		return SanctuaryStartResult{}, err
+	}
+
 	lookupUser := opts.LookupUser
 	if lookupUser == nil {
 		lookupUser = defaultLookupUser
@@ -123,6 +162,12 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 		}
 		if strings.TrimSpace(opts.SeatHome) == "" && acct.HomeDir != "" {
 			normHome = filepath.Clean(acct.HomeDir)
+			if strings.TrimSpace(opts.SanctuaryHome) == "" {
+				sanctuaryHome = filepath.Join(normHome, ".haligward", "sanctuary")
+				if err := ValidateUnixSocketPathLength("runner.sock", filepath.Join(sanctuaryHome, "sessions", execID, "runner.sock")); err != nil {
+					return SanctuaryStartResult{}, err
+				}
+			}
 		}
 	}
 
@@ -151,33 +196,6 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 			sandboxProfile = adm.ProfilePath
 			proxyEnv = adm.ProxyEnv
 		}
-	}
-
-	execID, socketPath := ResolveSeatSanctuarySocket(normSeat, normUser, opts.Execution, opts.RunDir, opts.Socket)
-	if execID == "" || socketPath == "" {
-		return SanctuaryStartResult{}, errors.New("seatprobe: unable to resolve execution ID or socket path")
-	}
-	if err := ValidateUnixSocketPathLength("runtime.socket", socketPath); err != nil {
-		return SanctuaryStartResult{}, err
-	}
-	if supSock := strings.TrimSpace(opts.SupervisorSocket); supSock != "" {
-		if err := ValidateUnixSocketPathLength("supervisor_socket", supSock); err != nil {
-			return SanctuaryStartResult{}, err
-		}
-	}
-	sockGroup := strings.TrimSpace(opts.SocketGroup)
-	if sockGroup == "" {
-		sockGroup = DefaultIPCGroup
-	}
-	if err := ValidateGroupName(sockGroup); err != nil {
-		return SanctuaryStartResult{}, err
-	}
-	sockMode := strings.TrimSpace(opts.SocketMode)
-	if sockMode == "" {
-		sockMode = "0660"
-	}
-	if sockMode != "0600" && sockMode != "0660" {
-		return SanctuaryStartResult{}, fmt.Errorf("seatprobe: invalid --socket-mode %q (want 0600 or 0660)", sockMode)
 	}
 
 	// Build isolated per-seat harness environment dynamically from harnessregistry.
@@ -234,16 +252,6 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	sessionHostName := "haligward-sanctuary"
 	if resolved, rerr := providers.DefaultResolver().Resolve(config.ProviderRoleSessionHost); rerr == nil && resolved.Executable != "" {
 		sessionHostName = filepath.Base(resolved.Executable)
-	}
-	sanctuaryHome := strings.TrimSpace(opts.SanctuaryHome)
-	if sanctuaryHome == "" {
-		sanctuaryHome = filepath.Join(normHome, ".haligward", "sanctuary")
-	} else {
-		sanctuaryHome = filepath.Clean(sanctuaryHome)
-	}
-	runnerSock := filepath.Join(sanctuaryHome, "sessions", execID, "runner.sock")
-	if err := ValidateUnixSocketPathLength("runner.sock", runnerSock); err != nil {
-		return SanctuaryStartResult{}, err
 	}
 	sanctuaryBin := filepath.Join(SharedBinDir, sessionHostName)
 

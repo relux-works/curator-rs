@@ -321,6 +321,31 @@ func validateTarget(seat string, all bool, config string) error {
 	return nil
 }
 
+// LoadRegisteredSeatConfig looks up a single seat through the shared trusted
+// registry reader (openPrivateDir + O_NOFOLLOW + owner/mode checks + shared
+// DecodeSeatConfig). Returns (cfg, path, true, nil) if present, (zero, "", false, nil)
+// ONLY when the registry directory or seat manifest does not exist, and propagates
+// all other lookup/security/decode errors fail-closed (P1-16, NEW-03).
+func LoadRegisteredSeatConfig(registryDir, seat string) (SeatConfig, string, bool, error) {
+	if err := ValidateSeatName(seat); err != nil {
+		return SeatConfig{}, "", false, err
+	}
+	regDir := fallback(strings.TrimSpace(registryDir), DefaultRegistryDir)
+	sctx := defaultSafetyContext()
+	a := newManifestAccess(os.Geteuid(), &sctx)
+	manifests, err := resolveTargetManifests(seat, false, "", regDir, "", a)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return SeatConfig{}, "", false, nil
+		}
+		return SeatConfig{}, "", false, err
+	}
+	if len(manifests) != 1 {
+		return SeatConfig{}, "", false, nil
+	}
+	return manifests[0].cfg, manifests[0].path, true, nil
+}
+
 func resolveTargetManifests(seat string, all bool, config, registry, bin string, a manifestAccess) ([]registeredManifest, error) {
 	if err := validateTarget(seat, all, config); err != nil {
 		return nil, err

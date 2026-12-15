@@ -288,6 +288,7 @@ var (
 		"REQUESTS_CA_BUNDLE":               true,
 		"CURL_CA_BUNDLE":                   true,
 		"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH": true,
+		"GIT_SSL_CAINFO":                   true,
 		"LD_PRELOAD":                       true,
 		"LD_LIBRARY_PATH":                  true,
 		"SSH_AUTH_SOCK":                    true,
@@ -839,7 +840,7 @@ func DerivedAPIEnvKeys(apis []SeatProxyAPIMountSpec) []string {
 		if k := strings.TrimSpace(api.MacroEnvVar); k != "" {
 			keys = append(keys, k)
 		} else if strings.TrimSpace(api.Mount) != "" {
-			san := sanitizeProviderEnvPrefix(api.Provider)
+			san := seatproxy.SanitizeEnvIdent(api.Provider)
 			if san != "" {
 				keys = append(keys, san+"_DUMMY_MACRO")
 			}
@@ -852,15 +853,7 @@ func DerivedAPIEnvKeys(apis []SeatProxyAPIMountSpec) []string {
 }
 
 func sanitizeProviderEnvPrefix(provider string) string {
-	var b strings.Builder
-	for _, r := range strings.ToUpper(strings.TrimSpace(provider)) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return strings.Trim(b.String(), "_")
+	return seatproxy.SanitizeEnvIdent(provider)
 }
 
 func validateV2EnvNamespace(c SeatConfig) error {
@@ -1053,6 +1046,43 @@ func ReconcileOperatorIdentity(persisted, current OperatorIdentity) error {
 				current.Username, current.UID, current.GID, current.HomeDir, current.LaunchDomain), nil)
 	}
 	return nil
+}
+
+// ReconcilePersistedOperatorAgainstOS resolves the persisted operator identity
+// against the live OS account database by both UID and username and verifies
+// all five canonical fields agree (P0-03 / HW-SEAT2-002).
+func ReconcilePersistedOperatorAgainstOS(persisted OperatorIdentity, lookupByName func(string) UserAccount, lookupByID LookupUserByIDFunc) (OperatorIdentity, error) {
+	if persisted.UID < MinSeatUID || strings.TrimSpace(persisted.Username) == "" || strings.TrimSpace(persisted.HomeDir) == "" {
+		return OperatorIdentity{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("persisted operator identity is incomplete or non-operator (user=%q uid=%d)", persisted.Username, persisted.UID), nil)
+	}
+	if lookupByName == nil {
+		lookupByName = defaultLookupUser
+	}
+	if lookupByID == nil {
+		lookupByID = defaultLookupUserByID
+	}
+	byID := lookupByID(persisted.UID)
+	if !byID.Exists || byID.UID < MinSeatUID || byID.Username == "" || byID.HomeDir == "" {
+		return OperatorIdentity{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("persisted operator uid %d did not resolve to a valid OS user", persisted.UID), nil)
+	}
+	byName := lookupByName(persisted.Username)
+	if !byName.Exists || byName.UID != byID.UID || byName.GID != byID.GID || filepath.Clean(byName.HomeDir) != filepath.Clean(byID.HomeDir) {
+		return OperatorIdentity{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("persisted operator %q (uid=%d) disagrees with live OS account lookup", persisted.Username, persisted.UID), nil)
+	}
+	cur := OperatorIdentity{
+		Username:     byID.Username,
+		UID:          byID.UID,
+		GID:          byID.GID,
+		HomeDir:      filepath.Clean(byID.HomeDir),
+		LaunchDomain: fmt.Sprintf("gui/%d", byID.UID),
+	}
+	if err := ReconcileOperatorIdentity(persisted, cur); err != nil {
+		return OperatorIdentity{}, err
+	}
+	return cur, nil
 }
 
 // DefaultEffectiveDirs fills omitted directory overrides with canonical defaults.

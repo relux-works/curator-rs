@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -114,13 +113,30 @@ func splitCSV(csv string) []string {
 }
 
 func loadAndMergeSeatConfig(fs *flag.FlagSet, configPath, seat, user, home, seatsRoot, group, fullName string, hidden bool, harnessesCSV string) (seatprobe.SeatConfig, error) {
+	return loadSeatConfigWithRegistry(fs, configPath, "", false, seat, user, home, seatsRoot, group, fullName, hidden, harnessesCSV)
+}
+
+func loadSeatConfigWithRegistry(fs *flag.FlagSet, configPath, registryDir string, lookupRegistry bool, seat, user, home, seatsRoot, group, fullName string, hidden bool, harnessesCSV string) (seatprobe.SeatConfig, error) {
 	var cfg seatprobe.SeatConfig
+	loadedFromRegistry := false
 	if strings.TrimSpace(configPath) != "" {
 		loaded, err := seatprobe.LoadSeatConfig(strings.TrimSpace(configPath))
 		if err != nil {
 			return seatprobe.SeatConfig{}, err
 		}
 		cfg = loaded
+	} else if lookupRegistry && strings.TrimSpace(seat) != "" {
+		regCfg, _, found, rerr := seatprobe.LoadRegisteredSeatConfig(registryDir, strings.TrimSpace(seat))
+		if rerr != nil {
+			return seatprobe.SeatConfig{}, rerr
+		}
+		if found {
+			cfg = regCfg
+			loadedFromRegistry = true
+		} else {
+			cfg.Version = seatprobe.SeatConfigSchemaVersion
+			cfg.Hidden = true
+		}
 	} else {
 		cfg.Version = seatprobe.SeatConfigSchemaVersion
 		cfg.Hidden = true
@@ -128,7 +144,7 @@ func loadAndMergeSeatConfig(fs *flag.FlagSet, configPath, seat, user, home, seat
 	setFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
-	if setFlags["seat"] {
+	if setFlags["seat"] && !loadedFromRegistry {
 		cfg.Seat = strings.TrimSpace(seat)
 		if !setFlags["user"] {
 			cfg.User = ""
@@ -139,7 +155,7 @@ func loadAndMergeSeatConfig(fs *flag.FlagSet, configPath, seat, user, home, seat
 	}
 	if setFlags["user"] {
 		cfg.User = strings.TrimSpace(user)
-		if !setFlags["seat"] {
+		if !setFlags["seat"] && !loadedFromRegistry {
 			cfg.Seat = ""
 		}
 	}
@@ -158,10 +174,12 @@ func loadAndMergeSeatConfig(fs *flag.FlagSet, configPath, seat, user, home, seat
 	if setFlags["harnesses"] {
 		cfg.Harnesses = splitCSV(harnessesCSV)
 	}
-	if strings.TrimSpace(seatsRoot) != "" && !setFlags["home"] && strings.TrimSpace(configPath) == "" {
-		cfg.Seat, cfg.User, cfg.Home = seatprobe.NormalizeSeatIdentity(cfg.Seat, cfg.User, "", seatsRoot)
-	} else if strings.TrimSpace(seatsRoot) != "" && setFlags["seats-root"] && !setFlags["home"] {
-		cfg.Seat, cfg.User, cfg.Home = seatprobe.NormalizeSeatIdentity(cfg.Seat, cfg.User, "", seatsRoot)
+	if !loadedFromRegistry {
+		if strings.TrimSpace(seatsRoot) != "" && !setFlags["home"] && strings.TrimSpace(configPath) == "" {
+			cfg.Seat, cfg.User, cfg.Home = seatprobe.NormalizeSeatIdentity(cfg.Seat, cfg.User, "", seatsRoot)
+		} else if strings.TrimSpace(seatsRoot) != "" && setFlags["seats-root"] && !setFlags["home"] {
+			cfg.Seat, cfg.User, cfg.Home = seatprobe.NormalizeSeatIdentity(cfg.Seat, cfg.User, "", seatsRoot)
+		}
 	}
 	return cfg.WithDefaults(), nil
 }
@@ -214,9 +232,10 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 func runZeroSecret(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("zero-secret", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var configPath, seat, user, home, seatsRoot, proxyURL, caBundle, signSock, pubKey, pubKeyFile, gitHostsCSV, gitName, gitEmail string
+	var configPath, registryDir, seat, user, home, seatsRoot, proxyURL, caBundle, signSock, pubKey, pubKeyFile, gitHostsCSV, gitName, gitEmail string
 	var apply, jsonOut bool
 	fs.StringVar(&configPath, "config", "", "path to seat.json config")
+	fs.StringVar(&registryDir, "registry-dir", "", "seat registry directory (defaults to /opt/haligward/etc/seats)")
 	fs.StringVar(&seat, "seat", "", "logical seat name")
 	fs.StringVar(&user, "user", "", "unprivileged seat username")
 	fs.StringVar(&seatsRoot, "seats-root", seatprobe.DefaultSeatsRoot, "dedicated agent homes root directory")
@@ -234,7 +253,7 @@ func runZeroSecret(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	cfg, err := loadAndMergeSeatConfig(fs, configPath, seat, user, home, seatsRoot, "", "", true, "")
+	cfg, err := loadSeatConfigWithRegistry(fs, configPath, registryDir, true, seat, user, home, seatsRoot, "", "", true, "")
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
@@ -352,7 +371,7 @@ func runProvision(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "haligward-seat: create accepts flags only")
 		return 2
 	}
-	cfg, err := loadAndMergeSeatConfig(fs, configPath, seat, user, home, seatsRoot, group, fullName, hidden, "")
+	cfg, err := loadSeatConfigWithRegistry(fs, configPath, registryDir, true, seat, user, home, seatsRoot, group, fullName, hidden, "")
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
@@ -445,17 +464,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "haligward-seat: verify accepts flags only")
 		return 2
 	}
-	if strings.TrimSpace(configPath) == "" && strings.TrimSpace(seat) != "" {
-		regDir := strings.TrimSpace(registryDir)
-		if regDir == "" {
-			regDir = seatprobe.DefaultRegistryDir
-		}
-		cand := filepath.Join(regDir, strings.TrimSpace(seat)+".json")
-		if _, serr := os.Stat(cand); serr == nil {
-			configPath = cand
-		}
-	}
-	cfg, err := loadAndMergeSeatConfig(fs, configPath, seat, user, home, "", "", "", true, "")
+	cfg, err := loadSeatConfigWithRegistry(fs, configPath, registryDir, true, seat, user, home, "", "", "", true, "")
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
@@ -575,15 +584,13 @@ func runSyncBins(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 2
 		}
-		harnesses = loaded.Harnesses
 		if loaded.IsV2() {
-			syncOpts.RequireDestOnly = true
-			syncOpts.LockDir = seatprobe.DefaultLockDir
-			if loaded.Tooling != nil {
-				syncOpts.RequiredBins = loaded.Tooling.SharedBins
-				syncOpts.ApprovedPlatformDigests = loaded.Tooling.ApprovedPlatformDigests
-			}
+			// Standalone sync-bins does not enforce cross-seat v2 release pin
+			// reconciliation across registry/claims; restrict to v1 (NEW-04).
+			_, _ = fmt.Fprintln(stderr, "v1_v2_field_mismatch: standalone sync-bins is for seat-config/v1; use `sudo haligward-seat apply --config ...` for seat-config/v2")
+			return 2
 		}
+		harnesses = loaded.Harnesses
 	}
 	if strings.TrimSpace(harnessesCSV) != "" {
 		harnesses = splitCSV(harnessesCSV)
@@ -602,7 +609,11 @@ func runSyncBins(args []string, stdout, stderr io.Writer) int {
 			return seatprobe.ExitCodeForError(err)
 		}
 		_, _ = fmt.Fprintln(stderr, err)
-		return seatprobe.ExitCodeForError(err)
+		code := seatprobe.ExitCodeForError(err)
+		if code == 1 && !apply {
+			return 2
+		}
+		return code
 	}
 	if jsonOut {
 		return writeJSON(stdout, stderr, rep)
@@ -730,17 +741,7 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "haligward-seat: sanctuary accepts flags only")
 		return 2
 	}
-	if strings.TrimSpace(configPath) == "" && strings.TrimSpace(seat) != "" {
-		regDir := strings.TrimSpace(registryDir)
-		if regDir == "" {
-			regDir = seatprobe.DefaultRegistryDir
-		}
-		cand := filepath.Join(regDir, strings.TrimSpace(seat)+".json")
-		if _, serr := os.Stat(cand); serr == nil {
-			configPath = cand
-		}
-	}
-	cfg, err := loadAndMergeSeatConfig(fs, configPath, seat, user, home, "", "", "", true, "")
+	cfg, err := loadSeatConfigWithRegistry(fs, configPath, registryDir, true, seat, user, home, "", "", "", true, "")
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
@@ -758,6 +759,18 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 		}
 		if strings.TrimSpace(socket) == "" {
 			socket = sk
+		}
+	}
+	if strings.TrimSpace(socket) != "" {
+		if verr := seatprobe.ValidateUnixSocketPathLength("runtime.socket", socket); verr != nil {
+			_, _ = fmt.Fprintln(stderr, verr)
+			return seatprobe.ExitCodeForError(verr)
+		}
+	}
+	if strings.TrimSpace(supervisorSocket) != "" {
+		if verr := seatprobe.ValidateUnixSocketPathLength("supervisor_socket", supervisorSocket); verr != nil {
+			_, _ = fmt.Fprintln(stderr, verr)
+			return seatprobe.ExitCodeForError(verr)
 		}
 	}
 	ctx := context.Background()
@@ -811,6 +824,10 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "status", "stop":
 		_, sockPath := seatprobe.ResolveSeatSanctuarySocket(cfg.Seat, cfg.User, execution, "", socket)
+		if verr := seatprobe.ValidateUnixSocketPathLength("runtime.socket", sockPath); verr != nil {
+			_, _ = fmt.Fprintln(stderr, verr)
+			return seatprobe.ExitCodeForError(verr)
+		}
 		res, cerr := seatprobe.SanctuaryControl(ctx, action, sockPath, nil, timeout)
 		if cerr != nil {
 			_, _ = fmt.Fprintln(stderr, cerr)
@@ -820,6 +837,10 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "attach":
 		_, sockPath := seatprobe.ResolveSeatSanctuarySocket(cfg.Seat, cfg.User, execution, "", socket)
+		if verr := seatprobe.ValidateUnixSocketPathLength("runtime.socket", sockPath); verr != nil {
+			_, _ = fmt.Fprintln(stderr, verr)
+			return seatprobe.ExitCodeForError(verr)
+		}
 		code, aerr := seatprobe.SanctuaryAttach(ctx, sockPath, os.Stdin, stdout, stderr, nil)
 		if aerr != nil {
 			_, _ = fmt.Fprintln(stderr, aerr)

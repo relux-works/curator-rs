@@ -694,7 +694,7 @@ func resolveTargets(requested []string) ([]harnessregistry.SeatProbeTarget, erro
 			}
 			t, ok := harnessregistry.ResolveSeatProbeTarget(name)
 			if !ok {
-				return nil, fmt.Errorf("seatprobe: unknown harness %q", name)
+				return nil, newSeatError("unknown_harness", ErrorKindUsage, fmt.Sprintf("seatprobe: unknown harness %q", name), nil)
 			}
 			if !seen[t.Name] {
 				seen[t.Name] = true

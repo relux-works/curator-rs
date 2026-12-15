@@ -66,16 +66,20 @@ type ProxyReadyReceipt struct {
 }
 
 // ProxyHealthProbe holds the non-secret /healthz response and convergence headers.
-// Reachable distinguishes any HTTP listener response (even 503/500/404) from a
-// confirmed unreachable TCP port (connection refused / dial error, R1:14).
+// Three-state contract (P0-06 / R1:14):
+//   - Reachable==true: TCP listener answered HTTP (even 503/500/404).
+//   - ConfirmedUnreachable==true: dial failed specifically with ECONNREFUSED on a
+//     live context (NOT timeout, cancellation, or indeterminate transport error).
+//   - Both false: indeterminate probe failure (must fail closed on retirement!).
 type ProxyHealthProbe struct {
-	OK              bool   `json:"ok"`
-	Reachable       bool   `json:"reachable"`
-	StatusCode      int    `json:"status_code,omitempty"`
-	Body            string `json:"body,omitempty"`
-	InstanceID      string `json:"instance_id,omitempty"`
-	ConfigSHA256    string `json:"config_sha256,omitempty"`
-	ArtifactsSHA256 string `json:"artifacts_sha256,omitempty"`
+	OK                   bool   `json:"ok"`
+	Reachable            bool   `json:"reachable"`
+	ConfirmedUnreachable bool   `json:"confirmed_unreachable"`
+	StatusCode           int    `json:"status_code,omitempty"`
+	Body                 string `json:"body,omitempty"`
+	InstanceID           string `json:"instance_id,omitempty"`
+	ConfigSHA256         string `json:"config_sha256,omitempty"`
+	ArtifactsSHA256      string `json:"artifacts_sha256,omitempty"`
 }
 
 // ProxyHealthProbeFunc probes GET http://127.0.0.1:<port>/healthz directly.
@@ -178,7 +182,11 @@ func DefaultProxyHealthProbe(ctx context.Context, port uint16) (ProxyHealthProbe
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return ProxyHealthProbe{Reachable: false}, err
+		confirmedRefused := ctx.Err() == nil && reqCtx.Err() == nil && errors.Is(err, syscall.ECONNREFUSED)
+		return ProxyHealthProbe{
+			Reachable:            false,
+			ConfirmedUnreachable: confirmedRefused,
+		}, err
 	}
 	defer resp.Body.Close()
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64))
@@ -852,6 +860,16 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	envDir := filepath.Join(proxyRunDir, "env")
 	retiredPath := filepath.Join(proxyRunDir, "retired.json")
 
+	// Fall back to proxy-ready.json BEFORE deleting it so operator proxy-remove
+	// always probes the bound listener port even when no claim/manifest exists yet (P0-06).
+	if listenPort == 0 {
+		if raw, rerr := os.ReadFile(readyPath); rerr == nil {
+			if _, p, perr := readyAddress(raw, opts.Seat); perr == nil && p > 0 {
+				listenPort = p
+			}
+		}
+	}
+
 	rep := ProxyRemoveReport{
 		OK:            true,
 		Seat:          opts.Seat,
@@ -895,8 +913,8 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		rep.RemovedFiles = append(rep.RemovedFiles, envDir)
 	}
 
-	// Confirm /healthz listener is completely unreachable (dial failure, NOT merely HTTP 503!)
-	// before writing retired.json (R1:14).
+	// Confirm /healthz listener is genuinely unreachable (confirmed ECONNREFUSED —
+	// NEVER HTTP 503, timeout, or context cancellation!) before writing retired.json (P0-06 / R1:14).
 	probeFn := opts.HealthProbe
 	if probeFn == nil {
 		probeFn = DefaultProxyHealthProbe
@@ -905,12 +923,12 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			probe, perr := probeFn(ctx, listenPort)
-			if !probe.Reachable && !probe.OK && perr != nil {
+			if probe.ConfirmedUnreachable && !probe.Reachable && !probe.OK {
 				break
 			}
 			if time.Now().After(deadline) {
-				err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-					fmt.Sprintf("proxy listener on 127.0.0.1:%d is still reachable (status=%d) after bootout", listenPort, probe.StatusCode), nil)
+				detail := fmt.Sprintf("proxy listener on 127.0.0.1:%d could not be confirmed unreachable after bootout (reachable=%t status=%d err=%v)", listenPort, probe.Reachable, probe.StatusCode, perr)
+				err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime, detail, perr)
 				rep.OK = false
 				rep.Status = "error"
 				rep.Error = err.Error()

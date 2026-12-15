@@ -357,7 +357,8 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 		}
 	}
 
-	// 8. P1-7: sync-bins on v2 enforces RequireDestOnly / unpinned_shared_bin (exit 2).
+	// 8. NEW-04 & NEW-05: sync-bins rejects v2 configs (exit 2 v1_v2_field_mismatch) AND
+	//    preserves legacy exit 2 on invalid harness in v1 dry-run!
 	emptyDest := filepath.Join(tmp, "empty-dest")
 	if err := os.MkdirAll(emptyDest, 0o755); err != nil {
 		t.Fatal(err)
@@ -365,13 +366,18 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"sync-bins", "--config", cfgPath, "--dest", emptyDest, "--json"}, &out, &errBuf); code != 2 {
-		t.Fatalf("sync-bins v2 empty dest exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+		t.Fatalf("sync-bins v2 exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
-	if !strings.Contains(out.String(), "cannot stage unpinned binary") || !strings.Contains(out.String(), `"ok": false`) {
-		t.Fatalf("sync-bins v2 expected unpinned refusal in JSON, got out=%q err=%q", out.String(), errBuf.String())
+	if !strings.Contains(errBuf.String(), seatprobe.ErrCodeV1V2Mismatch) {
+		t.Fatalf("sync-bins v2 expected %s, got out=%q err=%q", seatprobe.ErrCodeV1V2Mismatch, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sync-bins", "--harnesses", "bogus-unknown-harness", "--dest", emptyDest}, &out, &errBuf); code != 2 {
+		t.Fatalf("sync-bins invalid harness exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
 
-	// 9. P1-4: sanctuary start (non-dry-run) preserves typed exit 2 on sun_path > 100B!
+	// 9. P1-4: sanctuary start/status/stop preserve typed exit 2 on sun_path > 100B!
 	longSockCfgPath := filepath.Join(tmp, "v2-longsock.json")
 	longSock := "/opt/haligward/r/" + strings.Repeat("a", 85) + ".sock"
 	longRaw := strings.Replace(raw, `"command": ["/opt/haligward/bin/haligward", "status"]`,
@@ -379,33 +385,67 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 	if err := os.WriteFile(longSockCfgPath, []byte(longRaw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"sanctuary", "start", "--config", longSockCfgPath}, &out, &errBuf); code != 2 {
-		t.Fatalf("sanctuary start >100B socket exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
-	}
-	if !strings.Contains(errBuf.String(), seatprobe.ErrCodeUnixSocketPathTooLong) {
-		t.Fatalf("sanctuary start expected %s, got %q", seatprobe.ErrCodeUnixSocketPathTooLong, errBuf.String())
+	for _, sub := range [][]string{
+		{"sanctuary", "start", "--config", longSockCfgPath},
+		{"sanctuary", "status", "--socket", longSock},
+		{"sanctuary", "stop", "--socket", longSock},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(sub, &out, &errBuf); code != 2 {
+			t.Fatalf("%v >100B socket exit=%d want 2 (out=%s err=%s)", sub, code, out.String(), errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), seatprobe.ErrCodeUnixSocketPathTooLong) {
+			t.Fatalf("%v expected %s, got %q", sub, seatprobe.ErrCodeUnixSocketPathTooLong, errBuf.String())
+		}
 	}
 
-	// 10. P1-16 & P2-1: Registered-seat v2 dispatch (without --config) for verify & sanctuary start,
-	//     PLUS CLI JSON exit 1 (verify runtime failure) and exit 3 (apply awaiting_dependency).
+	// 10. P1-16, NEW-03 & P2-1: Registered-seat v2 dispatch via trusted registry reader (0700/0600),
+	//     preserving custom registered user/home, blocking seat-name-only zero-secret/create on registered v2,
+	//     propagating lookup errors on unsafe/corrupt manifests, PLUS CLI JSON exit 1 & exit 3.
 	regDir := filepath.Join(tmp, "seats")
-	if err := os.MkdirAll(regDir, 0o755); err != nil {
+	if err := os.MkdirAll(regDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(regDir, "clidemo.json"), []byte(raw), 0o644); err != nil {
+	customRaw := strings.Replace(raw, `"user": "hw-clidemo"`, `"user": "hw-customuser"`, 1)
+	customRaw = strings.Replace(customRaw, `"home": "/opt/haligward/seats/clidemo"`, `"home": "/opt/haligward/seats/customhome"`, 1)
+	if err := os.WriteFile(filepath.Join(regDir, "clidemo.json"), []byte(customRaw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// sanctuary start --seat clidemo --registry-dir <regDir> --dry-run --json -> v2 /.sanctuary + /sanctuary/host.sock!
+	// sanctuary start --seat clidemo --registry-dir <regDir> --dry-run --json preserves custom user & v2 defaults!
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"sanctuary", "start", "--seat", "clidemo", "--registry-dir", regDir, "--dry-run", "--json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("sanctuary start registered v2 exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
 	var regSanc seatprobe.SanctuaryStartResult
-	if err := json.Unmarshal(out.Bytes(), &regSanc); err != nil || !strings.HasSuffix(regSanc.Socket, "/sanctuary/host.sock") || !strings.HasSuffix(regSanc.SanctuaryHome, "/.sanctuary") {
-		t.Fatalf("expected registered v2 sanctuary defaults, err=%v res=%+v raw=%s", err, regSanc, out.String())
+	if err := json.Unmarshal(out.Bytes(), &regSanc); err != nil || regSanc.User != "hw-customuser" || !strings.HasSuffix(regSanc.Socket, "/sanctuary/host.sock") || !strings.HasSuffix(regSanc.SanctuaryHome, "/customhome/.sanctuary") {
+		t.Fatalf("expected registered v2 custom identity + sanctuary defaults, err=%v res=%+v raw=%s", err, regSanc, out.String())
+	}
+
+	// NEW-03: Seat-name-only zero-secret & create against registered v2 seat MUST fail closed!
+	for _, sub := range [][]string{
+		{"zero-secret", "--seat", "clidemo", "--registry-dir", regDir},
+		{"create", "--seat", "clidemo", "--registry-dir", regDir},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(sub, &out, &errBuf); code != 2 {
+			t.Fatalf("seat-name-only %v on registered v2 exit=%d want 2 (out=%s err=%s)", sub, code, out.String(), errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), seatprobe.ErrCodeV1V2Mismatch) {
+			t.Fatalf("seat-name-only %v expected %s, got %q", sub, seatprobe.ErrCodeV1V2Mismatch, errBuf.String())
+		}
+	}
+
+	// P1-16: Corrupt registered manifest propagates error (never silently falls back to v1 defaults!).
+	if err := os.WriteFile(filepath.Join(regDir, "broken.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sanctuary", "start", "--seat", "broken", "--registry-dir", regDir, "--dry-run"}, &out, &errBuf); code != 2 {
+		t.Fatalf("corrupt registered manifest exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
 
 	// verify --seat clidemo --registry-dir <regDir> --json -> dispatches to v2 VerifySeat (exit 1 on missing OS user, version=seat-config/v2)!

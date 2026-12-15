@@ -41,8 +41,11 @@ type SeatOperationRecord struct {
 	TargetUser        string           `json:"target_user"`
 	TargetHome        string           `json:"target_home"`
 	TargetGroup       string           `json:"target_group,omitempty"`
+	TargetWorkspace   string           `json:"target_workspace,omitempty"`
 	ListenPort        uint16           `json:"listen_port,omitempty"`
 	ReservedProxyDir  string           `json:"reserved_proxy_dir,omitempty"`
+	SanctuaryRunDir   string           `json:"sanctuary_run_dir,omitempty"`
+	ResolvedPlanFile  string           `json:"resolved_plan_file,omitempty"`
 	PendingRetirement bool             `json:"pending_retirement,omitempty"`
 	UpdatedAt         string           `json:"updated_at"`
 }
@@ -74,6 +77,7 @@ type ApplyOptions struct {
 	GetEUID             func() int
 	LookupUserByID      LookupUserByIDFunc
 	LookupGroups        func(username string) ([]uint32, error)
+	LookupGroupGID      func(groupName string) (int, error)
 	OperatorLookPath    func(binary string) string
 	SandboxCheck        func(pid int) (bool, bool, error)
 	PeerIdentity        func(ctx context.Context, path string, expectedUID uint32) (int, error)
@@ -333,27 +337,27 @@ func defaultVerifyAccountAttrs(ctx context.Context, runner Runner, timeout time.
 		}
 		return strings.TrimSpace(res.Stdout), nil
 	}
-	parseAttrVal := func(out, attr string) string {
+	parseAttrVal := func(out, attr string) (string, bool) {
 		for _, line := range strings.Split(out, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, attr+":") {
-				return strings.TrimSpace(strings.TrimPrefix(trimmed, attr+":"))
+				return strings.TrimSpace(strings.TrimPrefix(trimmed, attr+":")), true
 			}
 		}
-		return strings.TrimSpace(out)
+		return "", false
 	}
 	shellOut, err := readAttr("UserShell")
-	if err != nil || parseAttrVal(shellOut, "UserShell") != "/usr/bin/false" {
+	if v, ok := parseAttrVal(shellOut, "UserShell"); err != nil || !ok || v != "/usr/bin/false" {
 		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
 			fmt.Sprintf("seat user %q UserShell must be /usr/bin/false (got %q)", cfg.User, shellOut), err)
 	}
 	hiddenOut, err := readAttr("IsHidden")
-	if err != nil || parseAttrVal(hiddenOut, "IsHidden") != "1" {
+	if v, ok := parseAttrVal(hiddenOut, "IsHidden"); err != nil || !ok || v != "1" {
 		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
 			fmt.Sprintf("seat user %q IsHidden must be 1 (got %q)", cfg.User, hiddenOut), err)
 	}
 	passOut, err := readAttr("Password")
-	if err != nil || parseAttrVal(passOut, "Password") != "*" {
+	if v, ok := parseAttrVal(passOut, "Password"); err != nil || !ok || v != "*" {
 		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
 			fmt.Sprintf("seat user %q password must be locked (*) (got %q)", cfg.User, passOut), err)
 	}
@@ -547,7 +551,11 @@ func reconcileSeatIdentityV2(
 	seatRunBase := filepath.Join(dirs.RunDir, cfg.Seat)
 	proxyRunDir := filepath.Dir(pol.Runtime.ProxyReadyFile)
 	sancRunDir := filepath.Dir(pol.Runtime.Socket)
-	socketGID := lookupGroupGID(pol.Runtime.SocketGroup, acct.GID)
+	socketGID, gerr := resolveSocketGroupGID(pol.Runtime.SocketGroup, acct.GID, opts.LookupGroupGID)
+	if gerr != nil {
+		return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("resolving socket group %q: %v", pol.Runtime.SocketGroup, gerr), gerr)
+	}
 	if err := ensureOwnedDirNoFollow(seatRunBase, 0o755, 0, 0); err != nil {
 		return UserAccount{}, err
 	}
@@ -636,19 +644,29 @@ func mustHarnessDirs(cfg SeatConfig) []string {
 	return dirs
 }
 
-func lookupGroupGID(name string, fallbackGID int) int {
-	if strings.TrimSpace(name) == "" {
-		return fallbackGID
-	}
+func defaultLookupGroupGID(name string) (int, error) {
 	g, err := user.LookupGroup(strings.TrimSpace(name))
 	if err != nil {
-		return fallbackGID
+		return 0, err
 	}
 	id, err := strconv.Atoi(g.Gid)
 	if err != nil {
-		return fallbackGID
+		return 0, err
 	}
-	return id
+	return id, nil
+}
+
+// resolveSocketGroupGID fails closed whenever a non-empty socket group cannot
+// be resolved (P0-05 / HW-SEAT2-002 — zero silent fallback to account GID).
+func resolveSocketGroupGID(name string, fallbackGID int, lookup func(string) (int, error)) (int, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return fallbackGID, nil
+	}
+	if lookup == nil {
+		lookup = defaultLookupGroupGID
+	}
+	return lookup(trimmed)
 }
 
 func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, allowedRoots []string) error {
@@ -863,6 +881,14 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				"effective_dirs override disagrees with persisted operation record", nil))
 		}
+		if opRec.SanctuaryRunDir != "" && filepath.Clean(opRec.SanctuaryRunDir) != filepath.Clean(filepath.Dir(pol.ResolvedHostSocket)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("sanctuary run dir %q disagrees with persisted %q", filepath.Dir(pol.ResolvedHostSocket), opRec.SanctuaryRunDir), nil))
+		}
+		if opRec.ReservedProxyDir != "" && filepath.Clean(opRec.ReservedProxyDir) != filepath.Clean(pol.ReservedProxyDir) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("proxy run dir %q disagrees with persisted %q", pol.ReservedProxyDir, opRec.ReservedProxyDir), nil))
+		}
 	} else {
 		opIDHex, gerr := randomHexSecret(12)
 		if gerr != nil {
@@ -878,11 +904,15 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			TargetUser:        pol.Config.User,
 			TargetHome:        pol.Config.Home,
 			TargetGroup:       pol.Config.Group,
+			TargetWorkspace:   pol.Runtime.Workspace,
 		}
 	}
 	opRec.ConfigSHA256 = configSHA256
 	opRec.ListenPort = pol.EffectiveProxyPort
 	opRec.ReservedProxyDir = pol.ReservedProxyDir
+	opRec.SanctuaryRunDir = filepath.Dir(pol.ResolvedHostSocket)
+	opRec.ResolvedPlanFile = pol.ResolvedPlanFile
+	opRec.TargetWorkspace = pol.Runtime.Workspace
 	rep.OperationID = opRec.OperationID
 
 	// Stage 2: SyncBins ONCE explicitly under Level-2 .bins.lock (never silently unpinned in v2).
@@ -1038,16 +1068,23 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 
 	eng := newSeatEngine(&sctx, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, opts.PeerIdentity, opts.ListUIDPIDs, opts.ProcessInfo)
 	prevState, prevStateErr := readSeatLaunchState(lifeLock.dir, pol.Config.Seat)
+	if prevStateErr != nil && !errors.Is(prevStateErr, os.ErrNotExist) {
+		return fail(rep, fmt.Errorf("reading existing seat launch state (fail closed; P1-15): %w", prevStateErr))
+	}
 
-	// Fast-path unchanged check (R1:29): requires Verified==true, matching ActiveGenerationDigest,
-	// healthy live status, AND verified on-disk managed files + proxy artifacts + plan.json!
+	// Fast-path unchanged check (R1:29, NEW-06): requires Verified==true, matching ActiveGenerationDigest,
+	// authoritative published registry manifest matching desired serialized bytes, healthy live status,
+	// AND verified on-disk managed files + proxy artifacts + plan.json!
 	if !opts.SkipVerify && prevStateErr == nil && prevState.Verified && prevState.ActiveGenerationDigest == desiredDigest {
+		desiredManifestBytes, dmErr := ValidateSerializedManifestSize(pol.Config)
+		loadedReg, lrErr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess)
+		regMatches := dmErr == nil && lrErr == nil && len(loadedReg) == 1 && loadedReg[0].sourceSHA256 == sha256Hex(string(desiredManifestBytes))
 		invOK := VerifyManagedInventory(pol.Config.Home, toolingPlan) == nil
 		artOK := VerifySeatProxyArtifacts(pol.Config.Home, receipt.Artifacts, receipt.CABundleSHA256) == nil
 		diskPlanHex, diskPlanExists, diskPlanErr := sha256RegularNoFollow(filepath.Clean(pol.ResolvedPlanFile))
 		planOK := diskPlanErr == nil && diskPlanExists && "sha256:"+diskPlanHex == expectedPlanSHA
-		if invOK && artOK && planOK {
-			regMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+		if regMatches && invOK && artOK && planOK {
+			regMan := loadedReg[0]
 			var stRes SeatStatusResult
 			stOpts := SeatStatusOptions{
 				Seat:               pol.Config.Seat,
@@ -1068,17 +1105,22 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 					return fail(rep, oerr)
 				}
 				rep.Status = "unchanged"
-				rep.Steps = append(rep.Steps, LifecycleStep{Name: "unchanged_fast_path", Status: "skipped", Detail: "verified active generation and on-disk files unchanged"})
+				rep.Steps = append(rep.Steps, LifecycleStep{Name: "unchanged_fast_path", Status: "skipped", Detail: "verified active generation, published manifest, and on-disk files unchanged"})
 				return rep, nil
 			}
 		}
 	}
 
 	// Stage 8: Controlled replacement BEFORE publishing new artifacts/tooling/plan/env
-	// so previous generation is cleanly stopped before mutating seat runtime files (HW-SEAT2-009).
+	// so previous generation is cleanly stopped before mutating seat runtime files (HW-SEAT2-009, P1-15).
 	if prevStateErr == nil && (prevState.HostPID > 0 || prevState.LaunchAttempted) {
 		prevMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
-		if loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess); lerr == nil && len(loaded) == 1 {
+		loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess)
+		if lerr != nil {
+			if !errors.Is(lerr, os.ErrNotExist) {
+				return fail(rep, fmt.Errorf("reloading prior registered manifest before controlled replacement: %w", lerr))
+			}
+		} else if len(loaded) == 1 {
 			prevMan = loaded[0]
 		}
 		var downRes SeatDownResult
@@ -1300,6 +1342,20 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		return rep, nil
 	}
 
+	// Resolve authoritative persisted EffectiveDirs BEFORE acquiring lifecycle lock so
+	// lockSeatLifecycle targets the exact persisted LockDir (P0-04 / HW-SEAT2-002/007).
+	preOpRec, hasPreOp, preErr := readOpRecord(dirs.OpsDir, opts.Seat)
+	if preErr != nil {
+		return fail(rep, preErr)
+	}
+	if hasPreOp && preOpRec.Dirs != (EffectiveDirs{}) {
+		reconciled, rerr := reconcileEffectiveDirsOverride(opts.Dirs, preOpRec.Dirs)
+		if rerr != nil {
+			return fail(rep, rerr)
+		}
+		dirs = reconciled
+	}
+
 	lifeLock, err := lockSeatLifecycle(ctx, dirs.LockDir, opts.Seat, opts.Timeout)
 	if err != nil {
 		return fail(rep, err)
@@ -1316,15 +1372,19 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	a := newManifestAccess(euid, &sctx)
 	eng := newSeatEngine(&sctx, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, nil, opts.ListUIDPIDs, nil)
 
+	// Re-read .ops under lock and verify EffectiveDirs did not drift concurrently (P0-04).
 	opRec, hasOpRec, err := readOpRecord(dirs.OpsDir, opts.Seat)
 	if err != nil {
 		return fail(rep, err)
 	}
-	// Enforce single authoritative persisted EffectiveDirs across retirement (R1:11).
 	if hasOpRec && opRec.Dirs != (EffectiveDirs{}) {
 		reconciled, rerr := reconcileEffectiveDirsOverride(opts.Dirs, opRec.Dirs)
 		if rerr != nil {
 			return fail(rep, rerr)
+		}
+		if reconciled.LockDir != dirs.LockDir {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("lock_dir changed concurrently during remove (%q -> %q)", dirs.LockDir, reconciled.LockDir), nil))
 		}
 		dirs = reconciled
 	}
@@ -1339,23 +1399,32 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		return fail(rep, lerr)
 	}
 
-	// Canonical OperatorIdentity reconciliation across retirement (R1:10).
+	// Canonical 5-field OperatorIdentity reconciliation against live OS account across retirement (P0-03 / R1:10).
 	sudoUIDEnv := os.Getenv("SUDO_UID")
 	sudoUserEnv := fallback(sctx.SudoUser, os.Getenv("SUDO_USER"))
-	if hasOpRec && (sudoUIDEnv != "" || sudoUserEnv != "" || (regMan != nil && regMan.cfg.IsV2())) {
-		probeCfg := SeatConfig{Seat: opts.Seat, User: opRec.TargetUser}
-		if regMan != nil && regMan.cfg.IsV2() {
-			probeCfg = regMan.cfg
+	if hasOpRec {
+		liveOp, oserr := ReconcilePersistedOperatorAgainstOS(opRec.Operator, sctx.LookupUser, opts.LookupUserByID)
+		if oserr != nil {
+			return fail(rep, oserr)
 		}
-		if curOp, rerr := ResolveOperatorIdentityForRoot(probeCfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID); rerr == nil {
-			if err := ReconcileOperatorIdentity(opRec.Operator, curOp); err != nil {
-				return fail(rep, err)
+		hasExplicitOpCtx := sudoUIDEnv != "" || sudoUserEnv != "" ||
+			(regMan != nil && regMan.cfg.IsV2() && regMan.cfg.Proxy != nil && (strings.TrimSpace(regMan.cfg.Proxy.OperatorUser) != "" || strings.TrimSpace(regMan.cfg.Proxy.OperatorHome) != ""))
+		if hasExplicitOpCtx {
+			probeCfg := SeatConfig{Seat: opts.Seat, User: opRec.TargetUser}
+			if regMan != nil && regMan.cfg.IsV2() {
+				probeCfg = regMan.cfg
 			}
-		} else {
-			var se *SeatError
-			if errors.As(rerr, &se) && se.Code == ErrCodeCustodyViolation {
+			curOp, rerr := ResolveOperatorIdentityForRoot(probeCfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID)
+			if rerr != nil {
 				return fail(rep, rerr)
 			}
+			if err := ReconcileOperatorIdentity(liveOp, curOp); err != nil {
+				return fail(rep, err)
+			}
+		}
+	} else if regMan != nil && regMan.cfg.IsV2() {
+		if _, rerr := ResolveOperatorIdentityForRoot(regMan.cfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID); rerr != nil {
+			return fail(rep, rerr)
 		}
 	}
 
@@ -1385,6 +1454,9 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		}
 		if opRec.ReservedProxyDir != "" {
 			proxyRunDir = opRec.ReservedProxyDir
+		}
+		if opRec.SanctuaryRunDir != "" {
+			sancRunDir = opRec.SanctuaryRunDir
 		}
 	}
 	if hasClaim {
@@ -1493,10 +1565,11 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if regMan != nil && regMan.cfg.IsV2() {
 		proxyNeeded = true
 	} else if listenPort > 0 {
-		// Unpublished claim: check if proxy-ready.json exists OR listener is reachable (even 503!).
+		// Unpublished claim: check if proxy-ready.json exists OR listener is NOT confirmed unreachable
+		// (reachable HTTP 503 OR indeterminate timeout/cancel both fail closed; P0-06 / R1:14).
 		if _, serr := os.Lstat(filepath.Join(proxyRunDir, "proxy-ready.json")); serr == nil {
 			proxyNeeded = true
-		} else if pr, perr := probeFn(ctx, listenPort); pr.Reachable || pr.OK || perr == nil {
+		} else if pr, _ := probeFn(ctx, listenPort); !pr.ConfirmedUnreachable || pr.Reachable || pr.OK {
 			proxyNeeded = true
 		}
 	}
@@ -1504,20 +1577,22 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if proxyNeeded {
 		retiredPath := filepath.Join(proxyRunDir, "retired.json")
 		_, retErr := readProxyRetiredReceipt(retiredPath, opIDStr, opts.Seat, opUID)
-		listenerReachable := false
+		listenerNotConfirmedGone := false
+		var probeDetail string
 		if listenPort > 0 {
 			pr, perr := probeFn(ctx, listenPort)
-			if pr.Reachable || pr.OK || perr == nil {
-				listenerReachable = true
+			if !pr.ConfirmedUnreachable || pr.Reachable || pr.OK {
+				listenerNotConfirmedGone = true
+				probeDetail = fmt.Sprintf("proxy listener on 127.0.0.1:%d could not be confirmed unreachable (reachable=%t status=%d err=%v; P0-06 requires confirmed ECONNREFUSED)", listenPort, pr.Reachable, pr.StatusCode, perr)
 			}
 		}
-		if retErr != nil || listenerReachable {
+		if retErr != nil || listenerNotConfirmedGone {
 			detail := "operator proxy retirement receipt missing or invalid"
 			if retErr != nil {
 				detail = retErr.Error()
 			}
-			if listenerReachable {
-				detail = fmt.Sprintf("proxy listener on 127.0.0.1:%d is still reachable (R1:14 requires confirmed unreachability)", listenPort)
+			if listenerNotConfirmedGone {
+				detail = probeDetail
 			}
 			we := &WaitingError{
 				Code:        ErrCodeAwaitingProxyRetire,

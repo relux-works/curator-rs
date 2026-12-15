@@ -199,15 +199,18 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 	if err != nil || !vrep.OK {
 		t.Fatalf("VerifySeat --live-smoke failed: rep=%+v err=%v", vrep, err)
 	}
-	// Verify skipped negative probes are explicitly marked Skipped=true (P1-17 / HW-SEAT2-008).
+	// Verify skipped negative probes emit explicit Passed=false, Skipped=true AND render [SKIP] (P1-17 / HW-SEAT2-008).
 	sawSkipped := false
 	for _, chk := range vrep.Checks {
-		if chk.Name == "negative_seatbelt_probes" && chk.Skipped {
+		if chk.Name == "negative_seatbelt_probes" && chk.Skipped && !chk.Passed {
 			sawSkipped = true
 		}
 	}
 	if !sawSkipped {
-		t.Fatalf("expected SkipNegativeProbes to emit explicit Skipped=true check, got %+v", vrep.Checks)
+		t.Fatalf("expected SkipNegativeProbes to emit explicit Passed=false Skipped=true check, got %+v", vrep.Checks)
+	}
+	if rendered := RenderVerifySeatReport(vrep); !strings.Contains(rendered, "[SKIP] negative_seatbelt_probes:") {
+		t.Fatalf("expected [SKIP] in rendered verify report, got:\n%s", rendered)
 	}
 
 	// 2. Remove without --confirm fails closed (exit 2).
@@ -325,12 +328,20 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 		t.Fatalf("policy.json must be removed by proxy-remove: %v", err)
 	}
 
-	// 5. Even with valid retired.json, an injected probe reporting Reachable=true (HTTP 503) MUST refuse Phase B!
+	// 5. Even with valid retired.json, BOTH a reachable HTTP 503 probe AND an indeterminate
+	//    timeout/cancel probe (ConfirmedUnreachable=false) MUST refuse Phase B (P0-06 / R1:14)!
 	remOptsReachable := remOpts
 	remOptsReachable.HealthProbe = func(context.Context, uint16) (ProxyHealthProbe, error) {
-		return ProxyHealthProbe{Reachable: true, OK: false, StatusCode: 503}, errors.New("http 503")
+		return ProxyHealthProbe{Reachable: true, ConfirmedUnreachable: false, OK: false, StatusCode: 503}, errors.New("http 503")
 	}
 	_, err = RemoveSeatV2(ctx, remOptsReachable)
+	assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
+
+	remOptsTimeout := remOpts
+	remOptsTimeout.HealthProbe = func(context.Context, uint16) (ProxyHealthProbe, error) {
+		return ProxyHealthProbe{Reachable: false, ConfirmedUnreachable: false, OK: false}, context.DeadlineExceeded
+	}
+	_, err = RemoveSeatV2(ctx, remOptsTimeout)
 	assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
 
 	// 6. Proxy listener closed (confirmed unreachable) + valid retired.json -> Phase B atomically deletes

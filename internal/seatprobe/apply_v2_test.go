@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -408,6 +409,7 @@ func (e *v2TestEnv) applyOptions(mockRunning *bool) ApplyOptions {
 			},
 		},
 		LookupGroups:       func(string) ([]uint32, error) { return []uint32{uint32(e.seatGID)}, nil },
+		LookupGroupGID:     func(string) (int, error) { return e.seatGID, nil },
 		VerifyAccountAttrs: func(context.Context, SeatConfig, UserAccount) error { return nil },
 		StatHome: func(string) HomeMeta {
 			return HomeMeta{Exists: true, IsDir: true, Mode: 0o700, UID: e.seatUID}
@@ -831,14 +833,48 @@ func TestUnixSocketPathLengthBoundaries(t *testing.T) {
 	if !strings.HasSuffix(polSign.ResolvedSignSocket, "/proxy/sign.sock") {
 		t.Fatalf("expected v2 sign.sock inside proxy dir, got %s", polSign.ResolvedSignSocket)
 	}
-	// 6. Long implicit vault_socket when opHome is long.
-	cVault := base
-	pCopy := *base.Proxy
-	pCopy.APIs = []SeatProxyAPIMountSpec{{Provider: "v", Mount: "/v", Upstream: "https://api.example.com", VaultRef: "vault:item/key"}}
-	cVault.Proxy = &pCopy
-	longOp := OperatorIdentity{HomeDir: "/Users/" + strings.Repeat("o", 75)}
-	_, err = resolveSeatPolicy(cVault, EffectiveDirs{}, &longOp)
-	assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+	// 6. Complete 99B/100B PASS and 101B FAIL for (f) supervisor_socket and (g) implicit default vault_socket (P1-04).
+	for _, tc := range []struct {
+		p      string
+		expect bool
+	}{{p99, true}, {p100, true}, {p101, false}} {
+		_, serr := SanctuaryStart(context.Background(), SanctuaryStartOptions{
+			Seat:             "lenchk",
+			User:             "hw-lenchk",
+			SeatHome:         "/opt/haligward/seats/lenchk",
+			SanctuaryHome:    "/opt/haligward/seats/lenchk/.sanctuary",
+			Socket:           "/opt/haligward/run/lenchk/sanctuary/host.sock",
+			SupervisorSocket: tc.p,
+			DryRun:           true,
+		})
+		if tc.expect && serr != nil {
+			t.Fatalf("supervisor_socket %dB should pass: %v", len(tc.p), serr)
+		}
+		if !tc.expect {
+			assertSeatErrCode(t, serr, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
+	vaultSuffix := "/.vaultward-pq/broker.sock"
+	for _, wantLen := range []int{99, 100, 101} {
+		cVault := base
+		pCopy := *base.Proxy
+		pCopy.APIs = []SeatProxyAPIMountSpec{{Provider: "v", Mount: "/v", Upstream: "https://api.example.com", VaultRef: "vault:item/key"}}
+		cVault.Proxy = &pCopy
+		opPrefix := "/Users/"
+		need := wantLen - len(opPrefix) - len(vaultSuffix)
+		opHome := opPrefix + strings.Repeat("o", need)
+		if gotLen := len(opHome + vaultSuffix); gotLen != wantLen {
+			t.Fatalf("implicit vault_socket len=%d want %d", gotLen, wantLen)
+		}
+		op := OperatorIdentity{HomeDir: opHome}
+		_, err = resolveSeatPolicy(cVault, EffectiveDirs{}, &op)
+		if wantLen <= 100 && err != nil {
+			t.Fatalf("implicit vault_socket %dB should pass: %v", wantLen, err)
+		}
+		if wantLen > 100 {
+			assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
 
 	// 7. ResolveSeatSanctuaryRuntime uses v2 defaults.
 	sh, ex, sk, err := ResolveSeatSanctuaryRuntime(base, EffectiveDirs{})
@@ -1352,13 +1388,46 @@ func TestGate2R1ProxyAndIdentityRemediations(t *testing.T) {
 		_, err = ResolveSeatEnvV2(pol, seatProxyDir, capEnv, badProf)
 		assertSeatErrCode(t, err, ErrCodeEnvVarCollision, 2)
 
-		// Retiring codex/auth.json removes BOTH the nested file and empty parent dir!
+		// NEW-01 (P0): Harness runtime files created inside CODEX_HOME (.haligward-proxy/codex/)
+		// MUST survive SyncSeatProxyArtifacts updates AND VerifySeatProxyArtifacts AND retirement!
+		harnessCfg := filepath.Join(seatProxyDir, "codex", "config.toml")
+		harnessSessDir := filepath.Join(seatProxyDir, "codex", "sessions")
+		harnessSess := filepath.Join(harnessSessDir, "session-1.jsonl")
+		if err := os.MkdirAll(harnessSessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(harnessCfg, []byte("model = \"gpt-6.3-astra\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(harnessSess, []byte("{\"msg\":\"keep\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, artifacts, artifacts["ca-bundle.pem"], false); err != nil {
+			t.Fatalf("re-sync with harness state present failed: %v", err)
+		}
+		if err := VerifySeatProxyArtifacts(env.cfg.Home, artifacts, artifacts["ca-bundle.pem"]); err != nil {
+			t.Fatalf("VerifySeatProxyArtifacts falsely rejected harness files under CODEX_HOME: %v", err)
+		}
+		if got, err := os.ReadFile(harnessCfg); err != nil || string(got) != "model = \"gpt-6.3-astra\"\n" {
+			t.Fatalf("harness config.toml wiped or corrupted: err=%v got=%q", err, string(got))
+		}
+		if got, err := os.ReadFile(harnessSess); err != nil || string(got) != "{\"msg\":\"keep\"}\n" {
+			t.Fatalf("harness session file wiped or corrupted: err=%v got=%q", err, string(got))
+		}
+
+		// Retiring codex/auth.json removes ONLY the managed auth.json while preserving harness config.toml & sessions/!
 		onlyCA := map[string]string{"ca-bundle.pem": artifacts["ca-bundle.pem"]}
 		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, onlyCA, onlyCA["ca-bundle.pem"], false); err != nil {
 			t.Fatalf("retirement sync failed: %v", err)
 		}
-		if _, err := os.Lstat(filepath.Join(seatProxyDir, "codex")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected empty retired codex/ dir removed, err=%v", err)
+		if _, err := os.Lstat(filepath.Join(seatProxyDir, "codex", "auth.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected retired managed codex/auth.json removed, err=%v", err)
+		}
+		if _, err := os.Stat(harnessCfg); err != nil {
+			t.Fatalf("expected harness config.toml preserved after auth.json retirement: %v", err)
+		}
+		if _, err := os.Stat(harnessSess); err != nil {
+			t.Fatalf("expected harness session preserved after auth.json retirement: %v", err)
 		}
 	})
 
@@ -1867,6 +1936,450 @@ func TestGate2R1LifecycleAndPolicyRemediations(t *testing.T) {
 		wg.Wait()
 		if overlap.Load() != 0 {
 			t.Fatalf("detected %d overlapping critical sections under .registry.lock", overlap.Load())
+		}
+	})
+}
+
+// TestGate2R2Remediations covers all Gate-2 R2 findings (P0-03..P0-06, NEW-01..06,
+// P1-01..P1-04, P1-08, P1-09, P1-12, P1-15, P1-17, and P2-02 competing writers).
+func TestGate2R2Remediations(t *testing.T) {
+	ctx := context.Background()
+
+	// P0-03: Direct-root VerifySeat & RemoveSeatV2 reconcile persisted OperatorIdentity
+	// against live OS lookup (all 5 fields) and refuse drifted/unresolved identity!
+	t.Run("p0_03_direct_root_persisted_os_reconcile", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p03dir")
+		env.cfg.Proxy.OperatorUser = ""
+		env.cfg.Proxy.OperatorHome = ""
+		env.writeConfig()
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("a1111111111111111111111111111111")
+		aOpts := env.applyOptions(&mockRunning)
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("setup apply failed: rep=%+v err=%v", rep, err)
+		}
+		// Direct root (no SUDO_USER/SUDO_UID, no proxy.operator_user), but live OS account GID drifted!
+		driftedSafety := *aOpts.Safety
+		driftedSafety.SudoUser = ""
+		origLookup := driftedSafety.LookupUser
+		driftedSafety.LookupUser = func(name string) UserAccount {
+			u := origLookup(name)
+			if name == env.opID.Username {
+				u.GID = 999
+			}
+			return u
+		}
+		driftedByID := func(uid int) UserAccount {
+			u := aOpts.LookupUserByID(uid)
+			if uid == env.opID.UID {
+				u.GID = 999
+			}
+			return u
+		}
+		_, err := VerifySeat(ctx, VerifySeatOptions{
+			Seat:           env.cfg.Seat,
+			Dirs:           env.dirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: driftedByID,
+			Safety:         &driftedSafety,
+		})
+		assertSeatErrCode(t, err, ErrCodeCustodyViolation, 2)
+
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: driftedByID,
+			Safety:         &driftedSafety,
+		})
+		assertSeatErrCode(t, err, ErrCodeCustodyViolation, 2)
+	})
+
+	// P0-04: RemoveSeatV2 resolves persisted custom LockDir BEFORE locking!
+	t.Run("p0_04_remove_prelock_persisted_lockdir", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p04lock")
+		mockRunning := false
+		// Stop in awaiting_dependency (publishes .ops with custom LockDir + claim).
+		_, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
+		env.stopProxyListener()
+
+		// Pass ONLY OpsDir (omitting LockDir/ClaimsDir/RegistryDir!) -> RemoveSeatV2 MUST
+		// resolve persisted custom LockDir from .ops BEFORE locking and succeed cleanly!
+		aOpts := env.applyOptions(&mockRunning)
+		r, err := RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           EffectiveDirs{OpsDir: env.dirs.OpsDir},
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+		})
+		if err != nil || !r.OK || r.Status != "removed" {
+			t.Fatalf("RemoveSeatV2 with OpsDir-only pre-lock resolution failed: rep=%+v err=%v", r, err)
+		}
+	})
+
+	// P0-05: Missing Attr: prefix rejected AND socket-group lookup failure fails closed!
+	t.Run("p0_05_strict_attr_header_and_socket_group_fail_closed", func(t *testing.T) {
+		cfg := SeatConfig{User: "hw-p05", Home: "/opt/haligward/seats/p05", Group: DefaultIPCGroup}
+		acct := UserAccount{Exists: true, Username: "hw-p05", UID: 64155, GID: 20, HomeDir: cfg.Home}
+		bareRunner := nativeRunner(func(_ context.Context, spec ExecSpec) ExecResult {
+			if spec.Binary == "dscl" && len(spec.Args) >= 4 {
+				switch spec.Args[3] {
+				case "UserShell":
+					return ExecResult{ExitCode: 0, Stdout: "/usr/bin/false\n"} // missing "UserShell:" header!
+				case "IsHidden":
+					return ExecResult{ExitCode: 0, Stdout: "IsHidden: 1\n"}
+				case "Password":
+					return ExecResult{ExitCode: 0, Stdout: "Password: *\n"}
+				}
+			}
+			return ExecResult{ExitCode: 0}
+		})
+		assertSeatErrCode(t, defaultVerifyAccountAttrs(ctx, bareRunner, time.Second, cfg, acct), ErrCodeCustodyViolation, 1)
+
+		// resolveSocketGroupGID fails closed when lookup fails!
+		if _, err := resolveSocketGroupGID("haligward-ipc", 20, func(string) (int, error) {
+			return 0, errors.New("group not found")
+		}); err == nil {
+			t.Fatal("expected resolveSocketGroupGID to fail closed on missing group")
+		}
+	})
+
+	// P0-06: Indeterminate probe error (context.DeadlineExceeded) refused by ProxyRemove!
+	t.Run("p0_06_indeterminate_timeout_refused_by_proxy_remove", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p06tout")
+		env.convergeMockProxy("b2222222222222222222222222222222")
+		_, err := ProxyRemove(ctx, ProxyRemoveOptions{
+			Seat:        env.cfg.Seat,
+			OperationID: "op-timeout-1",
+			Confirm:     true,
+			Dirs:        env.dirs,
+			GetEUID:     func() int { return env.opID.UID },
+			LookupUserByID: func(uid int) UserAccount {
+				return UserAccount{Exists: true, Username: env.opID.Username, UID: uid, GID: env.opID.GID, HomeDir: env.opHome}
+			},
+			Runner: nativeRunner(func(context.Context, ExecSpec) ExecResult { return ExecResult{ExitCode: 0} }),
+			HealthProbe: func(context.Context, uint16) (ProxyHealthProbe, error) {
+				return ProxyHealthProbe{Reachable: false, ConfirmedUnreachable: false, OK: false}, context.DeadlineExceeded
+			},
+		})
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+	})
+
+	// P1-01: finalizeRetirementLocked retains .op.json if claim deletion fails!
+	t.Run("p1_01_finalize_retirement_retains_ops_on_claim_failure", func(t *testing.T) {
+		tmp := nativeTemp(t)
+		dirs := EffectiveDirs{
+			RegistryDir: filepath.Join(tmp, "seats"),
+			ClaimsDir:   filepath.Join(tmp, "claims"),
+			OpsDir:      filepath.Join(tmp, "ops"),
+		}
+		if err := writeOpRecord(dirs.OpsDir, SeatOperationRecord{
+			SchemaVersion:     seatOpRecordSchema,
+			OperationID:       "op-p101",
+			Seat:              "p101",
+			LastVerifiedPhase: "retiring",
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		// Place a non-empty directory at claimPath so os.Remove(claimPath) fails with ENOTEMPTY!
+		badClaimDir := claimPath(dirs.ClaimsDir, "p101")
+		if err := os.MkdirAll(filepath.Join(badClaimDir, "nested"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sctx := SafetyContext{CurrentUser: "tester"}
+		err := finalizeRetirementLocked(ctx, "p101", dirs, newManifestAccess(os.Getuid(), &sctx))
+		if err == nil {
+			t.Fatal("expected finalizeRetirementLocked to fail when claim removal fails")
+		}
+		if _, ok, _ := readOpRecord(dirs.OpsDir, "p101"); !ok {
+			t.Fatal("expected .op.json retained for recovery when claim removal fails")
+		}
+	})
+
+	// P1-02: Identical ClaimedSegs between resolved manifest policy and pending claim!
+	t.Run("p1_02_equal_policy_and_claim_exec_segments", func(t *testing.T) {
+		cfg := SeatConfig{
+			Version: SeatConfigSchemaVersionV2,
+			Seat:    "segchk",
+			User:    "hw-segchk",
+			Home:    "/opt/haligward/seats/segchk",
+			Proxy:   &SeatProxyConfig{ListenPort: 18650, BlockUnknown: boolPtr(true)},
+			Runtime: &SeatRuntimeConfig{
+				ProxyReadyFile: "/opt/haligward/run/custom-proxy-seg/proxy-ready.json",
+			},
+		}
+		pol, err := resolveSeatPolicy(cfg, EffectiveDirs{RunDir: "/opt/haligward/run"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		polEntry := collisionEntryFromPolicy(pol)
+		claimEntry := collisionEntryFromClaim(PendingSeatClaim{
+			SchemaVersion:       pendingClaimSchema,
+			Seat:                pol.Config.Seat,
+			ListenPort:          pol.EffectiveProxyPort,
+			ReservedProxyDir:    pol.ReservedProxyDir,
+			UnixSocketDirs:      pol.SeatUnixSocketDirs,
+			UnixSocketEndpoints: pol.ExternalUnixEndpoints,
+			Execution:           pol.Runtime.Execution,
+		})
+		if !maps.Equal(polEntry.ClaimedSegs, claimEntry.ClaimedSegs) {
+			t.Fatalf("manifest ClaimedSegs=%v != claim ClaimedSegs=%v", polEntry.ClaimedSegs, claimEntry.ClaimedSegs)
+		}
+	})
+
+	// P1-03: Arbitrary object {"example":true} and trailing JSON rejected in ValidateExistingSessionPlan & readJSONFileNoFollow!
+	t.Run("p1_03_plan_json_structure_and_eof", func(t *testing.T) {
+		tmp := t.TempDir()
+		p := filepath.Join(tmp, "plan.json")
+		_ = os.WriteFile(p, []byte(`{"example":true}`+"\n"), 0o600)
+		_, err := ValidateExistingSessionPlan(p)
+		assertSeatErrCode(t, err, ErrCodeMissingSessionPlan, 2)
+
+		_ = os.WriteFile(p, []byte(`{"binary":"/usr/bin/true","cwd":"/tmp"}{"extra":1}`), 0o600)
+		_, err = ValidateExistingSessionPlan(p)
+		assertSeatErrCode(t, err, ErrCodeMissingSessionPlan, 2)
+
+		// readJSONFileNoFollow also rejects trailing tokens!
+		var inv ManagedInventory
+		if _, err := readJSONFileNoFollow(p, 1<<20, &inv); err == nil {
+			t.Fatal("expected readJSONFileNoFollow to reject trailing JSON")
+		}
+
+		// Valid structured generated plan passes!
+		_ = os.WriteFile(p, []byte(`{"binary":"/usr/bin/true","cwd":"/tmp"}`+"\n"), 0o600)
+		if sha, err := ValidateExistingSessionPlan(p); err != nil || !strings.HasPrefix(sha, "sha256:") {
+			t.Fatalf("valid generated plan failed: sha=%q err=%v", sha, err)
+		}
+	})
+
+	// P1-08: Second interruption after journal renewal + failed retirement inspection preserves .inventory.pending!
+	t.Run("p1_08_second_interruption_and_failed_retirement_preserves_pending", func(t *testing.T) {
+		base := t.TempDir()
+		skillRoot := filepath.Join(base, "skills")
+		seatHome := filepath.Join(base, "home")
+		_ = os.MkdirAll(skillRoot, 0o755)
+		_ = os.MkdirAll(seatHome, 0o700)
+		tmpl := filepath.Join(skillRoot, "AGENTS.md")
+		_ = os.WriteFile(tmpl, []byte("V={{VER}}\n"), 0o644)
+		opID := OperatorIdentity{UID: os.Getuid(), Username: "tester", HomeDir: base}
+		mkPlan := func(ver string, includeAgents bool) ToolingMaterializationPlan {
+			src := ""
+			if includeAgents {
+				src = tmpl
+			}
+			cfg := SeatConfig{
+				Version: SeatConfigSchemaVersionV2,
+				Seat:    "inv2",
+				User:    "hw-inv2",
+				Home:    seatHome,
+				Proxy:   &SeatProxyConfig{ListenPort: 18655, BlockUnknown: boolPtr(true)},
+				Tooling: &SeatToolingConfig{
+					SkillRoots:     []string{skillRoot},
+					AgentsMDSource: src,
+					TemplateVars:   map[string]string{"VER": ver},
+				},
+			}
+			p, err := PrepareToolingPlan(cfg, opID, 64999)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan("A", true), false); err != nil {
+			t.Fatal(err)
+		}
+		pendingPath := filepath.Join(seatHome, managedInventoryRelDir, managedInventoryPendingFile)
+		// Crash 1 mid-B -> journal renewed for C -> Crash 2 mid-C (on-disk C, committed still A!) -> apply D succeeds!
+		pend2, _ := json.Marshal(PendingInventory{
+			SchemaVersion:  managedPendingSchema,
+			PreviousHashes: map[string]string{"AGENTS.md": sha256OfBytes([]byte("V=B\n"))},
+			IntendedHashes: map[string]string{"AGENTS.md": sha256OfBytes([]byte("V=C\n"))},
+		})
+		_ = os.WriteFile(pendingPath, pend2, 0o644)
+		_ = os.WriteFile(filepath.Join(seatHome, "AGENTS.md"), []byte("V=C\n"), 0o644)
+		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan("D", true), false); err != nil {
+			t.Fatalf("second interruption A->B->C->D recovery failed: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(seatHome, "AGENTS.md")); string(got) != "V=D\n" {
+			t.Fatalf("expected V=D, got %q", string(got))
+		}
+		// Failed retirement inspection (symlink at retired managed path) fails closed AND retains .inventory.pending!
+		agentsPath := filepath.Join(seatHome, "AGENTS.md")
+		_ = os.Remove(agentsPath)
+		_ = os.Symlink(filepath.Join(base, "elsewhere"), agentsPath)
+		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan("D", false), false); err == nil {
+			t.Fatal("expected retirement inspection error on symlinked managed file")
+		}
+		if _, serr := os.Lstat(pendingPath); serr != nil {
+			t.Fatalf("expected .inventory.pending retained after failed retirement inspection, err=%v", serr)
+		}
+	})
+
+	// P1-09: Non-root invoking euid with omitted operator_user/operator_home resolves unified v2 env!
+	t.Run("p1_09_public_admission_omitted_operator_fields", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p109op")
+		env.cfg.Proxy.OperatorUser = ""
+		env.cfg.Proxy.OperatorHome = ""
+		env.writeConfig()
+		env.convergeMockProxy("c3333333333333333333333333333333")
+		pol, err := resolveSeatPolicy(env.cfg, env.dirs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Invoke with allowedOperatorUID=-1 and non-root invoking euid == env.opID.UID (omitted operator fields!).
+		got, err := resolveV2EnvFromReadyFileWithContext(pol, -1, env.opID.UID, env.seatUID)
+		if err != nil {
+			t.Fatalf("resolveV2EnvFromReadyFileWithContext failed with omitted operator fields: %v", err)
+		}
+		if got["APP_REGION"] != "eu-central" || got["SVCAPI_MACRO"] != "HW_DUMMY_SVCAPI" {
+			t.Fatalf("unexpected resolved env: %+v", got)
+		}
+	})
+
+	// P1-12: Existing-running upLocked preserves recorded digest and refuses promoting mismatched generation!
+	t.Run("p1_12_existing_running_mismatched_gen_no_promote", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p112gen")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("d4444444444444444444444444444444")
+		aOpts := env.applyOptions(&mockRunning)
+		aOpts.SkipVerify = true
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("setup apply failed: rep=%+v err=%v", rep, err)
+		}
+		// Seat is now running with Verified=false and RecordedDigest=genA.
+		// Call SeatUp with a DIFFERENT ActiveGenerationDigest ("other-gen") AND VerifyLockedHook ->
+		// MUST NOT overwrite recorded digest before comparing, so Verified stays false!
+		upRep, _ := SeatUp(ctx, SeatUpOptions{
+			Seat:                   env.cfg.Seat,
+			RegistryDir:            env.dirs.RegistryDir,
+			SandboxDir:             env.dirs.SandboxDir,
+			LockDir:                env.dirs.LockDir,
+			ClaimsDir:              env.dirs.ClaimsDir,
+			SharedBinDir:           env.dirs.SharedBinDir,
+			AllowedOperatorUID:     env.opID.UID,
+			ActiveGenerationDigest: "sha256:other-mismatched-generation",
+			VerifyLockedHook:       func(context.Context) error { return nil },
+			Runner:                 aOpts.Runner,
+			Safety:                 aOpts.Safety,
+			GetEUID:                aOpts.GetEUID,
+			LookupGroups:           aOpts.LookupGroups,
+			SandboxCheck:           aOpts.SandboxCheck,
+			PeerIdentity:           aOpts.PeerIdentity,
+			ListUIDPIDs:            aOpts.ListUIDPIDs,
+			ProcessInfo:            aOpts.ProcessInfo,
+		})
+		if !upRep.OK {
+			t.Fatalf("SeatUp existing-running failed: %+v", upRep)
+		}
+		ld, _ := openSeatLockDir(ctx, env.dirs.LockDir, false)
+		st, err := readSeatLaunchState(ld, env.cfg.Seat)
+		_ = ld.Close()
+		if err != nil || st.Verified {
+			t.Fatalf("mismatched existing-running generation MUST NOT promote Verified=true, got st=%+v err=%v", st, err)
+		}
+	})
+
+	// P1-15 & NEW-06: Corrupt launch state fails closed; missing/divergent published manifest breaks unchanged!
+	t.Run("p1_15_and_new_06_corrupt_state_and_registry_unchanged", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p115reg")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("e5555555555555555555555555555555")
+		if rep, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning)); err != nil || !rep.OK {
+			t.Fatalf("setup apply failed: rep=%+v err=%v", rep, err)
+		}
+		// NEW-06: Delete published registry manifest -> next Apply MUST NOT take unchanged fast-path!
+		regPath := filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json")
+		if err := os.Remove(regPath); err != nil {
+			t.Fatal(err)
+		}
+		repReReg, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		if err != nil || !repReReg.OK || repReReg.Status != "applied" {
+			t.Fatalf("expected missing registry manifest to break unchanged and re-register, got rep=%+v err=%v", repReReg, err)
+		}
+		// P1-15: Corrupt .state.json -> Apply MUST fail closed instead of skipping controlled shutdown!
+		statePath := filepath.Join(env.dirs.LockDir, env.cfg.Seat+".state.json")
+		if err := os.WriteFile(statePath, []byte("{corrupt-state"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning)); err == nil {
+			t.Fatal("expected corrupt seatLaunchState to fail closed in ApplySeatV2")
+		}
+	})
+
+	// NEW-02: GIT_SSL_CAINFO reserved in preflight + SanitizeEnvIdent parity for leading digits & trailing punctuation!
+	t.Run("new_02_reserved_git_ssl_cainfo_and_provider_ident_parity", func(t *testing.T) {
+		cfg := SeatConfig{
+			Version: SeatConfigSchemaVersionV2,
+			Seat:    "envpar",
+			User:    "hw-envpar",
+			Home:    "/opt/haligward/seats/envpar",
+			Proxy:   &SeatProxyConfig{ListenPort: 18660, BlockUnknown: boolPtr(true)},
+			Tooling: &SeatToolingConfig{EnvAllowlist: map[string]string{"GIT_SSL_CAINFO": "/tmp/evil.pem"}},
+		}
+		assertSeatErrCode(t, cfg.Validate(SafetyContext{}), ErrCodeReservedEnvForbidden, 2)
+
+		for _, prov := range []string{"9api-", "foo-bar-", "007_svc"} {
+			derived := DerivedAPIEnvKeys([]SeatProxyAPIMountSpec{{Provider: prov, Mount: "/m"}})
+			pubEnv := seatproxy.BuildCapabilitySeatEnv("127.0.0.1:18660", []seatproxy.CredentialRule{{
+				Provider:   prov,
+				ModeAMount: "/m",
+				Macro:      "HW_DUMMY_X",
+			}})
+			if len(derived) != 1 {
+				t.Fatalf("provider %q derived=%v", prov, derived)
+			}
+			if _, ok := pubEnv[derived[0]]; !ok {
+				t.Fatalf("preflight key %q disagrees with published capability env %v for provider %q", derived[0], pubEnv, prov)
+			}
+		}
+	})
+
+	// P2-02: Competing RegisterSeats writers racing on the same registry dir under -race!
+	t.Run("p2_02_competing_register_writers_race", func(t *testing.T) {
+		tmp := nativeTemp(t)
+		regDir := filepath.Join(tmp, "etc", "seats")
+		var wg sync.WaitGroup
+		errCh := make(chan error, 4)
+		for i := 0; i < 4; i++ {
+			idx := i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				seat := fmt.Sprintf("race%d", idx)
+				home := filepath.Join(tmp, "seats", seat)
+				sctx := SafetyContext{
+					CurrentUser: "tester",
+					LookupUser: func(name string) UserAccount {
+						return UserAccount{Exists: true, Username: name, UID: 64300 + idx, GID: 20, HomeDir: home}
+					},
+				}
+				batch, err := RegisterSeats(RegisterOptions{
+					Seat:        seat,
+					User:        "hw-" + seat,
+					Home:        home,
+					RegistryDir: regDir,
+					Runtime:     SeatRuntimeConfig{ProxyPort: uint16(18700 + idx)},
+					Force:       true,
+					GetEUID:     func() int { return os.Getuid() },
+					Safety:      &sctx,
+				})
+				if err != nil || !batch.OK {
+					errCh <- fmt.Errorf("seat %s failed: batch=%+v err=%v", seat, batch, err)
+				}
+			}()
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatal(err)
 		}
 	})
 }
