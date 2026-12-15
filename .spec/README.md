@@ -3,8 +3,8 @@
 > Generated directly from published Axiloom `knowledge` nodes (`accepted`, `superseded`, `deprecated`, `retired`). Do not hand-edit; refresh via `axiloom spec sync --commit`.
 
 - **Project:** `Haligward` (`proj_l55wt34i7pombcantpkdyridpy`)
-- **Board Sequence (`board_seq`):** `1542`
-- **Published Nodes:** `46` (`79` epistemic edges)
+- **Board Sequence (`board_seq`):** `1544`
+- **Published Nodes:** `47` (`81` epistemic edges)
 - **Artifacts:** [SPEC-COMPILED.md](./SPEC-COMPILED.md) · [spec-graph.json](./spec-graph.json) · `./specs/<KEY>.md`
 
 ## Table of Contents & Status
@@ -55,5 +55,6 @@
 | [CONF-017](./specs/CONF-017.md) | `conformance` | `accepted` | `supported` | r5 (`rev_wnhtedkt76v27mmi7zcxk5nc6q`) | CONF-017: Executable Conformance Vectors for SPEC-026 (Attachment Ingress Args & Host Resolution) |
 | [CONF-018](./specs/CONF-018.md) | `conformance` | `accepted` | `supported` | r9 (`rev_724zfg6jrsrudmulsoqdlviiue`) | CONF-018: Executable Conformance Suite for `SPEC-027` (`HW-VREPO-001..008`) |
 | [CONF-019](./specs/CONF-019.md) | `conformance` | `accepted` | `supported` | r1 (`rev_vnxeesjkpkafbevqzdxsi5pu7m`) | CONF-019: Executable Conformance Suite for SPEC-028 (HW-PRESET-001..007) |
+| [CONF-020](./specs/CONF-020.md) | `conformance` | `accepted` | `supported` | r1 (`rev_wkkmch4a7men7wrj4ezr3l75qe`) | CONF-020: Conformance Suite for SPEC-029 (seat-config/v2, Custody, Endpoints & Resumable Convergence) |
 | [FSPEC-001](./specs/FSPEC-001.md) | `fspec` | `accepted` | `supported` | r7 (`rev_ndu4oqfax4pql7jcuqrqkvpo7q`) | FSPEC-001: Haligward Pure Verified Core Invariants (haligward-core, HW-FCORE-001..063) |
 | [PROOF-001](./specs/PROOF-001.md) | `proof` | `accepted` | `supported` | r3 (`rev_ebuom7s5o7zebgcajkipfpkc4e`) | PROOF-001: Machine-Checked Lean 4 Proof Suite for `haligward-core` (`FSPEC-001`) |

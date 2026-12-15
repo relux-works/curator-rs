@@ -1,5 +1,5 @@
 {
-  "board_seq": 1542,
+  "board_seq": 1544,
   "edges": [
     {
       "kind": "supports",
@@ -95,6 +95,11 @@
       "kind": "supports",
       "source": "REG-001",
       "target": "CONF-014"
+    },
+    {
+      "kind": "supports",
+      "source": "REG-001",
+      "target": "CONF-020"
     },
     {
       "kind": "supports",
@@ -395,6 +400,11 @@
       "kind": "supports",
       "source": "SPEC-028",
       "target": "CONF-019"
+    },
+    {
+      "kind": "supports",
+      "source": "SPEC-029",
+      "target": "CONF-020"
     }
   ],
   "nodes": [
@@ -927,6 +937,18 @@
       "type": "conformance"
     },
     {
+      "depth": 5,
+      "entity_id": "ent_5ozsnefq2i6ter4pqbqquwyl3e",
+      "file": "specs/CONF-020.md",
+      "key": "CONF-020",
+      "rev_id": "rev_wkkmch4a7men7wrj4ezr3l75qe",
+      "rev_no": 1,
+      "state": "accepted",
+      "support_state": "supported",
+      "title": "CONF-020: Conformance Suite for SPEC-029 (seat-config/v2, Custody, Endpoints & Resumable Convergence)",
+      "type": "conformance"
+    },
+    {
       "depth": 1,
       "entity_id": "ent_hie2xn3ld2cy2svylrfuaarhza",
       "file": "specs/FSPEC-001.md",
@@ -957,17 +979,17 @@
   "schema": "axiloom-spec-graph/v2",
   "stats": {
     "by_state": {
-      "accepted": 46
+      "accepted": 47
     },
     "by_type": {
       "axiom": 1,
-      "conformance": 18,
+      "conformance": 19,
       "fspec": 1,
       "proof": 1,
       "registry": 1,
       "spec": 24
     },
-    "support_edges": 79,
-    "total_nodes": 46
+    "support_edges": 81,
+    "total_nodes": 47
   }
 }

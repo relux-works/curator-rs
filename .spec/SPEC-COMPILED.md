@@ -1,8 +1,8 @@
 # Haligward — Unified Compiled Specification
 
 - **Project ID:** `proj_l55wt34i7pombcantpkdyridpy`
-- **Board Sequence (`board_seq`):** `1542`
-- **Published Nodes:** `46` (`79` support edges)
+- **Board Sequence (`board_seq`):** `1544`
+- **Published Nodes:** `47` (`81` support edges)
 
 ## Table of Contents
 
@@ -54,6 +54,7 @@
   - [`CONF-017` — CONF-017: Executable Conformance Vectors for SPEC-026 (Attachment Ingress Args & Host Resolution)](./specs/CONF-017.md) (`accepted`)
   - [`CONF-018` — CONF-018: Executable Conformance Suite for `SPEC-027` (`HW-VREPO-001..008`)](./specs/CONF-018.md) (`accepted`)
   - [`CONF-019` — CONF-019: Executable Conformance Suite for SPEC-028 (HW-PRESET-001..007)](./specs/CONF-019.md) (`accepted`)
+  - [`CONF-020` — CONF-020: Conformance Suite for SPEC-029 (seat-config/v2, Custody, Endpoints & Resumable Convergence)](./specs/CONF-020.md) (`accepted`)
 - **8. Additional Published Knowledge**
   - [`FSPEC-001` — FSPEC-001: Haligward Pure Verified Core Invariants (haligward-core, HW-FCORE-001..063)](./specs/FSPEC-001.md) (`accepted`)
   - [`PROOF-001` — PROOF-001: Machine-Checked Lean 4 Proof Suite for `haligward-core` (`FSPEC-001`)](./specs/PROOF-001.md) (`accepted`)
@@ -1461,6 +1462,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - **Key:** `SPEC-029` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r2` (`rev_hmneed2uwoj5h4xlefgliw7nu4`)
 - **Grounded On:** `AXIOM-261126-39atr4`, `SPEC-017`, `SPEC-018`
+- **Supports:** `CONF-020`
 
 # SPEC-029: Declarative OS Seat Provisioning (`seat-config/v2`), Single-Writer Custody, Client-Only Unix Socket Endpoints & Resumable Convergence (`HW-SEAT2-001..010`)
 
@@ -1648,7 +1650,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - **Key:** `REG-001` · **Type:** `registry` · **State:** `accepted` · **Support:** `supported` · **Depth:** `4` · **Revision:** `r5` (`rev_ddph4wcmajpf5ud2swqwlvcfki`)
 - **Grounded On:** `SPEC-004`, `SPEC-005`, `SPEC-006`, `SPEC-007`, `SPEC-017`, `SPEC-018`, `SPEC-019`, `SPEC-020`
-- **Supports:** `CONF-001`, `CONF-009`, `CONF-010`, `CONF-011`, `CONF-012`, `CONF-013`, `CONF-014`
+- **Supports:** `CONF-001`, `CONF-009`, `CONF-010`, `CONF-011`, `CONF-012`, `CONF-013`, `CONF-014`, `CONF-020`
 
 # REG-001: Haligward Closed Manifest Schema, Provider Role, Diagnostic & Refusal Code Registry
 
@@ -2145,6 +2147,35 @@ Executable Rust conformance suite verifying `SPEC-027` (`HW-VREPO-001..008`) via
 | `HW-PRESET-005` | `hw_preset_005_up_exclusivity_and_preflight` | `--preset` + `SEAT`/`--all`/`--attach` exit 2; `--preset=NAME` parsing; unknown preset exit 3; `--config` divergence refused; missing `launch.json` on seat #2 aborts before seat #1 starts; required attachment failure on seat #2 aborts before seat #1 starts; environment-less interactive seat resolves effective profile; `0641` non-owner-executable provider refused before workspace commit; config & `launch.json` preimage drift refused before dispatch |
 | `HW-PRESET-006` | `hw_preset_006_ordered_launch_rollback_and_aggregation` | Ordered per-seat dispatch + `--dry-run`; idempotent `already_running`; exit-1 domain failures (`action:"started",ok:false` & `action:"error",code:"headless_plan_not_found",ok:false`) aggregated with `ok:false` exit 1; malformed/extra-row/missing-outcome replies -> exit 3 `provider_invalid_response`; provider `exit_code:0` cannot override `ok:false`; `--fresh` atomic no-replace `runtime.json` restore on transport error & pre-launch domain refusal while preserving newer runtime state; >1 MiB aggregate compaction with `truncated:true` |
 | `HW-PRESET-007` | `hw_preset_007_amended_gate4_ceilings` | Verifies `Ceilings::SPEC` matches `SPEC-028 HW-PRESET-007` (`core<=7,490`, `shell<=11,050`, `lean<=5,200`, `production<=25,800`, `tests<=17,000`, `grand_total<=42,800`) and workspace passes Gate 4 + strip-boundary + core-purity |
+
+---
+
+### CONF-020: Conformance Suite for SPEC-029 (seat-config/v2, Custody, Endpoints & Resumable Convergence)
+
+- **Key:** `CONF-020` · **Type:** `conformance` · **State:** `accepted` · **Support:** `supported` · **Depth:** `5` · **Revision:** `r1` (`rev_wkkmch4a7men7wrj4ezr3l75qe`)
+- **Grounded On:** `REG-001`, `SPEC-029`
+
+# CONF-020: Conformance Suite for `SPEC-029` (Declarative OS Seat Provisioning `seat-config/v2`, Custody Separation, Client-Only Endpoints & Resumable Convergence)
+
+- **Governing Spec:** `SPEC-029` (`HW-SEAT2-001..010`)
+- **Registry Reference:** `REG-001`
+- **Runner Tool:** `TOOL-003` (`go test -race -count=1` & `go vet` offloaded to `work-mac` across active provider packages `./cmd/haligward-seat/...`, `./cmd/haligward-proxy/...`, `./internal/seatprobe/...`, `./internal/seatfirewall/...`, `./internal/seatproxy/...`, `./internal/seatplugins/...`, `./internal/harnessregistry/...`)
+- **Primary Vector File:** `internal/seatprobe/apply_v2_test.go` (plus companion vectors in `internal/seatfirewall/security_test.go`, `internal/seatproxy/proxy_test.go`, `cmd/haligward-proxy/main_test.go`, `cmd/haligward-seat/main_test.go`)
+
+## Rule-to-Vector Acceptance Matrix
+
+| Rule ID | Required Positive & Negative Vectors | Test Symbol(s) |
+|---|---|---|
+| `HW-SEAT2-001` | Absent/empty/`v1`/`v2`/invalid version; `null` & empty `v2` keys refused on `v1`; `plugins` & `runtime.axiloom_*` refused on `v2`; trailing JSON refused; standalone `v1` uncapped vs `v2`/registry `<= 65,536B`; distinct `proxy`/`sanctuary` runtime dirs; `runtime.command` empty-home `plan.json` + workspace materialization vs `missing_session_plan` / `conflicting_plan_config` | `TestSeatConfigV2DecodeAndV1Compat` |
+| `HW-SEAT2-002` | Root refused on `proxy-apply`/`proxy-remove`; non-root refused on `apply`/`remove`; OS-resolved `gui/<opUID>` (zero `501` hardcoding); durable `OperatorIdentity` persisted & checked across resume/retirement; `EffectiveDirs` persisted & override drift refused; operator-home subtree refusal; `sudo` & `RootOnly` registry modes; `v2` `/usr/bin/false` + `IsHidden=1` + `account_created` resume vs `creating_account` ambiguous ownership refusal | `TestCustodyMatrixOperatorResolutionAndRootDestinations` |
+| `HW-SEAT2-003` | Exact `99B` (pass), `100B` (pass), `101B` (fail `unix_socket_path_too_long`) boundaries after canonicalization across `host.sock`, `runner.sock`, `supervisor_socket`, `sign.sock` (`<run_dir>/<seat>/proxy/sign.sock`), `unix_socket_endpoints[]`, and explicit/implicit `vault_socket`; `sanctuary` subcommands honoring resolved `SanctuaryHome` | `TestUnixSocketPathLengthBoundaries` |
+| `HW-SEAT2-004` | `listen_port` collision across `v1`/`v2` manifests & pending claims; mandatory `block_unknown: true`; `ca_bundle_sha256` hashing exact bundle bytes; `env_digest`, `effective_config_sha256`, `artifacts_sha256` recomputation + 3 `/healthz` headers; stale-file TOCTOU refusal; post-copy recheck; empty-mount retirement of `policy.json`, capability env vars, and seat proxy files | `TestProxyConvergenceAndEmptyMountRetirement`, `TestProxyReadinessConvergenceHeaders` |
+| `HW-SEAT2-005` | `ValidateUnixSocketEndpoint` grammar/symlink/forbidden-root checks; `Policy.UnixSocketEndpoints` + `ValidateProfileForPolicy` across compilation/admission/status/activation; mixed `v1`/`v2` symmetric cross-seat matrix (incl. `ReservedProxyDir <-> ReservedProxyDir`); live Darwin `sandbox-exec` client traversal (`O_SEARCH` + `connect` allowed; `readdir`, `bind`, `unlink`, sibling `connect` denied `EPERM`) | `TestSeatbeltClientEndpointsAndPolicyValidation`, `TestMixedV1V2SymmetricOverlapMatrix` |
+| `HW-SEAT2-006` | Pinned `sha256` required on `shared_bins[]`; host-only binary denylist; `RequireDestOnly`; cross-seat pinned digest conflict; approved `skill_roots[]`, single-file & dir canonical digest, fd/symlink/ACL checks, unmanaged-dest refusal, `.inventory.pending` dual-hash recovery, local-modification preservation; pure `{{VAR}}` substitution & undefined/secret rejection; pre-map derived env validation, single owner for shared proxy/TLS keys, unified delivery to launch/`plan.json`/admission/`.zshenv` | `TestToolingProvenanceInventoryAndUnifiedEnv` |
+| `HW-SEAT2-007` | Zero-write preflight (incl. serialized `<= 65,536B` check) & `--dry-run` exit `0`; unified `<registryDir>/.registry.lock` across root & non-root `v1` `register`; operator-readable `/opt/haligward/etc/claims/<seat>.claim.json` + unpublished claim cancellation; lock-held verification without recursive `flock`; post-lock manifest re-read; pre-detach `LaunchAttempted` crash recovery; content-based `ActiveGenerationDigest` + on-disk file check before `unchanged`; `--skip-verify` non-promotion; strict result adapters & `0|1|2|3` exit codes | `TestApplyOrchestratorTransitionsAndRecovery` |
+| `HW-SEAT2-008` | Extended `verify` negative network/POSIX/cross-UID/endpoint checks; operation-bound 2-phase `remove` -> `proxy-remove` (preserving operator inputs & `audit.jsonl`, writing `retired.json`) -> finalize `remove`; `seat_retirement_pending` blocks activation; idempotent `unregister` never recreates `.admitted.json` | `TestVerifyAndTwoPhaseCustodyTeardown` |
+| `HW-SEAT2-009` | All 14 crash/partial-failure/recovery/`v1`-compat transition rows verified end-to-end | `TestCrashRecoveryTransitionTable14States` |
+| `HW-SEAT2-010` | CLI contract exit codes (`0|1|2|3`), `--json` & human output, root-skipped vs executed test distinction, staged arm64 codesigned binary live `v1` read-only + isolated temp `v2` Darwin Real-Seam (noting installed-binary live `v2` acceptance runs during operator cutover per zero-live-mutation guardrail) | `TestApplyCLIV2Contracts` |
 
 ---
 

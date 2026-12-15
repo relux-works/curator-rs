@@ -2,6 +2,7 @@
 
 > **Key:** `SPEC-029` · **Type:** `spec` · **State:** `accepted` · **Support:** `supported` · **Revision:** `r2` (`rev_hmneed2uwoj5h4xlefgliw7nu4`)
 > **Grounded On:** [AXIOM-261126-39atr4](./AXIOM-261126-39atr4.md), [SPEC-017](./SPEC-017.md), [SPEC-018](./SPEC-018.md)
+> **Supports:** [CONF-020](./CONF-020.md)
 
 # SPEC-029: Declarative OS Seat Provisioning (`seat-config/v2`), Single-Writer Custody, Client-Only Unix Socket Endpoints & Resumable Convergence (`HW-SEAT2-001..010`)
 
