@@ -30,17 +30,19 @@ const (
 // stored at <ClaimsDir>/<seat>.claim.json (0755 dir, 0644 file) so concurrent
 // apply, register, SeatUp, and non-root proxy-apply share one authoritative view.
 type PendingSeatClaim struct {
-	SchemaVersion       string            `json:"schema_version"`
-	OperationID         string            `json:"operation_id"`
-	Seat                string            `json:"seat"`
-	OperatorUID         int               `json:"operator_uid"`
-	ListenPort          uint16            `json:"listen_port"`
-	ReservedProxyDir    string            `json:"reserved_proxy_dir"`
-	UnixSocketDirs      []string          `json:"unix_socket_dirs,omitempty"`
-	UnixSocketEndpoints []string          `json:"unix_socket_endpoints,omitempty"`
-	Execution           string            `json:"execution,omitempty"`
-	SharedBins          map[string]string `json:"shared_bins,omitempty"`
-	PendingRetirement   bool              `json:"pending_retirement,omitempty"`
+	SchemaVersion          string            `json:"schema_version"`
+	OperationID            string            `json:"operation_id"`
+	Seat                   string            `json:"seat"`
+	OperatorUID            int               `json:"operator_uid"`
+	ListenPort             uint16            `json:"listen_port"`
+	ActiveListenPort       uint16            `json:"active_listen_port,omitempty"`
+	ReservedProxyDir       string            `json:"reserved_proxy_dir"`
+	ResolvedProxyReadyFile string            `json:"resolved_proxy_ready_file,omitempty"`
+	UnixSocketDirs         []string          `json:"unix_socket_dirs,omitempty"`
+	UnixSocketEndpoints    []string          `json:"unix_socket_endpoints,omitempty"`
+	Execution              string            `json:"execution,omitempty"`
+	SharedBins             map[string]string `json:"shared_bins,omitempty"`
+	PendingRetirement      bool              `json:"pending_retirement,omitempty"`
 }
 
 func claimPath(claimsDir, seat string) string {
@@ -154,12 +156,12 @@ func buildClaimFromPolicy(pol ResolvedSeatPolicy, opID OperatorIdentity, operati
 	if pol.Config.Tooling != nil {
 		for _, b := range pol.Config.Tooling.SharedBins {
 			if b.SHA256 != "" {
-				bins[b.Name] = b.SHA256
+				bins[b.Name] = strings.ToLower(b.SHA256)
 			}
 		}
 		for k, v := range pol.Config.Tooling.ApprovedPlatformDigests {
 			if v != "" {
-				bins[k] = v
+				bins[k] = strings.ToLower(v)
 			}
 		}
 	}
@@ -167,17 +169,18 @@ func buildClaimFromPolicy(pol ResolvedSeatPolicy, opID OperatorIdentity, operati
 		bins = nil
 	}
 	return PendingSeatClaim{
-		SchemaVersion:       pendingClaimSchema,
-		OperationID:         operationID,
-		Seat:                pol.Config.Seat,
-		OperatorUID:         opID.UID,
-		ListenPort:          pol.EffectiveProxyPort,
-		ReservedProxyDir:    pol.ReservedProxyDir,
-		UnixSocketDirs:      append([]string(nil), pol.SeatUnixSocketDirs...),
-		UnixSocketEndpoints: append([]string(nil), pol.ExternalUnixEndpoints...),
-		Execution:           pol.Runtime.Execution,
-		SharedBins:          bins,
-		PendingRetirement:   pendingRetirement,
+		SchemaVersion:          pendingClaimSchema,
+		OperationID:            operationID,
+		Seat:                   pol.Config.Seat,
+		OperatorUID:            opID.UID,
+		ListenPort:             pol.EffectiveProxyPort,
+		ReservedProxyDir:       pol.ReservedProxyDir,
+		ResolvedProxyReadyFile: canonicalizeDarwinPrefix(filepath.Clean(pol.Runtime.ProxyReadyFile)),
+		UnixSocketDirs:         append([]string(nil), pol.SeatUnixSocketDirs...),
+		UnixSocketEndpoints:    append([]string(nil), pol.ExternalUnixEndpoints...),
+		Execution:              pol.Runtime.Execution,
+		SharedBins:             bins,
+		PendingRetirement:      pendingRetirement,
 	}
 }
 
@@ -315,6 +318,7 @@ type seatCollisionEntry struct {
 	Seat        string
 	IsV2        bool
 	Port        uint16
+	ActivePort  uint16
 	ProxyDir    string
 	Dirs        []string
 	Endpoints   []string
@@ -343,12 +347,12 @@ func collisionEntryFromPolicy(pol ResolvedSeatPolicy) seatCollisionEntry {
 	if pol.Config.Tooling != nil {
 		for _, b := range pol.Config.Tooling.SharedBins {
 			if b.SHA256 != "" {
-				bins[b.Name] = b.SHA256
+				bins[b.Name] = strings.ToLower(b.SHA256)
 			}
 		}
 		for k, v := range pol.Config.Tooling.ApprovedPlatformDigests {
 			if v != "" {
-				bins[k] = v
+				bins[k] = strings.ToLower(v)
 			}
 		}
 	}
@@ -370,6 +374,7 @@ func collisionEntryFromClaim(c PendingSeatClaim) seatCollisionEntry {
 		Seat:        c.Seat,
 		IsV2:        true,
 		Port:        c.ListenPort,
+		ActivePort:  c.ActiveListenPort,
 		ProxyDir:    c.ReservedProxyDir,
 		Dirs:        c.UnixSocketDirs,
 		Endpoints:   c.UnixSocketEndpoints,
@@ -397,9 +402,16 @@ func compareSeatCollisionEntries(target, other seatCollisionEntry) error {
 				fmt.Sprintf("execution/unix_socket_dir %q (%s) collides with registered seat %q", src, seg, other.Seat), nil)
 		}
 	}
-	if target.Port > 0 && other.Port > 0 && target.Port == other.Port {
-		return newSeatError(ErrCodeProxyPortCollision, ErrorKindUsage,
-			fmt.Sprintf("proxy listen_port %d collides with seat %q", target.Port, other.Seat), nil)
+	for _, tp := range []uint16{target.Port, target.ActivePort} {
+		if tp == 0 {
+			continue
+		}
+		for _, op := range []uint16{other.Port, other.ActivePort} {
+			if op > 0 && tp == op {
+				return newSeatError(ErrCodeProxyPortCollision, ErrorKindUsage,
+					fmt.Sprintf("proxy listen_port %d collides with seat %q", tp, other.Seat), nil)
+			}
+		}
 	}
 	if target.ProxyDir != "" && other.ProxyDir != "" && pathsOverlapCaseInsensitive(target.ProxyDir, other.ProxyDir) {
 		return newSeatError(ErrCodeRuntimeDirCollision, ErrorKindUsage,

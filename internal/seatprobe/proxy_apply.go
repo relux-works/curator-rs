@@ -817,7 +817,20 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	dirs := DefaultEffectiveDirs(opts.Dirs)
 	opIDStr := strings.TrimSpace(opts.OperationID)
 	proxyRunDir := filepath.Join(dirs.RunDir, opts.Seat, "proxy")
-	var listenPort uint16
+	var customReadyPath string
+	hasClaimProxyDir := false
+	var portsToProbe []uint16
+	addPort := func(p uint16) {
+		if p == 0 {
+			return
+		}
+		for _, existing := range portsToProbe {
+			if existing == p {
+				return
+			}
+		}
+		portsToProbe = append(portsToProbe, p)
+	}
 
 	if claim, exists, cerr := readPendingClaim(dirs.ClaimsDir, opts.Seat); cerr == nil && exists {
 		if claim.OperatorUID > 0 && claim.OperatorUID != opID.UID {
@@ -835,17 +848,28 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		}
 		if claim.ReservedProxyDir != "" {
 			proxyRunDir = claim.ReservedProxyDir
+			hasClaimProxyDir = true
 		}
-		if claim.ListenPort > 0 {
-			listenPort = claim.ListenPort
+		if claim.ResolvedProxyReadyFile != "" {
+			customReadyPath = claim.ResolvedProxyReadyFile
+			if !hasClaimProxyDir {
+				proxyRunDir = filepath.Dir(customReadyPath)
+				hasClaimProxyDir = true
+			}
 		}
+		addPort(claim.ListenPort)
+		addPort(claim.ActiveListenPort)
 	}
-	// Fall back to registered manifest metadata if readable by operator.
-	if listenPort == 0 {
-		if raw, rerr := os.ReadFile(filepath.Join(dirs.RegistryDir, opts.Seat+".json")); rerr == nil {
-			if cfg, derr := DecodeSeatConfig(raw, MaxRegistryManifestBytes); derr == nil && cfg.IsV2() && cfg.Proxy != nil {
-				listenPort = cfg.Proxy.ListenPort
-				if cfg.Runtime != nil && cfg.Runtime.ProxyReadyFile != "" {
+	// Also inspect registered manifest metadata if readable by operator (catches port-migration
+	// intermediate state where claim and manifest hold distinct active vs pending ports; R4-05).
+	if raw, rerr := os.ReadFile(filepath.Join(dirs.RegistryDir, opts.Seat+".json")); rerr == nil {
+		if cfg, derr := DecodeSeatConfig(raw, MaxRegistryManifestBytes); derr == nil && cfg.IsV2() && cfg.Proxy != nil {
+			addPort(cfg.Proxy.ListenPort)
+			if cfg.Runtime != nil && cfg.Runtime.ProxyReadyFile != "" {
+				if customReadyPath == "" {
+					customReadyPath = cfg.Runtime.ProxyReadyFile
+				}
+				if !hasClaimProxyDir {
 					proxyRunDir = filepath.Dir(cfg.Runtime.ProxyReadyFile)
 				}
 			}
@@ -857,16 +881,17 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	opProxyDir := filepath.Join(opID.HomeDir, ".haligward", "proxy", opts.Seat)
 	policyPath := filepath.Join(opProxyDir, "policy.json")
 	readyPath := filepath.Join(proxyRunDir, "proxy-ready.json")
+	if customReadyPath != "" {
+		readyPath = customReadyPath
+	}
 	envDir := filepath.Join(proxyRunDir, "env")
 	retiredPath := filepath.Join(proxyRunDir, "retired.json")
 
-	// Fall back to proxy-ready.json BEFORE deleting it so operator proxy-remove
+	// Also inspect proxy-ready.json BEFORE deleting it so operator proxy-remove
 	// always probes the bound listener port even when no claim/manifest exists yet (P0-06).
-	if listenPort == 0 {
-		if raw, rerr := os.ReadFile(readyPath); rerr == nil {
-			if _, p, perr := readyAddress(raw, opts.Seat); perr == nil && p > 0 {
-				listenPort = p
-			}
+	if raw, rerr := os.ReadFile(readyPath); rerr == nil {
+		if _, p, perr := readyAddress(raw, opts.Seat); perr == nil && p > 0 {
+			addPort(p)
 		}
 	}
 
@@ -893,33 +918,44 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	}
 	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + label}})
 
-	// Confirm /healthz listener is genuinely unreachable (confirmed ECONNREFUSED —
-	// NEVER HTTP 503, timeout, or context cancellation!) BEFORE removing proxy-ready.json,
-	// plist, or writing retired.json so retries after indeterminate probe errors retain
-	// the exact bound port (P0-06 / HW-SEAT2-008).
-	_, readyExists := os.Lstat(readyPath)
-	_, plistExists := os.Lstat(plistPath)
-	if listenPort == 0 && (readyExists == nil || plistExists == nil) {
+	probeFn := opts.HealthProbe
+	if probeFn == nil {
+		probeFn = DefaultProxyHealthProbe
+	}
+
+	// P0-06: NEVER publish a new retired.json or claim retirement without a resolved
+	// operation-bound port AND confirmed TCP ECONNREFUSED! Idempotent short-circuit is
+	// permitted ONLY when an already-verified retired.json for this exact operation/seat/operator
+	// exists AND managed artifacts/plist are absent AND any resolved ports are confirmed unreachable.
+	_, readyStatErr := os.Lstat(readyPath)
+	_, plistStatErr := os.Lstat(plistPath)
+	if len(portsToProbe) == 0 {
+		if opIDStr != "" && errors.Is(readyStatErr, os.ErrNotExist) && errors.Is(plistStatErr, os.ErrNotExist) {
+			if _, retErr := readProxyRetiredReceipt(retiredPath, opIDStr, opts.Seat, opID.UID); retErr == nil {
+				rep.Status = "retired"
+				return rep, nil
+			}
+		}
 		err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-			fmt.Sprintf("cannot determine proxy listen port for seat %q while proxy artifacts/plist still exist; pass --dirs or verify proxy-ready.json", opts.Seat), nil)
+			fmt.Sprintf("cannot confirm proxy unreachability for seat %q: no bound listen port resolved from claim, manifest, or proxy-ready.json (P0-06 refuses publishing retired.json without confirmed port unreachability)", opts.Seat), nil)
 		rep.OK = false
 		rep.Status = "error"
 		rep.Error = err.Error()
 		return rep, err
 	}
-	probeFn := opts.HealthProbe
-	if probeFn == nil {
-		probeFn = DefaultProxyHealthProbe
-	}
-	if listenPort > 0 {
+
+	// Confirm EVERY resolved port (incl. both active & pending ports during port migration; R4-05)
+	// is genuinely unreachable (confirmed ECONNREFUSED — NEVER HTTP 503, timeout, or cancel!)
+	// BEFORE removing proxy-ready.json, plist, or publishing retired.json (P0-06).
+	for _, port := range portsToProbe {
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			probe, perr := probeFn(ctx, listenPort)
+			probe, perr := probeFn(ctx, port)
 			if probe.ConfirmedUnreachable && !probe.Reachable && !probe.OK {
 				break
 			}
 			if time.Now().After(deadline) {
-				detail := fmt.Sprintf("proxy listener on 127.0.0.1:%d could not be confirmed unreachable after bootout (reachable=%t status=%d err=%v)", listenPort, probe.Reachable, probe.StatusCode, perr)
+				detail := fmt.Sprintf("proxy listener on 127.0.0.1:%d could not be confirmed unreachable after bootout (reachable=%t status=%d err=%v)", port, probe.Reachable, probe.StatusCode, perr)
 				err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime, detail, perr)
 				rep.OK = false
 				rep.Status = "error"
@@ -952,29 +988,35 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		rep.RemovedFiles = append(rep.RemovedFiles, envDir)
 	}
 
-	if _, serr := os.Stat(proxyRunDir); serr == nil {
-		receipt := ProxyRetiredReceipt{
-			SchemaVersion: proxyRetiredSchema,
-			OperationID:   opIDStr,
-			Seat:          opts.Seat,
-			OperatorUID:   opID.UID,
-			RetiredAt:     time.Now().UTC().Format(time.RFC3339),
-			PlistRemoved:  true,
-		}
-		raw, err := json.MarshalIndent(receipt, "", "  ")
-		if err != nil {
-			rep.OK = false
-			rep.Status = "error"
-			rep.Error = err.Error()
-			return rep, err
-		}
-		raw = append(raw, '\n')
-		if err := atomicWriteSeatFile(retiredPath, raw, 0o600, 0, 0, false); err != nil {
-			rep.OK = false
-			rep.Status = "error"
-			rep.Error = err.Error()
-			return rep, err
-		}
+	if _, serr := os.Stat(proxyRunDir); serr != nil {
+		err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("proxy runtime directory %s is absent; cannot publish retired.json receipt", proxyRunDir), serr)
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = err.Error()
+		return rep, err
+	}
+	receipt := ProxyRetiredReceipt{
+		SchemaVersion: proxyRetiredSchema,
+		OperationID:   opIDStr,
+		Seat:          opts.Seat,
+		OperatorUID:   opID.UID,
+		RetiredAt:     time.Now().UTC().Format(time.RFC3339),
+		PlistRemoved:  true,
+	}
+	raw, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = err.Error()
+		return rep, err
+	}
+	raw = append(raw, '\n')
+	if err := atomicWriteSeatFile(retiredPath, raw, 0o600, 0, 0, false); err != nil {
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = err.Error()
+		return rep, err
 	}
 
 	rep.Status = "retired"

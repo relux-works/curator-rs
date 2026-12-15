@@ -618,14 +618,18 @@ func runSyncBins(args []string, stdout, stderr io.Writer) int {
 			} else {
 				_, _ = fmt.Fprint(stdout, seatprobe.RenderSyncBinsReport(rep))
 			}
+			if apply {
+				return 1
+			}
 			return seatprobe.ExitCodeForError(err)
 		}
 		_, _ = fmt.Fprintln(stderr, err)
-		code := seatprobe.ExitCodeForError(err)
-		if code == 1 && !apply {
-			return 2
+		// Preserve legacy v1 sync-bins CLI exit mapping (apply -> 1, dry-run -> 2)
+		// while keeping probe.go harness errors typed as usage exit 2 for v2 (R4-03).
+		if apply {
+			return 1
 		}
-		return code
+		return 2
 	}
 	if jsonOut {
 		return writeJSON(stdout, stderr, rep)

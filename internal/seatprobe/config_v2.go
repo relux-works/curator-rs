@@ -730,7 +730,7 @@ func validateV2Endpoints(endpoints []UnixSocketEndpointSpec) error {
 }
 
 func validateV2Tooling(t SeatToolingConfig, seatHome, opHome string) error {
-	seenBin := map[string]bool{}
+	seenBin := map[string]string{}
 	for i, b := range t.SharedBins {
 		if !validBinNameRe.MatchString(b.Name) || strings.Contains(b.Name, "..") {
 			return newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.shared_bins[%d].name %q invalid", i, b.Name), nil)
@@ -738,13 +738,13 @@ func validateV2Tooling(t SeatToolingConfig, seatHome, opHome string) error {
 		if forbiddenSharedBinaries[b.Name] {
 			return newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.shared_bins[%d]: host-only binary %q is forbidden", i, b.Name), nil)
 		}
-		if seenBin[b.Name] {
+		if _, dup := seenBin[b.Name]; dup {
 			return newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, fmt.Sprintf("duplicate tooling.shared_bins entry %q", b.Name), nil)
 		}
-		seenBin[b.Name] = true
 		if !validSHA256Re.MatchString(b.SHA256) {
 			return newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.shared_bins[%d] (%s): pinned 64-hex sha256 is required", i, b.Name), nil)
 		}
+		seenBin[b.Name] = strings.ToLower(b.SHA256)
 	}
 	for name, digest := range t.ApprovedPlatformDigests {
 		if !validBinNameRe.MatchString(name) || forbiddenSharedBinaries[name] {
@@ -752,6 +752,10 @@ func validateV2Tooling(t SeatToolingConfig, seatHome, opHome string) error {
 		}
 		if !validSHA256Re.MatchString(digest) {
 			return newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.approved_platform_digests[%q] must be 64-hex sha256", name), nil)
+		}
+		if expSHA, ok := seenBin[name]; ok && expSHA != strings.ToLower(digest) {
+			return newSeatError(ErrCodeSharedBinConflict, ErrorKindUsage,
+				fmt.Sprintf("tooling.shared_bins[%q] (%s) conflicts with tooling.approved_platform_digests[%q] (%s)", name, expSHA, name, digest), nil)
 		}
 	}
 	if (len(t.Skills) > 0 || t.AgentsMDSource != "") && len(t.SkillRoots) == 0 {

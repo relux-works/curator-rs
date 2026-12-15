@@ -1098,19 +1098,45 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 			fmt.Sprintf("unsupported pending proxy artifacts journal schema %q in %s", prevArtPend.SchemaVersion, artPendPath), nil)
 	}
 
-	knownPrev := make(map[string]string, len(prevArtInv.Files)+len(prevArtPend.PreviousHashes)+len(prevArtPend.IntendedHashes))
+	// Separate confirmed previously managed artifacts (committed inventory + prior
+	// pending PreviousHashes) from pending-only IntendedHashes (files that may never
+	// have been written before a crash; R4-01).
+	committedPrev := make(map[string]string, len(prevArtInv.Files)+len(prevArtPend.PreviousHashes))
 	for rel, h := range prevArtInv.Files {
-		knownPrev[rel] = h
+		committedPrev[rel] = h
 	}
 	for rel, h := range prevArtPend.PreviousHashes {
-		knownPrev[rel] = h
+		committedPrev[rel] = h
 	}
+	pendingOnlyPrev := make(map[string]string, len(prevArtPend.IntendedHashes))
 	for rel, h := range prevArtPend.IntendedHashes {
-		knownPrev[rel] = h
+		if _, wasCommitted := committedPrev[rel]; !wasCommitted {
+			pendingOnlyPrev[rel] = h
+		}
+	}
+	// Preserve confirmed managed files in PreviousHashes of the renewed journal;
+	// only promote pending-only files whose exact on-disk digest matches the
+	// interrupted intended hash (never adopting unmatched pre-existing files; R4-01).
+	journalPrev := make(map[string]string, len(committedPrev)+len(pendingOnlyPrev))
+	for rel, h := range committedPrev {
+		journalPrev[rel] = h
+	}
+	for rel, wantHash := range pendingOnlyPrev {
+		cleanRel, verr := validateRelArtifactPath(rel)
+		if verr != nil {
+			return verr
+		}
+		diskHex, exists, serr := sha256RegularNoFollow(filepath.Join(destDir, filepath.FromSlash(cleanRel)))
+		if serr != nil {
+			return fmt.Errorf("inspecting pending proxy artifact %s before journal renewal (preserving existing pending journal): %w", rel, serr)
+		}
+		if exists && "sha256:"+diskHex == wantHash {
+			journalPrev[rel] = wantHash
+		}
 	}
 	artPending := PendingInventory{
 		SchemaVersion:  managedPendingSchema,
-		PreviousHashes: knownPrev,
+		PreviousHashes: journalPrev,
 		IntendedHashes: expectedArtifacts,
 	}
 	pendRaw, pmerr := json.MarshalIndent(artPending, "", "  ")
@@ -1146,9 +1172,11 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 		}
 	}
 
-	// Step 3: Retire ONLY previously managed or pending proxy artifacts absent from expectedArtifacts.
-	prevKeys := make([]string, 0, len(knownPrev))
-	for rel := range knownPrev {
+	// Step 3: Retire ONLY verified managed proxy artifacts absent from expectedArtifacts.
+	// Pending-only entries were already filtered against their verified on-disk hash
+	// above so unmatched unrelated content is strictly preserved (NEW-01, R4-01).
+	prevKeys := make([]string, 0, len(journalPrev))
+	for rel := range journalPrev {
 		prevKeys = append(prevKeys, rel)
 	}
 	sort.Strings(prevKeys)

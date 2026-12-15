@@ -376,11 +376,44 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 	if code := run([]string{"sync-bins", "--harnesses", "bogus-unknown-harness", "--dest", emptyDest}, &out, &errBuf); code != 2 {
 		t.Fatalf("sync-bins invalid harness dry-run exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
-	// R3-04: legacy v1 sync-bins --apply with invalid harness preserves exit 1!
+	// R3-04 & R4-03: legacy v1 sync-bins --apply with invalid harness preserves exit 1
+	// while v2 apply/proxy-apply unknown harness preserves typed usage exit 2!
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"sync-bins", "--apply", "--harnesses", "bogus-unknown-harness", "--dest", emptyDest}, &out, &errBuf); code != 1 {
 		t.Fatalf("sync-bins invalid harness --apply exit=%d want 1 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	badHarnessCfgPath := filepath.Join(tmp, "v2-badharness.json")
+	badHarnessRaw := strings.Replace(raw, `"seat": "clidemo",`, `"seat": "clidemo", "harnesses": ["bogus-unknown-harness"],`, 1)
+	if err := os.WriteFile(badHarnessCfgPath, []byte(badHarnessRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range [][]string{
+		{"apply", "--config", badHarnessCfgPath, "--dry-run", "--json"},
+		{"proxy-apply", "--config", badHarnessCfgPath, "--dry-run", "--json"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(sub, &out, &errBuf); code != 2 {
+			t.Fatalf("R4-03 %v unknown harness exit=%d want 2 (out=%s err=%s)", sub, code, out.String(), errBuf.String())
+		}
+		if !strings.Contains(out.String()+errBuf.String(), "unknown harness") {
+			t.Fatalf("R4-03 %v expected unknown harness message, got out=%q err=%q", sub, out.String(), errBuf.String())
+		}
+	}
+
+	// R4-06: CLI apply --dry-run reports claim-first execution step order!
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"apply", "--config", cfgPath, "--dry-run", "--json", "--registry-dir", "/opt/haligward/etc/seats-dry-test-nonexistent", "--claims-dir", "/opt/haligward/etc/claims-dry-test-nonexistent"}, &out, &errBuf); code != 0 {
+		t.Fatalf("R4-06 apply --dry-run exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var dryApplyRep seatprobe.ApplyReport
+	if err := json.Unmarshal(out.Bytes(), &dryApplyRep); err != nil || !dryApplyRep.OK || len(dryApplyRep.Steps) < 4 {
+		t.Fatalf("R4-06 invalid apply --dry-run JSON: err=%v rep=%+v raw=%s", err, dryApplyRep, out.String())
+	}
+	if dryApplyRep.Steps[0].Name != "preflight" || dryApplyRep.Steps[1].Name != "publish_claim" || dryApplyRep.Steps[2].Name != "sync_bins" || dryApplyRep.Steps[3].Name != "reconcile_identity_v2" {
+		t.Fatalf("R4-06 dry-run step order mismatch: %+v", dryApplyRep.Steps)
 	}
 
 	// 9. P1-4: sanctuary start/status/stop preserve typed exit 2 on sun_path > 100B!

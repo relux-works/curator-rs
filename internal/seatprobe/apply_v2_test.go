@@ -2896,3 +2896,386 @@ func TestGate2R3Closure(t *testing.T) {
 		}
 	})
 }
+
+// TestGate2R4OptionAClosure provides dedicated positive + negative regression coverage
+// for ALL 7 items in the DIR-158 Gate-2 R4 Option A closure scope:
+// P0-04, P0-06, R4-01, R4-04, R4-05, R4-06 (R4-03 CLI exit parity lives in cmd/haligward-seat/main_test.go).
+func TestGate2R4OptionAClosure(t *testing.T) {
+	ctx := context.Background()
+
+	// P0-04: Persist and compare exact canonical filenames (ResolvedHostSocket, ResolvedProxyReadyFile)
+	// plus full registered destinations (Home, Workspace, PlanFile, Socket, ProxyReadyFile) across Apply & Remove.
+	t.Run("p0_04_exact_destination_filenames_and_remove_reconciliation", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p04r5")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("a1111111111111111111111111111111")
+		aOpts := env.applyOptions(&mockRunning)
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("initial apply failed: rep=%+v err=%v", rep, err)
+		}
+		opRec, hasOp, err := readOpRecord(env.dirs.OpsDir, env.cfg.Seat)
+		if err != nil || !hasOp || opRec.ResolvedHostSocket == "" || opRec.ResolvedProxyReadyFile == "" || opRec.ActiveListenPort != env.proxyPort {
+			t.Fatalf("expected persisted exact filenames and active port in opRec: has=%t err=%v rec=%+v", hasOp, err, opRec)
+		}
+
+		// Apply negative 1: change ONLY socket filename inside same SanctuaryRunDir!
+		origCfg := env.cfg
+		origRT := *env.cfg.Runtime
+		polOrig, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		rtSockDrift := origRT
+		rtSockDrift.Socket = filepath.Join(filepath.Dir(polOrig.ResolvedHostSocket), "host-alt.sock")
+		env.cfg.Runtime = &rtSockDrift
+		env.writeConfig()
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+
+		// Apply negative 2: change ONLY proxy_ready_file filename inside same ReservedProxyDir!
+		rtReadyDrift := origRT
+		rtReadyDrift.ProxyReadyFile = filepath.Join(filepath.Dir(polOrig.Runtime.ProxyReadyFile), "ready-alt.json")
+		env.cfg.Runtime = &rtReadyDrift
+		env.writeConfig()
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+		env.cfg = origCfg
+		env.cfg.Runtime = &origRT
+
+		// Remove negatives: drift registered manifest Home, Workspace, Socket filename, and ProxyReadyFile filename one by one!
+		regPath := filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json")
+		origRegRaw, rerr := os.ReadFile(regPath)
+		if rerr != nil {
+			t.Fatalf("read registered manifest: %v", rerr)
+		}
+		var baseMan SeatConfig
+		if err := json.Unmarshal(origRegRaw, &baseMan); err != nil {
+			t.Fatal(err)
+		}
+		mutations := []struct {
+			name   string
+			mutate func(*SeatConfig)
+		}{
+			{"home", func(c *SeatConfig) {
+				c.Home = filepath.Join(env.root, "seats", "p04r5-drifted")
+				c.Runtime.Workspace = ""
+				c.Runtime.SanctuaryHome = ""
+				c.Runtime.PlanFile = ""
+			}},
+			{"workspace", func(c *SeatConfig) { c.Runtime.Workspace = filepath.Join(c.Home, "ws-drifted") }},
+			{"plan_file", func(c *SeatConfig) {
+				c.Runtime.SanctuaryHome = filepath.Join(c.Home, ".sanctuary-alt")
+				c.Runtime.PlanFile = ""
+			}},
+			{"socket_filename", func(c *SeatConfig) {
+				c.Runtime.Socket = filepath.Join(filepath.Dir(opRec.ResolvedHostSocket), "drifted.sock")
+			}},
+			{"proxy_ready_filename", func(c *SeatConfig) {
+				c.Runtime.ProxyReadyFile = filepath.Join(filepath.Dir(opRec.ResolvedProxyReadyFile), "drifted-ready.json")
+			}},
+		}
+		for _, tc := range mutations {
+			t.Run("remove_drift_"+tc.name, func(t *testing.T) {
+				mutCfg := baseMan
+				rtCopy := *baseMan.Runtime
+				mutCfg.Runtime = &rtCopy
+				tc.mutate(&mutCfg)
+				raw, _ := json.MarshalIndent(mutCfg, "", "  ")
+				if err := os.WriteFile(regPath, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.WriteFile(regPath, origRegRaw, 0o600) })
+				_, err := RemoveSeatV2(ctx, RemoveOptions{
+					Seat:           env.cfg.Seat,
+					Confirm:        true,
+					Dirs:           env.dirs,
+					Runner:         aOpts.Runner,
+					Safety:         aOpts.Safety,
+					GetEUID:        aOpts.GetEUID,
+					LookupUserByID: aOpts.LookupUserByID,
+				})
+				assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+			})
+		}
+	})
+
+	// P0-06: ProxyRemove NEVER publishes a new retired.json when listenPort == 0;
+	// short-circuits ONLY on an already-verified prior retired.json for exact (opID, seat, opUID).
+	t.Run("p0_06_proxy_remove_refuses_unresolved_port_unconditionally", func(t *testing.T) {
+		env := setupV2TestEnv(t, "p06noport")
+		proxyRunDir := filepath.Join(env.dirs.RunDir, env.cfg.Seat, "proxy")
+		if err := os.MkdirAll(proxyRunDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		retiredPath := filepath.Join(proxyRunDir, "retired.json")
+		opts := ProxyRemoveOptions{
+			Seat:        env.cfg.Seat,
+			OperationID: "op-noport-1",
+			Confirm:     true,
+			Dirs:        env.dirs,
+			GetEUID:     func() int { return env.opID.UID },
+			LookupUserByID: func(uid int) UserAccount {
+				return UserAccount{Exists: true, Username: env.opID.Username, UID: uid, GID: env.opID.GID, HomeDir: env.opHome}
+			},
+			Runner: nativeRunner(func(context.Context, ExecSpec) ExecResult { return ExecResult{ExitCode: 0} }),
+		}
+		// Negative 1: no claim, no manifest, no proxy-ready.json, no prior retired.json -> MUST fail closed and NOT write retired.json!
+		_, err := ProxyRemove(ctx, opts)
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+		if _, serr := os.Lstat(retiredPath); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("retired.json MUST NOT be written when no bound port was resolved (err=%v)", serr)
+		}
+
+		// Positive: an already-verified prior retired.json for exact (opID, seat, opUID) with absent ready/plist short-circuits idempotently!
+		prior := ProxyRetiredReceipt{
+			SchemaVersion: proxyRetiredSchema,
+			OperationID:   "op-noport-1",
+			Seat:          env.cfg.Seat,
+			OperatorUID:   env.opID.UID,
+			RetiredAt:     "2026-01-01T00:00:00Z",
+			PlistRemoved:  true,
+		}
+		priorRaw, _ := json.MarshalIndent(prior, "", "  ")
+		if err := os.WriteFile(retiredPath, append(priorRaw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ProxyRemove(ctx, opts)
+		if err != nil || !rep.OK || rep.Status != "retired" {
+			t.Fatalf("expected idempotent short-circuit on verified prior retired.json: rep=%+v err=%v", rep, err)
+		}
+		afterRaw, _ := os.ReadFile(retiredPath)
+		if !strings.Contains(string(afterRaw), "2026-01-01T00:00:00Z") {
+			t.Fatalf("expected prior retired.json left untouched on short-circuit, got:\n%s", string(afterRaw))
+		}
+
+		// Negative 2: mismatched operation_id without bound port STILL fails closed!
+		optsMismatch := opts
+		optsMismatch.OperationID = "op-noport-other"
+		_, err = ProxyRemove(ctx, optsMismatch)
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+	})
+
+	// R4-01: SyncSeatProxyArtifacts retires ONLY pending-only files whose exact on-disk SHA-256
+	// matches the pending intended hash, strictly preserving unmatched pre-existing files!
+	t.Run("r4_01_pending_only_proxy_artifact_hash_reconciliation", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r401art")
+		env.convergeMockProxy("a2222222222222222222222222222222")
+		pol, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
+		_ = os.MkdirAll(env.cfg.Home, 0o700)
+
+		onlyCA := map[string]string{"ca-bundle.pem": env.receipt.CABundleSHA256}
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, onlyCA, env.receipt.CABundleSHA256, false); err != nil {
+			t.Fatal(err)
+		}
+		seatProxyDir := filepath.Join(env.cfg.Home, seatProxyArtifactsRelDir)
+		unrelatedPath := filepath.Join(seatProxyDir, "user-unrelated.txt")
+		matchedOrphanPath := filepath.Join(seatProxyDir, "interrupted-orphan.txt")
+		if err := os.WriteFile(unrelatedPath, []byte("keep-unrelated-content"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(matchedOrphanPath, []byte("interrupted-copy-bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		artPendPath := filepath.Join(env.cfg.Home, managedInventoryRelDir, managedProxyPendingFile)
+		pendRaw, _ := json.MarshalIndent(PendingInventory{
+			SchemaVersion:  managedPendingSchema,
+			PreviousHashes: onlyCA,
+			IntendedHashes: map[string]string{
+				"ca-bundle.pem":          env.receipt.CABundleSHA256,
+				"user-unrelated.txt":     "sha256:" + sha256OfBytes([]byte("never-written-pending-bytes")),
+				"interrupted-orphan.txt": "sha256:" + sha256OfBytes([]byte("interrupted-copy-bytes")),
+			},
+		}, "", "  ")
+		if err := os.WriteFile(artPendPath, pendRaw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, onlyCA, env.receipt.CABundleSHA256, false); err != nil {
+			t.Fatalf("recovery sync failed: %v", err)
+		}
+		// Hash-matched pending-only file MUST be retired.
+		if _, serr := os.Lstat(matchedOrphanPath); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected hash-matched pending orphan retired, err=%v", serr)
+		}
+		// Unmatched pre-existing file MUST be preserved untouched!
+		got, rerr := os.ReadFile(unrelatedPath)
+		if rerr != nil || string(got) != "keep-unrelated-content" {
+			t.Fatalf("expected unmatched unrelated file preserved untouched, err=%v content=%q", rerr, string(got))
+		}
+		if err := VerifySeatProxyArtifacts(env.cfg.Home, onlyCA, env.receipt.CABundleSHA256); err != nil {
+			t.Fatalf("VerifySeatProxyArtifacts failed after R4-01 recovery: %v", err)
+		}
+	})
+
+	// R4-04: Conflicting shared_bins vs approved_platform_digests for same binary is rejected in pure preflight BEFORE locking/claims!
+	t.Run("r4_04_preflight_rejects_shared_bin_vs_platform_digest_conflict", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r404bin")
+		env.cfg.Tooling.SharedBins = []SharedBinSpec{{Name: "echo-worker", SHA256: strings.Repeat("a", 64)}}
+		env.cfg.Tooling.ApprovedPlatformDigests = map[string]string{"echo-worker": strings.Repeat("b", 64)}
+		env.writeConfig()
+		mockRunning := false
+		_, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeSharedBinConflict, 2)
+		for _, dir := range []string{env.dirs.LockDir, env.dirs.OpsDir, env.dirs.ClaimsDir, env.dirs.RegistryDir} {
+			if _, serr := os.Lstat(dir); !errors.Is(serr, os.ErrNotExist) {
+				t.Fatalf("pure preflight conflict MUST NOT create %s (err=%v)", dir, serr)
+			}
+		}
+	})
+
+	// R4-05: Port-migration intermediate state (active P1 -> pending P2 in awaiting_proxy) can be cleanly cancelled
+	// via RemoveSeatV2 + ProxyRemove with confirmed ECONNREFUSED required on BOTH P1 and P2, while rejecting unrelated P3!
+	t.Run("r4_05_port_migration_cancellation_and_dual_port_confirm", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r405mig")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("a3333333333333333333333333333333")
+		aOpts := env.applyOptions(&mockRunning)
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("initial apply on P1 failed: rep=%+v err=%v", rep, err)
+		}
+		p1 := env.proxyPort
+		p2 := p1 + 1
+		p3 := p1 + 2
+
+		// Start port-changing Apply to P2 without converging P2 proxy -> stops in awaiting_proxy!
+		env.cfg.Proxy.ListenPort = p2
+		env.cfg.Runtime.ProxyPort = p2
+		env.writeConfig()
+		_, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		var we *WaitingError
+		if !errors.As(err, &we) || we.Code != ErrCodeAwaitingProxy {
+			t.Fatalf("expected awaiting_proxy on port migration to P2, got %v", err)
+		}
+		opRec, hasOp, _ := readOpRecord(env.dirs.OpsDir, env.cfg.Seat)
+		if !hasOp || opRec.ActiveListenPort != p1 || opRec.ListenPort != p2 {
+			t.Fatalf("expected opRec active=%d pending=%d, got %+v", p1, p2, opRec)
+		}
+		claim, hasClaim, _ := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat)
+		if !hasClaim || claim.ListenPort != p2 || claim.ActiveListenPort != p1 {
+			t.Fatalf("expected claim pending=%d active=%d, got %+v", p2, p1, claim)
+		}
+
+		// Phase A cancellation MUST accept legitimate P1/P2 port-migration state (NO inconsistent_runtime_override)
+		// and stop cleanly in awaiting_proxy_retirement!
+		remOpts := RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         aOpts.Runner,
+			Safety:         aOpts.Safety,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			LookupGroups:   aOpts.LookupGroups,
+			SandboxCheck:   aOpts.SandboxCheck,
+			ListUIDPIDs:    aOpts.ListUIDPIDs,
+			HealthProbe: func(_ context.Context, port uint16) (ProxyHealthProbe, error) {
+				if port == p1 {
+					return ProxyHealthProbe{Reachable: true, OK: true, StatusCode: 200}, nil
+				}
+				return ProxyHealthProbe{ConfirmedUnreachable: true}, nil
+			},
+		}
+		remRep, rerr := RemoveSeatV2(ctx, remOpts)
+		if !errors.As(rerr, &we) || we.Code != ErrCodeAwaitingProxyRetire {
+			t.Fatalf("expected awaiting_proxy_retirement on port-migration cancel, got rep=%+v err=%v", remRep, rerr)
+		}
+		retOpID := we.OperationID
+
+		// ProxyRemove MUST refuse if EITHER P1 OR P2 is still reachable!
+		prBase := ProxyRemoveOptions{
+			Seat:        env.cfg.Seat,
+			OperationID: retOpID,
+			Confirm:     true,
+			Dirs:        env.dirs,
+			GetEUID:     func() int { return env.opID.UID },
+			LookupUserByID: func(uid int) UserAccount {
+				return UserAccount{Exists: true, Username: env.opID.Username, UID: uid, GID: env.opID.GID, HomeDir: env.opHome}
+			},
+			Runner: nativeRunner(func(context.Context, ExecSpec) ExecResult { return ExecResult{ExitCode: 0} }),
+		}
+		// Only P1 unreachable, P2 still reachable -> refuse!
+		prP2Alive := prBase
+		prP2Alive.HealthProbe = func(_ context.Context, port uint16) (ProxyHealthProbe, error) {
+			if port == p2 {
+				return ProxyHealthProbe{Reachable: true, StatusCode: 503}, nil
+			}
+			return ProxyHealthProbe{ConfirmedUnreachable: true}, nil
+		}
+		_, err = ProxyRemove(ctx, prP2Alive)
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+
+		// Both P1 & P2 confirmed ECONNREFUSED -> ProxyRemove succeeds and writes retired.json!
+		probed := map[uint16]bool{}
+		prBothGone := prBase
+		prBothGone.HealthProbe = func(_ context.Context, port uint16) (ProxyHealthProbe, error) {
+			probed[port] = true
+			return ProxyHealthProbe{ConfirmedUnreachable: true}, nil
+		}
+		prRep, err := ProxyRemove(ctx, prBothGone)
+		if err != nil || !prRep.OK || prRep.Status != "retired" || !probed[p1] || !probed[p2] {
+			t.Fatalf("expected ProxyRemove to probe BOTH P1=%d & P2=%d and succeed: probed=%v rep=%+v err=%v", p1, p2, probed, prRep, err)
+		}
+
+		// Phase B refuses if P2 is still reachable even with valid retired.json, then succeeds when BOTH P1 and P2 confirm ECONNREFUSED!
+		remP2StillUp := remOpts
+		remP2StillUp.HealthProbe = prP2Alive.HealthProbe
+		_, rerr = RemoveSeatV2(ctx, remP2StillUp)
+		if !errors.As(rerr, &we) || we.Code != ErrCodeAwaitingProxyRetire {
+			t.Fatalf("expected Phase B to wait when P2 is not confirmed ECONNREFUSED, got %v", rerr)
+		}
+
+		// Tampered manifest with unrelated port P3 MUST STILL be rejected with inconsistent_runtime_override!
+		regPath := filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json")
+		origRegRaw, _ := os.ReadFile(regPath)
+		var badMan SeatConfig
+		_ = json.Unmarshal(origRegRaw, &badMan)
+		badMan.Proxy.ListenPort = p3
+		badMan.Runtime.ProxyPort = p3
+		badRaw, _ := json.MarshalIndent(badMan, "", "  ")
+		_ = os.WriteFile(regPath, badRaw, 0o600)
+		_, rerr = RemoveSeatV2(ctx, remOpts)
+		assertSeatErrCode(t, rerr, ErrCodeInconsistentOverride, 2)
+		_ = os.WriteFile(regPath, origRegRaw, 0o600)
+
+		// Restore good manifest and confirm BOTH P1 and P2 unreachable -> Phase B completes!
+		phaseBProbed := map[uint16]bool{}
+		remDone := remOpts
+		remDone.HealthProbe = func(_ context.Context, port uint16) (ProxyHealthProbe, error) {
+			phaseBProbed[port] = true
+			return ProxyHealthProbe{ConfirmedUnreachable: true}, nil
+		}
+		finRep, rerr := RemoveSeatV2(ctx, remDone)
+		if rerr != nil || !finRep.OK || finRep.Status != "removed" || !phaseBProbed[p1] || !phaseBProbed[p2] {
+			t.Fatalf("expected Phase B to confirm BOTH P1=%d & P2=%d and complete removal: probed=%v rep=%+v err=%v", p1, p2, phaseBProbed, finRep, rerr)
+		}
+	})
+
+	// R4-06: ApplySeatV2 --dry-run reports steps in actual claim-first execution order.
+	t.Run("r4_06_dry_run_step_order_matches_claim_first_execution", func(t *testing.T) {
+		env := setupV2TestEnv(t, "r406dry")
+		mockRunning := false
+		aOpts := env.applyOptions(&mockRunning)
+		aOpts.DryRun = true
+		rep, err := ApplySeatV2(ctx, aOpts)
+		if err != nil || !rep.OK || rep.Status != "dry_run" {
+			t.Fatalf("dry-run apply failed: rep=%+v err=%v", rep, err)
+		}
+		want := []string{
+			"preflight",
+			"publish_claim",
+			"sync_bins",
+			"reconcile_identity_v2",
+			"verify_proxy_convergence",
+			"materialize_tooling_and_plan",
+			"register_and_up",
+		}
+		if len(rep.Steps) != len(want) {
+			t.Fatalf("unexpected dry-run step count: got %d want %d (%+v)", len(rep.Steps), len(want), rep.Steps)
+		}
+		for i, w := range want {
+			if rep.Steps[i].Name != w {
+				t.Fatalf("dry-run step[%d]=%q want %q (all=%+v)", i, rep.Steps[i].Name, w, rep.Steps)
+			}
+		}
+	})
+}

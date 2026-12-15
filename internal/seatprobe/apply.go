@@ -29,25 +29,28 @@ const (
 // SeatOperationRecord is the durable non-secret operation record stored outside
 // the seat home at <EffectiveDirs.OpsDir>/<seat>.op.json (0700 dir, 0600 file).
 type SeatOperationRecord struct {
-	SchemaVersion     string           `json:"schema_version"`
-	OperationID       string           `json:"operation_id"`
-	Seat              string           `json:"seat"`
-	ConfigSHA256      string           `json:"config_sha256,omitempty"`
-	Operator          OperatorIdentity `json:"operator"`
-	Dirs              EffectiveDirs    `json:"effective_dirs"`
-	LastVerifiedPhase string           `json:"last_verified_phase"`
-	AccountPreexisted bool             `json:"account_preexisted"`
-	CreatedUID        int              `json:"created_uid,omitempty"`
-	TargetUser        string           `json:"target_user"`
-	TargetHome        string           `json:"target_home"`
-	TargetGroup       string           `json:"target_group,omitempty"`
-	TargetWorkspace   string           `json:"target_workspace,omitempty"`
-	ListenPort        uint16           `json:"listen_port,omitempty"`
-	ReservedProxyDir  string           `json:"reserved_proxy_dir,omitempty"`
-	SanctuaryRunDir   string           `json:"sanctuary_run_dir,omitempty"`
-	ResolvedPlanFile  string           `json:"resolved_plan_file,omitempty"`
-	PendingRetirement bool             `json:"pending_retirement,omitempty"`
-	UpdatedAt         string           `json:"updated_at"`
+	SchemaVersion          string           `json:"schema_version"`
+	OperationID            string           `json:"operation_id"`
+	Seat                   string           `json:"seat"`
+	ConfigSHA256           string           `json:"config_sha256,omitempty"`
+	Operator               OperatorIdentity `json:"operator"`
+	Dirs                   EffectiveDirs    `json:"effective_dirs"`
+	LastVerifiedPhase      string           `json:"last_verified_phase"`
+	AccountPreexisted      bool             `json:"account_preexisted"`
+	CreatedUID             int              `json:"created_uid,omitempty"`
+	TargetUser             string           `json:"target_user"`
+	TargetHome             string           `json:"target_home"`
+	TargetGroup            string           `json:"target_group,omitempty"`
+	TargetWorkspace        string           `json:"target_workspace,omitempty"`
+	ListenPort             uint16           `json:"listen_port,omitempty"`
+	ActiveListenPort       uint16           `json:"active_listen_port,omitempty"`
+	ReservedProxyDir       string           `json:"reserved_proxy_dir,omitempty"`
+	ResolvedProxyReadyFile string           `json:"resolved_proxy_ready_file,omitempty"`
+	SanctuaryRunDir        string           `json:"sanctuary_run_dir,omitempty"`
+	ResolvedHostSocket     string           `json:"resolved_host_socket,omitempty"`
+	ResolvedPlanFile       string           `json:"resolved_plan_file,omitempty"`
+	PendingRetirement      bool             `json:"pending_retirement,omitempty"`
+	UpdatedAt              string           `json:"updated_at"`
 }
 
 // PluginVerifyFunc allows cmd/haligward-seat to inject seatplugins.VerifyAll
@@ -835,9 +838,9 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		rep.Status = "dry_run"
 		rep.Steps = []LifecycleStep{
 			{Name: "preflight", Status: "planned", Detail: fmt.Sprintf("seat-config/v2 validated (port=%d, endpoints=%d)", pol.EffectiveProxyPort, len(pol.ExternalUnixEndpoints))},
+			{Name: "publish_claim", Status: "planned", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)},
 			{Name: "sync_bins", Status: "planned", Detail: dirs.SharedBinDir},
 			{Name: "reconcile_identity_v2", Status: "planned", Detail: fmt.Sprintf("user=%s shell=/usr/bin/false hidden=1", pol.Config.User)},
-			{Name: "publish_claim", Status: "planned", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)},
 			{Name: "verify_proxy_convergence", Status: "planned", Detail: pol.Runtime.ProxyReadyFile},
 			{Name: "materialize_tooling_and_plan", Status: "planned", Detail: pol.ResolvedPlanFile},
 			{Name: "register_and_up", Status: "planned", Detail: pol.ResolvedHostSocket},
@@ -893,9 +896,17 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				fmt.Sprintf("sanctuary run dir %q disagrees with persisted %q", filepath.Dir(pol.ResolvedHostSocket), opRec.SanctuaryRunDir), nil))
 		}
+		if opRec.ResolvedHostSocket != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedHostSocket)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ResolvedHostSocket)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("resolved host socket %q disagrees with persisted %q", pol.ResolvedHostSocket, opRec.ResolvedHostSocket), nil))
+		}
 		if opRec.ReservedProxyDir != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.ReservedProxyDir)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ReservedProxyDir)) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				fmt.Sprintf("proxy run dir %q disagrees with persisted %q", pol.ReservedProxyDir, opRec.ReservedProxyDir), nil))
+		}
+		if opRec.ResolvedProxyReadyFile != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedProxyReadyFile)) != canonicalizeDarwinPrefix(filepath.Clean(pol.Runtime.ProxyReadyFile)) {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("resolved proxy ready file %q disagrees with persisted %q", pol.Runtime.ProxyReadyFile, opRec.ResolvedProxyReadyFile), nil))
 		}
 		if opRec.TargetWorkspace != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.TargetWorkspace)) != canonicalizeDarwinPrefix(filepath.Clean(pol.Runtime.Workspace)) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
@@ -904,6 +915,11 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		if opRec.ResolvedPlanFile != "" && canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedPlanFile)) != canonicalizeDarwinPrefix(filepath.Clean(pol.ResolvedPlanFile)) {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 				fmt.Sprintf("resolved plan file %q disagrees with persisted %q", pol.ResolvedPlanFile, opRec.ResolvedPlanFile), nil))
+		}
+		// Preserve active generation listen port across a port-changing Apply so
+		// cancellation in awaiting_proxy remains reconcilable (R4-05).
+		if opRec.ActiveListenPort == 0 && opRec.LastVerifiedPhase == "active" && opRec.ListenPort > 0 {
+			opRec.ActiveListenPort = opRec.ListenPort
 		}
 	} else {
 		opIDHex, gerr := randomHexSecret(12)
@@ -918,17 +934,20 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			Dirs:              dirs,
 			LastVerifiedPhase: "preflight",
 			TargetUser:        pol.Config.User,
-			TargetHome:        pol.Config.Home,
+			TargetHome:        filepath.Clean(pol.Config.Home),
 			TargetGroup:       pol.Config.Group,
-			TargetWorkspace:   pol.Runtime.Workspace,
+			TargetWorkspace:   filepath.Clean(pol.Runtime.Workspace),
 		}
 	}
 	opRec.ConfigSHA256 = configSHA256
 	opRec.ListenPort = pol.EffectiveProxyPort
-	opRec.ReservedProxyDir = pol.ReservedProxyDir
-	opRec.SanctuaryRunDir = filepath.Dir(pol.ResolvedHostSocket)
-	opRec.ResolvedPlanFile = pol.ResolvedPlanFile
-	opRec.TargetWorkspace = pol.Runtime.Workspace
+	opRec.ReservedProxyDir = filepath.Clean(pol.ReservedProxyDir)
+	opRec.ResolvedProxyReadyFile = filepath.Clean(pol.Runtime.ProxyReadyFile)
+	opRec.SanctuaryRunDir = filepath.Clean(filepath.Dir(pol.ResolvedHostSocket))
+	opRec.ResolvedHostSocket = filepath.Clean(pol.ResolvedHostSocket)
+	opRec.ResolvedPlanFile = filepath.Clean(pol.ResolvedPlanFile)
+	opRec.TargetHome = filepath.Clean(pol.Config.Home)
+	opRec.TargetWorkspace = filepath.Clean(pol.Runtime.Workspace)
 	rep.OperationID = opRec.OperationID
 
 	// Stage 2 (R1:25 / HW-SEAT2-006/007): Publish operator-readable pending claim
@@ -946,6 +965,9 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	collErr := checkPolicyCrossSeatCollisions(pol, dirs, a, true)
 	if collErr == nil {
 		claim := buildClaimFromPolicy(pol, opID, opRec.OperationID, false)
+		if opRec.ActiveListenPort > 0 && opRec.ActiveListenPort != claim.ListenPort {
+			claim.ActiveListenPort = opRec.ActiveListenPort
+		}
 		collErr = writePendingClaim(dirs.ClaimsDir, claim, true)
 	}
 	regLock.Close()
@@ -1122,6 +1144,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 					return fail(rep, cerr)
 				}
 				opRec.LastVerifiedPhase = "active"
+				opRec.ActiveListenPort = pol.EffectiveProxyPort
 				if oerr := writeOpRecord(dirs.OpsDir, opRec, true); oerr != nil {
 					return fail(rep, oerr)
 				}
@@ -1156,10 +1179,14 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 				}
 				if priorCfg.Runtime != nil {
 					rtCopy := *priorCfg.Runtime
-					if opRec.SanctuaryRunDir != "" {
+					if opRec.ResolvedHostSocket != "" {
+						rtCopy.Socket = opRec.ResolvedHostSocket
+					} else if opRec.SanctuaryRunDir != "" {
 						rtCopy.Socket = filepath.Join(opRec.SanctuaryRunDir, "host.sock")
 					}
-					if opRec.ReservedProxyDir != "" {
+					if opRec.ResolvedProxyReadyFile != "" {
+						rtCopy.ProxyReadyFile = opRec.ResolvedProxyReadyFile
+					} else if opRec.ReservedProxyDir != "" {
 						rtCopy.ProxyReadyFile = filepath.Join(opRec.ReservedProxyDir, "proxy-ready.json")
 					}
 					priorCfg.Runtime = &rtCopy
@@ -1316,6 +1343,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	// Clear pending claim and mark active.
 	_ = removePendingClaim(dirs.ClaimsDir, pol.Config.Seat)
 	opRec.LastVerifiedPhase = "active"
+	opRec.ActiveListenPort = pol.EffectiveProxyPort
 	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
 		return fail(rep, err)
 	}
@@ -1502,23 +1530,78 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	rep.OperationID = opIDStr
 
 	var opUID int
-	var listenPort uint16
-	proxyRunDir := filepath.Join(dirs.RunDir, opts.Seat, "proxy")
-	sancRunDir := filepath.Join(dirs.RunDir, opts.Seat, "sanctuary")
+	var portsToConfirm []uint16
+	addConfirmPort := func(p uint16) {
+		if p == 0 {
+			return
+		}
+		for _, existing := range portsToConfirm {
+			if existing == p {
+				return
+			}
+		}
+		portsToConfirm = append(portsToConfirm, p)
+	}
+	opAllowedPorts := map[uint16]bool{}
+	claimAllowedPorts := map[uint16]bool{}
+	proxyRunDir := canonicalizeDarwinPrefix(filepath.Join(dirs.RunDir, opts.Seat, "proxy"))
+	proxyReadyFile := filepath.Join(proxyRunDir, "proxy-ready.json")
+	sancRunDir := canonicalizeDarwinPrefix(filepath.Join(dirs.RunDir, opts.Seat, "sanctuary"))
+	hostSocket := ""
+	targetUser := ""
+	targetHome := ""
+	targetWorkspace := ""
+	planFile := ""
 	hasPersistedProxyDir := false
+	hasPersistedProxyReadyFile := false
 	hasPersistedSancDir := false
+	hasPersistedHostSocket := false
 	if hasOpRec {
 		opUID = opRec.Operator.UID
+		if opRec.ActiveListenPort > 0 {
+			opAllowedPorts[opRec.ActiveListenPort] = true
+			addConfirmPort(opRec.ActiveListenPort)
+		}
 		if opRec.ListenPort > 0 {
-			listenPort = opRec.ListenPort
+			opAllowedPorts[opRec.ListenPort] = true
+			addConfirmPort(opRec.ListenPort)
+		}
+		if opRec.TargetUser != "" {
+			targetUser = opRec.TargetUser
+		}
+		if opRec.TargetHome != "" {
+			targetHome = canonicalizeDarwinPrefix(filepath.Clean(opRec.TargetHome))
+		}
+		if opRec.TargetWorkspace != "" {
+			targetWorkspace = canonicalizeDarwinPrefix(filepath.Clean(opRec.TargetWorkspace))
+		}
+		if opRec.ResolvedPlanFile != "" {
+			planFile = canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedPlanFile))
 		}
 		if opRec.ReservedProxyDir != "" {
-			proxyRunDir = filepath.Clean(opRec.ReservedProxyDir)
+			proxyRunDir = canonicalizeDarwinPrefix(filepath.Clean(opRec.ReservedProxyDir))
+			proxyReadyFile = filepath.Join(proxyRunDir, "proxy-ready.json")
 			hasPersistedProxyDir = true
 		}
+		if opRec.ResolvedProxyReadyFile != "" {
+			proxyReadyFile = canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedProxyReadyFile))
+			hasPersistedProxyReadyFile = true
+			if !hasPersistedProxyDir {
+				proxyRunDir = canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(proxyReadyFile)))
+				hasPersistedProxyDir = true
+			}
+		}
 		if opRec.SanctuaryRunDir != "" {
-			sancRunDir = filepath.Clean(opRec.SanctuaryRunDir)
+			sancRunDir = canonicalizeDarwinPrefix(filepath.Clean(opRec.SanctuaryRunDir))
 			hasPersistedSancDir = true
+		}
+		if opRec.ResolvedHostSocket != "" {
+			hostSocket = canonicalizeDarwinPrefix(filepath.Clean(opRec.ResolvedHostSocket))
+			hasPersistedHostSocket = true
+			if !hasPersistedSancDir {
+				sancRunDir = canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(hostSocket)))
+				hasPersistedSancDir = true
+			}
 		}
 	}
 	if hasClaim {
@@ -1529,51 +1612,124 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		if opUID == 0 {
 			opUID = claim.OperatorUID
 		}
-		if listenPort > 0 && claim.ListenPort > 0 && claim.ListenPort != listenPort {
-			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
-				fmt.Sprintf("pending claim listen_port %d disagrees with persisted %d", claim.ListenPort, listenPort), nil))
+		if len(opAllowedPorts) > 0 {
+			if claim.ListenPort > 0 && !opAllowedPorts[claim.ListenPort] {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim listen_port %d disagrees with persisted operation ports", claim.ListenPort), nil))
+			}
+			if claim.ActiveListenPort > 0 && !opAllowedPorts[claim.ActiveListenPort] {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim active_listen_port %d disagrees with persisted operation ports", claim.ActiveListenPort), nil))
+			}
 		}
-		if listenPort == 0 {
-			listenPort = claim.ListenPort
+		if claim.ListenPort > 0 {
+			claimAllowedPorts[claim.ListenPort] = true
+			addConfirmPort(claim.ListenPort)
+		}
+		if claim.ActiveListenPort > 0 {
+			claimAllowedPorts[claim.ActiveListenPort] = true
+			addConfirmPort(claim.ActiveListenPort)
 		}
 		if claim.ReservedProxyDir != "" {
 			cleanClaimProxy := canonicalizeDarwinPrefix(filepath.Clean(claim.ReservedProxyDir))
-			if hasPersistedProxyDir && cleanClaimProxy != canonicalizeDarwinPrefix(proxyRunDir) {
+			if hasPersistedProxyDir && cleanClaimProxy != proxyRunDir {
 				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
 					fmt.Sprintf("pending claim reserved_proxy_dir %q disagrees with persisted %q", cleanClaimProxy, proxyRunDir), nil))
 			}
 			proxyRunDir = cleanClaimProxy
+			if !hasPersistedProxyReadyFile {
+				proxyReadyFile = filepath.Join(proxyRunDir, "proxy-ready.json")
+			}
 			hasPersistedProxyDir = true
 		}
-	}
-	if regMan != nil && regMan.cfg.IsV2() && regMan.cfg.Proxy != nil {
-		if listenPort > 0 && regMan.cfg.Proxy.ListenPort > 0 && regMan.cfg.Proxy.ListenPort != listenPort {
-			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
-				fmt.Sprintf("registered manifest listen_port %d disagrees with persisted %d", regMan.cfg.Proxy.ListenPort, listenPort), nil))
-		}
-		if listenPort == 0 {
-			listenPort = regMan.cfg.Proxy.ListenPort
-		}
-		if regMan.cfg.Runtime != nil {
-			if regMan.cfg.Runtime.ProxyReadyFile != "" {
-				manProxyDir := canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(regMan.cfg.Runtime.ProxyReadyFile)))
-				if hasPersistedProxyDir && manProxyDir != canonicalizeDarwinPrefix(proxyRunDir) {
-					return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
-						fmt.Sprintf("registered manifest proxy dir %q disagrees with persisted %q", manProxyDir, proxyRunDir), nil))
-				}
-				proxyRunDir = manProxyDir
+		if claim.ResolvedProxyReadyFile != "" {
+			cleanClaimReady := canonicalizeDarwinPrefix(filepath.Clean(claim.ResolvedProxyReadyFile))
+			if hasPersistedProxyDir && canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(cleanClaimReady))) != proxyRunDir {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim resolved_proxy_ready_file %q dir disagrees with persisted %q", cleanClaimReady, proxyRunDir), nil))
+			}
+			if hasPersistedProxyReadyFile && cleanClaimReady != proxyReadyFile {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("pending claim resolved_proxy_ready_file %q disagrees with persisted %q", cleanClaimReady, proxyReadyFile), nil))
+			}
+			proxyReadyFile = cleanClaimReady
+			hasPersistedProxyReadyFile = true
+			if !hasPersistedProxyDir {
+				proxyRunDir = canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(cleanClaimReady)))
 				hasPersistedProxyDir = true
 			}
-			if regMan.cfg.Runtime.Socket != "" {
-				manSancDir := canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(regMan.cfg.Runtime.Socket)))
-				if hasPersistedSancDir && manSancDir != canonicalizeDarwinPrefix(sancRunDir) {
-					return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
-						fmt.Sprintf("registered manifest sanctuary dir %q disagrees with persisted %q", manSancDir, sancRunDir), nil))
-				}
-				sancRunDir = manSancDir
-				hasPersistedSancDir = true
-			}
 		}
+	}
+	if regMan != nil && regMan.cfg.IsV2() {
+		regPol, perr := resolveSeatPolicy(regMan.cfg, dirs, nil)
+		if perr != nil {
+			return fail(rep, perr)
+		}
+		if targetUser != "" && regPol.Config.User != targetUser {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest user %q disagrees with persisted %q", regPol.Config.User, targetUser), nil))
+		}
+		regHome := canonicalizeDarwinPrefix(filepath.Clean(regPol.Config.Home))
+		if targetHome != "" && regHome != targetHome {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest home %q disagrees with persisted %q", regHome, targetHome), nil))
+		}
+		regWorkspace := canonicalizeDarwinPrefix(filepath.Clean(regPol.Runtime.Workspace))
+		if targetWorkspace != "" && regWorkspace != targetWorkspace {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest workspace %q disagrees with persisted %q", regWorkspace, targetWorkspace), nil))
+		}
+		regPlan := canonicalizeDarwinPrefix(filepath.Clean(regPol.ResolvedPlanFile))
+		if planFile != "" && regPlan != planFile {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest plan_file %q disagrees with persisted %q", regPlan, planFile), nil))
+		}
+		// Reconcile registered listen_port against persisted active/pending ports
+		// (accepts legitimate port-migration intermediate cancellation while rejecting
+		// any unrelated port; R4-05).
+		if regPol.EffectiveProxyPort > 0 {
+			if len(opAllowedPorts) > 0 && !opAllowedPorts[regPol.EffectiveProxyPort] {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("registered manifest listen_port %d disagrees with persisted operation ports", regPol.EffectiveProxyPort), nil))
+			}
+			if len(opAllowedPorts) == 0 && len(claimAllowedPorts) > 0 && !claimAllowedPorts[regPol.EffectiveProxyPort] {
+				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+					fmt.Sprintf("registered manifest listen_port %d disagrees with pending claim ports", regPol.EffectiveProxyPort), nil))
+			}
+			addConfirmPort(regPol.EffectiveProxyPort)
+		}
+		manProxyDir := canonicalizeDarwinPrefix(filepath.Clean(regPol.ReservedProxyDir))
+		if hasPersistedProxyDir && manProxyDir != proxyRunDir {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest proxy dir %q disagrees with persisted %q", manProxyDir, proxyRunDir), nil))
+		}
+		proxyRunDir = manProxyDir
+		hasPersistedProxyDir = true
+
+		manReadyFile := canonicalizeDarwinPrefix(filepath.Clean(regPol.Runtime.ProxyReadyFile))
+		if hasPersistedProxyReadyFile && manReadyFile != proxyReadyFile {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest proxy_ready_file %q disagrees with persisted %q", manReadyFile, proxyReadyFile), nil))
+		}
+		proxyReadyFile = manReadyFile
+		hasPersistedProxyReadyFile = true
+
+		manSancDir := canonicalizeDarwinPrefix(filepath.Clean(filepath.Dir(regPol.ResolvedHostSocket)))
+		if hasPersistedSancDir && manSancDir != sancRunDir {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest sanctuary dir %q disagrees with persisted %q", manSancDir, sancRunDir), nil))
+		}
+		sancRunDir = manSancDir
+		hasPersistedSancDir = true
+
+		manHostSock := canonicalizeDarwinPrefix(filepath.Clean(regPol.ResolvedHostSocket))
+		if hasPersistedHostSocket && manHostSock != hostSocket {
+			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("registered manifest host socket %q disagrees with persisted %q", manHostSock, hostSocket), nil))
+		}
+		hostSocket = manHostSock
+		hasPersistedHostSocket = true
+
 		if opUID == 0 {
 			if resolvedOp, rerr := ResolveOperatorIdentityForRoot(regMan.cfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID); rerr == nil {
 				opUID = resolvedOp.UID
@@ -1601,8 +1757,22 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		c.Seat = opts.Seat
 		c.OperationID = opIDStr
 		c.OperatorUID = opUID
-		c.ListenPort = listenPort
+		if hasOpRec && opRec.ListenPort > 0 {
+			c.ListenPort = opRec.ListenPort
+		} else if len(portsToConfirm) > 0 {
+			c.ListenPort = portsToConfirm[0]
+		}
+		c.ActiveListenPort = 0
+		for _, p := range portsToConfirm {
+			if p != c.ListenPort {
+				c.ActiveListenPort = p
+				break
+			}
+		}
 		c.ReservedProxyDir = proxyRunDir
+		if hasPersistedProxyReadyFile {
+			c.ResolvedProxyReadyFile = proxyReadyFile
+		}
 		c.PendingRetirement = true
 		if err := writePendingClaim(dirs.ClaimsDir, c, true); err != nil {
 			return fail(rep, err)
@@ -1652,12 +1822,21 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	proxyNeeded := false
 	if regMan != nil && regMan.cfg.IsV2() {
 		proxyNeeded = true
-	} else if listenPort > 0 {
-		// Unpublished claim: check if proxy-ready.json exists OR listener is NOT confirmed unreachable
-		// (reachable HTTP 503 OR indeterminate timeout/cancel both fail closed; P0-06 / R1:14).
-		if _, serr := os.Lstat(filepath.Join(proxyRunDir, "proxy-ready.json")); serr == nil {
+	} else if len(portsToConfirm) > 0 {
+		// Unpublished claim: check if proxy-ready file exists OR any bound listener is NOT
+		// confirmed unreachable (reachable HTTP 503 OR indeterminate timeout/cancel both fail closed; P0-06 / R1:14 / R4-05).
+		if _, serr := os.Lstat(proxyReadyFile); serr == nil {
 			proxyNeeded = true
-		} else if pr, _ := probeFn(ctx, listenPort); !pr.ConfirmedUnreachable || pr.Reachable || pr.OK {
+		} else {
+			for _, port := range portsToConfirm {
+				if pr, _ := probeFn(ctx, port); !pr.ConfirmedUnreachable || pr.Reachable || pr.OK {
+					proxyNeeded = true
+					break
+				}
+			}
+		}
+	} else if hasOpRec || hasClaim {
+		if _, serr := os.Lstat(proxyReadyFile); serr == nil {
 			proxyNeeded = true
 		}
 	}
@@ -1667,11 +1846,17 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		_, retErr := readProxyRetiredReceipt(retiredPath, opIDStr, opts.Seat, opUID)
 		listenerNotConfirmedGone := false
 		var probeDetail string
-		if listenPort > 0 {
-			pr, perr := probeFn(ctx, listenPort)
-			if !pr.ConfirmedUnreachable || pr.Reachable || pr.OK {
-				listenerNotConfirmedGone = true
-				probeDetail = fmt.Sprintf("proxy listener on 127.0.0.1:%d could not be confirmed unreachable (reachable=%t status=%d err=%v; P0-06 requires confirmed ECONNREFUSED)", listenPort, pr.Reachable, pr.StatusCode, perr)
+		if len(portsToConfirm) == 0 {
+			listenerNotConfirmedGone = true
+			probeDetail = fmt.Sprintf("cannot confirm proxy unreachability for seat %q: no bound listen port resolved (P0-06 requires confirmed ECONNREFUSED)", opts.Seat)
+		} else {
+			for _, port := range portsToConfirm {
+				pr, perr := probeFn(ctx, port)
+				if !pr.ConfirmedUnreachable || pr.Reachable || pr.OK {
+					listenerNotConfirmedGone = true
+					probeDetail = fmt.Sprintf("proxy listener on 127.0.0.1:%d could not be confirmed unreachable (reachable=%t status=%d err=%v; P0-06 requires confirmed ECONNREFUSED)", port, pr.Reachable, pr.StatusCode, perr)
+					break
+				}
 			}
 		}
 		if retErr != nil || listenerNotConfirmedGone {
