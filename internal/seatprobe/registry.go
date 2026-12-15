@@ -259,9 +259,10 @@ func decodeConfig(raw []byte) (SeatConfig, error) {
 }
 
 type registeredManifest struct {
-	cfg   SeatConfig
-	path  string
-	owner uint32
+	cfg          SeatConfig
+	path         string
+	owner        uint32
+	sourceSHA256 string
 }
 
 func loadRegisteredManifest(dir *os.File, name, expectedSeat, bin string, a manifestAccess) (registeredManifest, error) {
@@ -277,6 +278,7 @@ func loadRegisteredManifest(dir *os.File, name, expectedSeat, bin string, a mani
 		return m, err
 	}
 	m.owner = effectiveOwnerUID(m.path, st)
+	m.sourceSHA256 = sha256Hex(string(raw))
 	cfg, err := decodeConfig(raw)
 	if err != nil {
 		return m, err
@@ -705,20 +707,12 @@ func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess)
 func RegisterSeats(opts RegisterOptions) (RegisterBatchResult, error) {
 	b := RegisterBatchResult{DryRun: opts.DryRun, RegistryDir: fallback(opts.RegistryDir, DefaultRegistryDir)}
 	a := newManifestAccess(effectiveUID(opts.GetEUID), opts.Safety)
-	claimsDir := strings.TrimSpace(opts.ClaimsDir)
-	if claimsDir == "" {
-		if b.RegistryDir == DefaultRegistryDir {
-			claimsDir = DefaultClaimsDir
-		} else {
-			claimsDir = filepath.Join(filepath.Dir(b.RegistryDir), "claims")
-		}
-	}
 	dirs := DefaultEffectiveDirs(EffectiveDirs{
 		RegistryDir:  b.RegistryDir,
 		SharedBinDir: opts.SharedBinDir,
 		RunDir:       opts.RunDir,
 		LockDir:      opts.LockDir,
-		ClaimsDir:    claimsDir,
+		ClaimsDir:    opts.ClaimsDir,
 	})
 	add := func(cfg SeatConfig, err error) {
 		if err == nil {
@@ -729,8 +723,14 @@ func RegisterSeats(opts RegisterOptions) (RegisterBatchResult, error) {
 		}
 		r := RegisterResult{Seat: cfg.Seat, User: cfg.User, Home: cfg.Home, Config: cfg, ManifestPath: filepath.Join(b.RegistryDir, cfg.Seat+".json")}
 		if err == nil {
+			// Pass explicit opts.SharedBinDir (not defaulted dirs.SharedBinDir) so v1
+			// manifests preserve their own custom runtime.shared_bin_dir (HW-SEAT2-001/009).
+			polDirs := dirs
+			if !cfg.IsV2() && strings.TrimSpace(opts.SharedBinDir) == "" {
+				polDirs.SharedBinDir = ""
+			}
 			var pol ResolvedSeatPolicy
-			pol, err = resolveSeatPolicy(cfg, dirs, nil)
+			pol, err = resolveSeatPolicy(cfg, polDirs, nil)
 			if err == nil {
 				// Root callers with an accessible LockDir acquire Level-1 <seat>.lock
 				// before Level-2 <registryDir>/.registry.lock (total lock order, R1:13).

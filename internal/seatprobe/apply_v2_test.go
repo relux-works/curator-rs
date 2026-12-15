@@ -13,10 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/relux-works/haligward/internal/harnessregistry"
 	"github.com/relux-works/haligward/internal/seatfirewall"
 	"github.com/relux-works/haligward/internal/seatproxy"
 )
@@ -183,7 +186,11 @@ func setupV2TestEnv(t *testing.T, seat string) *v2TestEnv {
 		}
 		http.NotFound(w, r)
 	}))
-	t.Cleanup(env.proxySrv.Close)
+	t.Cleanup(func() {
+		if env.proxySrv != nil {
+			env.proxySrv.Close()
+		}
+	})
 	env.proxyPort = uint16(env.proxySrv.Listener.Addr().(*net.TCPAddr).Port)
 
 	// Skill source & AGENTS.md template inside skillRoot.
@@ -250,6 +257,15 @@ func setupV2TestEnv(t *testing.T, seat string) *v2TestEnv {
 	}
 	env.writeConfig()
 	return env
+}
+
+func (e *v2TestEnv) stopProxyListener() {
+	e.t.Helper()
+	e.proxyUp = false
+	if e.proxySrv != nil {
+		e.proxySrv.Close()
+		e.proxySrv = nil
+	}
 }
 
 func (e *v2TestEnv) writeConfig() {
@@ -712,26 +728,99 @@ func TestUnixSocketPathLengthBoundaries(t *testing.T) {
 		Home:    "/opt/haligward/seats/lenchk",
 		Proxy:   &SeatProxyConfig{ListenPort: 18200, BlockUnknown: boolPtr(true)},
 	}
-	// 1. Long host.sock.
-	cHost := base
-	cHost.Runtime = &SeatRuntimeConfig{Socket: p101}
-	_, err := resolveSeatPolicy(cHost, EffectiveDirs{}, nil)
-	assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
-	// 2. Long runner.sock via deep sanctuary_home.
-	cRunner := base
-	cRunner.Runtime = &SeatRuntimeConfig{SanctuaryHome: "/opt/haligward/seats/lenchk/" + strings.Repeat("d", 55)}
-	_, err = resolveSeatPolicy(cRunner, EffectiveDirs{}, nil)
-	assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
-	// 3. Long endpoint.
-	cEP := base
-	cEP.UnixSocketEndpoints = []UnixSocketEndpointSpec{{Name: "ep", Path: p101}}
-	_, err = resolveSeatPolicy(cEP, EffectiveDirs{}, nil)
-	assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
-	// 4. Long sign.sock.
-	cSign := base
-	cSign.ZeroSecret = &SeatZeroSecretConfig{SignSocket: p101}
-	_, err = resolveSeatPolicy(cSign, EffectiveDirs{}, nil)
-	assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+	// 1. Exact 99B/100B PASS and 101B FAIL for EVERY socket category (P1-4 / R1:20):
+	//    (a) host.sock (supervisor socket)
+	//    (b) runner.sock (via sanctuary_home)
+	//    (c) unix_socket_endpoints[]
+	//    (d) zero_secret.sign_socket
+	//    (e) explicit proxy.vault_socket + implicit default vault_socket
+	mkDirWithSuffixLen := func(targetLen int, suffix string) string {
+		prefix := "/opt/haligward/r/"
+		need := targetLen - len(prefix) - len(suffix)
+		if need <= 0 {
+			t.Fatalf("bad targetLen %d for suffix %q", targetLen, suffix)
+		}
+		return prefix + strings.Repeat("d", need)
+	}
+	// (a) host.sock 99/100/101B
+	for _, tc := range []struct {
+		p      string
+		expect bool
+	}{{p99, true}, {p100, true}, {p101, false}} {
+		c := base
+		c.Runtime = &SeatRuntimeConfig{Socket: tc.p}
+		_, err := resolveSeatPolicy(c, EffectiveDirs{}, nil)
+		if tc.expect && err != nil {
+			t.Fatalf("host.sock %dB should pass: %v", len(tc.p), err)
+		}
+		if !tc.expect {
+			assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
+	// (b) runner.sock (<sanctuary_home>/sessions/<exec>/runner.sock) 99/100/101B
+	runnerSuffix := "/sessions/lenchk/runner.sock"
+	for _, wantLen := range []int{99, 100, 101} {
+		c := base
+		sh := mkDirWithSuffixLen(wantLen, runnerSuffix)
+		if gotLen := len(sh + runnerSuffix); gotLen != wantLen {
+			t.Fatalf("runner.sock path len = %d want %d", gotLen, wantLen)
+		}
+		c.Runtime = &SeatRuntimeConfig{SanctuaryHome: sh}
+		_, err := resolveSeatPolicy(c, EffectiveDirs{}, nil)
+		if wantLen <= 100 && err != nil {
+			t.Fatalf("runner.sock %dB should pass: %v", wantLen, err)
+		}
+		if wantLen > 100 {
+			assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
+	// (c) unix_socket_endpoints[] 99/100/101B
+	for _, tc := range []struct {
+		p      string
+		expect bool
+	}{{p99, true}, {p100, true}, {p101, false}} {
+		c := base
+		c.UnixSocketEndpoints = []UnixSocketEndpointSpec{{Name: "ep", Path: tc.p}}
+		_, err := resolveSeatPolicy(c, EffectiveDirs{}, nil)
+		if tc.expect && err != nil {
+			t.Fatalf("endpoint %dB should pass: %v", len(tc.p), err)
+		}
+		if !tc.expect {
+			assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
+	// (d) sign.sock 99/100/101B
+	for _, tc := range []struct {
+		p      string
+		expect bool
+	}{{p99, true}, {p100, true}, {p101, false}} {
+		c := base
+		c.ZeroSecret = &SeatZeroSecretConfig{SignSocket: tc.p}
+		_, err := resolveSeatPolicy(c, EffectiveDirs{}, nil)
+		if tc.expect && err != nil {
+			t.Fatalf("sign.sock %dB should pass: %v", len(tc.p), err)
+		}
+		if !tc.expect {
+			assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
+	// (e) explicit proxy.apis[].vault_socket 99/100/101B
+	for _, tc := range []struct {
+		p      string
+		expect bool
+	}{{p99, true}, {p100, true}, {p101, false}} {
+		c := base
+		pCopy := *base.Proxy
+		pCopy.APIs = []SeatProxyAPIMountSpec{{Provider: "v", Mount: "/v", Upstream: "https://api.example.com", VaultRef: "vault:item/key", VaultSocket: tc.p}}
+		c.Proxy = &pCopy
+		_, err := resolveSeatPolicy(c, EffectiveDirs{}, nil)
+		if tc.expect && err != nil {
+			t.Fatalf("explicit vault_socket %dB should pass: %v", len(tc.p), err)
+		}
+		if !tc.expect {
+			assertSeatErrCode(t, err, ErrCodeUnixSocketPathTooLong, 2)
+		}
+	}
 	// 5. Default v2 sign.sock lands inside operator-writable proxy dir (<run>/<seat>/proxy/sign.sock)!
 	cSignDef := base
 	cSignDef.ZeroSecret = &SeatZeroSecretConfig{}
@@ -1151,4 +1240,633 @@ func TestToolingProvenanceInventoryAndUnifiedEnv(t *testing.T) {
 	if err != nil || !changed3 {
 		t.Fatalf("expected managed env block removal when empty: changed=%t err=%v", changed3, err)
 	}
+}
+
+// TestGate2R1ProxyAndIdentityRemediations covers Gate-2 R1 P0-1..P0-5 and P1-2, P1-3, P1-5, P1-8.
+func TestGate2R1ProxyAndIdentityRemediations(t *testing.T) {
+	ctx := context.Background()
+
+	// P0-1 & P0-2: Exercise REAL seatproxy.Broker.PublishSeatArtifacts (nested codex/auth.json) +
+	// BuildSeatProxyEnvWithCapabilities + BuildCapabilitySeatEnv through SyncSeatProxyArtifacts,
+	// VerifySeatProxyArtifacts, ResolveSeatEnvV2 (rebased CODEX_HOME, zero collision), and retirement!
+	t.Run("p0_1_p0_2_real_broker_nested_artifacts_and_canonical_env", func(t *testing.T) {
+		env := setupV2TestEnv(t, "realbrk")
+		pol, err := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var codexProf harnessregistry.SeatProxyProfile
+		foundCodex := false
+		for _, p := range harnessregistry.DefaultSeatProxyProfiles() {
+			if p.Name == "codex" {
+				codexProf = p
+				foundCodex = true
+				break
+			}
+		}
+		if !foundCodex {
+			t.Fatal("missing codex profile in harnessregistry")
+		}
+		bind := &seatproxy.SecretBinding{
+			Profile:        codexProf,
+			AccessMacro:    "HW_DUMMY_CODEX_ACCESS",
+			RefreshMacro:   "HW_DUMMY_CODEX_REFRESH",
+			AccountIDMacro: "HW_DUMMY_CODEX_ACCT",
+			RealAccess:     "real-access-ram-only",
+			RealRefresh:    "real-refresh-ram-only",
+		}
+		tokSrc, err := seatproxy.NewStaticTokenSource("svcapi", "real-svcapi-ram-only")
+		if err != nil {
+			t.Fatal(err)
+		}
+		capRule, err := seatproxy.NewBearerAPIRuleWithMount(
+			"svcapi", "api.example.com", nil, []string{"GET", "POST"}, nil,
+			"Authorization", "HW_DUMMY_SVCAPI_TOK", tokSrc,
+			"/svcapi", "https://api.example.com", "SVCAPI_MACRO", "SVCAPI_URL",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capRules := []seatproxy.CredentialRule{capRule}
+		broker, err := seatproxy.NewBroker(seatproxy.BrokerConfig{
+			SeatID:              env.cfg.Seat,
+			Bindings:            []*seatproxy.SecretBinding{bind},
+			CapabilityRules:     capRules,
+			BlockNonAllowlisted: true,
+		})
+		if err != nil {
+			t.Fatalf("NewBroker failed: %v", err)
+		}
+		defer broker.Close()
+
+		sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
+		perms := seatproxy.SeatArtifactPerms{GID: -1, DirMode: 0o755, FileMode: 0o644}
+		profEnv, artifacts, err := broker.PublishSeatArtifacts(sourceEnvDir, env.opHome, perms)
+		if err != nil {
+			t.Fatalf("PublishSeatArtifacts failed: %v", err)
+		}
+		if _, hasNested := artifacts["codex/auth.json"]; !hasNested {
+			t.Fatalf("expected nested codex/auth.json from real Broker, got %v", artifacts)
+		}
+		caPath := filepath.Join(sourceEnvDir, "ca-bundle.pem")
+		listenAddr := fmt.Sprintf("127.0.0.1:%d", env.proxyPort)
+		// Mirror cmd/haligward-proxy/main.go:331 & 408 verbatim!
+		capEnv := seatproxy.BuildCapabilitySeatEnv(listenAddr, capRules)
+		for k, v := range seatproxy.BuildSeatProxyEnvWithCapabilities("mitm", listenAddr, caPath, bind, capRules) {
+			profEnv["codex"][k] = v
+		}
+
+		// Sync & Verify nested artifacts into seat home.
+		if err := os.MkdirAll(env.cfg.Home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, artifacts, artifacts["ca-bundle.pem"], false); err != nil {
+			t.Fatalf("SyncSeatProxyArtifacts failed on nested codex/auth.json: %v", err)
+		}
+		if err := VerifySeatProxyArtifacts(env.cfg.Home, artifacts, artifacts["ca-bundle.pem"]); err != nil {
+			t.Fatalf("VerifySeatProxyArtifacts failed on nested codex/auth.json: %v", err)
+		}
+		seatProxyDir := filepath.Join(env.cfg.Home, seatProxyArtifactsRelDir)
+		if _, err := os.Stat(filepath.Join(seatProxyDir, "codex", "auth.json")); err != nil {
+			t.Fatalf("expected synced nested codex/auth.json: %v", err)
+		}
+
+		// ResolveSeatEnvV2 MUST succeed with zero collision and rebase CODEX_HOME & GIT_SSL_CAINFO!
+		resolved, err := ResolveSeatEnvV2(pol, seatProxyDir, capEnv, profEnv)
+		if err != nil {
+			t.Fatalf("ResolveSeatEnvV2 failed on real Broker output: %v", err)
+		}
+		wantCodexHome := filepath.Join(seatProxyDir, "codex")
+		if resolved["CODEX_HOME"] != wantCodexHome {
+			t.Fatalf("CODEX_HOME = %q want %q", resolved["CODEX_HOME"], wantCodexHome)
+		}
+		if resolved["SVCAPI_MACRO"] != "HW_DUMMY_SVCAPI_TOK" || resolved["SVCAPI_URL"] != "http://"+listenAddr+"/svcapi" {
+			t.Fatalf("missing capability env in resolved map: %+v", resolved)
+		}
+		if resolved["GIT_SSL_CAINFO"] != filepath.Join(seatProxyDir, "ca-bundle.pem") {
+			t.Fatalf("GIT_SSL_CAINFO = %q", resolved["GIT_SSL_CAINFO"])
+		}
+
+		// Disagreement between profileEnv and capEnv on a capability key MUST still fail closed!
+		badProf := map[string]map[string]string{"codex": {"SVCAPI_MACRO": "TAMPERED"}}
+		_, err = ResolveSeatEnvV2(pol, seatProxyDir, capEnv, badProf)
+		assertSeatErrCode(t, err, ErrCodeEnvVarCollision, 2)
+
+		// Retiring codex/auth.json removes BOTH the nested file and empty parent dir!
+		onlyCA := map[string]string{"ca-bundle.pem": artifacts["ca-bundle.pem"]}
+		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, onlyCA, onlyCA["ca-bundle.pem"], false); err != nil {
+			t.Fatalf("retirement sync failed: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(seatProxyDir, "codex")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected empty retired codex/ dir removed, err=%v", err)
+		}
+	})
+
+	// P0-3 & P0-4: Full 5-field OperatorIdentity reconciliation across apply/verify/remove + EffectiveDirs drift.
+	t.Run("p0_3_p0_4_operator_identity_and_dirs_reconciliation", func(t *testing.T) {
+		base := OperatorIdentity{Username: "op", UID: 777, GID: 20, HomeDir: "/Users/op", LaunchDomain: "gui/777"}
+		if err := ReconcileOperatorIdentity(base, base); err != nil {
+			t.Fatalf("identical identity should pass: %v", err)
+		}
+		for _, mut := range []OperatorIdentity{
+			{Username: "op2", UID: 777, GID: 20, HomeDir: "/Users/op", LaunchDomain: "gui/777"},
+			{Username: "op", UID: 778, GID: 20, HomeDir: "/Users/op", LaunchDomain: "gui/777"},
+			{Username: "op", UID: 777, GID: 21, HomeDir: "/Users/op", LaunchDomain: "gui/777"},
+			{Username: "op", UID: 777, GID: 20, HomeDir: "/Users/op2", LaunchDomain: "gui/777"},
+			{Username: "op", UID: 777, GID: 20, HomeDir: "/Users/op", LaunchDomain: "gui/778"},
+		} {
+			assertSeatErrCode(t, ReconcileOperatorIdentity(base, mut), ErrCodeCustodyViolation, 2)
+		}
+
+		// Setup an applied seat, then test VerifySeat & RemoveSeatV2 disagreeing on OperatorIdentity or EffectiveDirs!
+		env := setupV2TestEnv(t, "idrec")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("44444444444444444444444444444444")
+		aOpts := env.applyOptions(&mockRunning)
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("apply setup failed: rep=%+v err=%v", rep, err)
+		}
+
+		// VerifySeat MUST NOT swallow custody_violation by falling back to .ops!
+		otherSafety := *aOpts.Safety
+		otherSafety.SudoUser = "intruderop"
+		origLookup := otherSafety.LookupUser
+		otherSafety.LookupUser = func(name string) UserAccount {
+			if name == "intruderop" {
+				return UserAccount{Exists: true, Username: "intruderop", UID: 888, GID: 20, HomeDir: "/tmp/intruder"}
+			}
+			return origLookup(name)
+		}
+		_, err := VerifySeat(ctx, VerifySeatOptions{
+			Seat:           env.cfg.Seat,
+			Dirs:           env.dirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			Safety:         &otherSafety,
+		})
+		assertSeatErrCode(t, err, ErrCodeCustodyViolation, 2)
+
+		// VerifySeat MUST reject explicit drifted EffectiveDirs override!
+		driftDirs := env.dirs
+		driftDirs.SandboxDir = filepath.Join(env.root, "etc", "sandbox-drift")
+		_, err = VerifySeat(ctx, VerifySeatOptions{
+			Seat:           env.cfg.Seat,
+			Dirs:           driftDirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			Safety:         aOpts.Safety,
+		})
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+
+		// RemoveSeatV2 MUST reject explicit drifted EffectiveDirs override AND OperatorIdentity drift!
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           driftDirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			Safety:         aOpts.Safety,
+		})
+		assertSeatErrCode(t, err, ErrCodeInconsistentOverride, 2)
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			GetEUID:        aOpts.GetEUID,
+			LookupUserByID: aOpts.LookupUserByID,
+			Safety:         &otherSafety,
+		})
+		assertSeatErrCode(t, err, ErrCodeCustodyViolation, 2)
+	})
+
+	// P0-5: Real defaultVerifyAccountAttrs positive + 4 negative checks (incl. Password: ******** vs *)
+	// + ensureOwnedDirNoFollow symlink refusal!
+	t.Run("p0_5_default_verify_account_attrs_and_dir_nofollow", func(t *testing.T) {
+		cfg := SeatConfig{User: "hw-attr", Home: "/opt/haligward/seats/attr", Group: DefaultIPCGroup}
+		acct := UserAccount{Exists: true, Username: "hw-attr", UID: 64123, GID: 20, HomeDir: cfg.Home}
+		mkRunner := func(shell, hidden, pass string, grpExit int) Runner {
+			return nativeRunner(func(_ context.Context, spec ExecSpec) ExecResult {
+				if spec.Binary == "dscl" && len(spec.Args) >= 4 {
+					switch spec.Args[3] {
+					case "UserShell":
+						return ExecResult{ExitCode: 0, Stdout: "UserShell: " + shell + "\n"}
+					case "IsHidden":
+						return ExecResult{ExitCode: 0, Stdout: "IsHidden: " + hidden + "\n"}
+					case "Password":
+						return ExecResult{ExitCode: 0, Stdout: "Password: " + pass + "\n"}
+					}
+				}
+				if spec.Binary == "dseditgroup" {
+					return ExecResult{ExitCode: grpExit}
+				}
+				return ExecResult{ExitCode: 1}
+			})
+		}
+		if err := defaultVerifyAccountAttrs(ctx, mkRunner("/usr/bin/false", "1", "*", 0), time.Second, cfg, acct); err != nil {
+			t.Fatalf("valid account attrs failed: %v", err)
+		}
+		assertSeatErrCode(t, defaultVerifyAccountAttrs(ctx, mkRunner("/bin/zsh", "1", "*", 0), time.Second, cfg, acct), ErrCodeCustodyViolation, 1)
+		assertSeatErrCode(t, defaultVerifyAccountAttrs(ctx, mkRunner("/usr/bin/false", "0", "*", 0), time.Second, cfg, acct), ErrCodeCustodyViolation, 1)
+		assertSeatErrCode(t, defaultVerifyAccountAttrs(ctx, mkRunner("/usr/bin/false", "1", "********", 0), time.Second, cfg, acct), ErrCodeCustodyViolation, 1)
+		assertSeatErrCode(t, defaultVerifyAccountAttrs(ctx, mkRunner("/usr/bin/false", "1", "*", 1), time.Second, cfg, acct), ErrCodeCustodyViolation, 1)
+
+		// ensureOwnedDirNoFollow rejects symlink at target path!
+		tmp := t.TempDir()
+		realDir := filepath.Join(tmp, "real")
+		linkDir := filepath.Join(tmp, "link")
+		_ = os.MkdirAll(realDir, 0o700)
+		_ = os.Symlink(realDir, linkDir)
+		assertSeatErrCode(t, ensureOwnedDirNoFollow(linkDir, 0o700, 0, 0), ErrCodeCustodyViolation, 2)
+	})
+}
+
+// TestGate2R1LifecycleAndPolicyRemediations covers Gate-2 R1 P1-2, P1-3, P1-5, P1-8, P1-9,
+// P1-10, P1-12, P1-13, P1-14, and P2-2 (concurrent .registry.lock serialization).
+func TestGate2R1LifecycleAndPolicyRemediations(t *testing.T) {
+	ctx := context.Background()
+
+	// P1-2: Mixed v1 manifest vs v2 manifest AND v1 manifest vs v2 pending claim in BOTH directions!
+	t.Run("p1_2_mixed_v1_v2_manifest_and_claim_collisions", func(t *testing.T) {
+		dirs := EffectiveDirs{RunDir: "/opt/haligward/run"}
+		v1Cfg := SeatConfig{
+			Version: SeatConfigSchemaVersion,
+			Seat:    "legv1",
+			User:    "hw-legv1",
+			Home:    "/opt/haligward/seats/legv1",
+			Runtime: &SeatRuntimeConfig{
+				ProxyPort: 18600,
+				Socket:    "/opt/haligward/run/shared-sock/host.sock",
+			},
+		}
+		v2Cfg := SeatConfig{
+			Version: SeatConfigSchemaVersionV2,
+			Seat:    "modv2",
+			User:    "hw-modv2",
+			Home:    "/opt/haligward/seats/modv2",
+			Proxy:   &SeatProxyConfig{ListenPort: 18600, BlockUnknown: boolPtr(true)},
+		}
+		v1Pol, err := resolveSeatPolicy(v1Cfg, dirs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v2Pol, err := resolveSeatPolicy(v2Cfg, dirs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1Entry := collisionEntryFromPolicy(v1Pol)
+		v2Entry := collisionEntryFromPolicy(v2Pol)
+		if v1Entry.IsV2 || !v2Entry.IsV2 {
+			t.Fatalf("expected mixed v1/v2 flags, got v1=%t v2=%t", v1Entry.IsV2, v2Entry.IsV2)
+		}
+		assertSeatErrCode(t, compareSeatCollisionEntries(v1Entry, v2Entry), ErrCodeProxyPortCollision, 2)
+		assertSeatErrCode(t, compareSeatCollisionEntries(v2Entry, v1Entry), ErrCodeProxyPortCollision, 2)
+
+		// Now distinct port, colliding via v2 pending claim socket dir!
+		v2Claim := PendingSeatClaim{
+			SchemaVersion:    pendingClaimSchema,
+			Seat:             "modv2",
+			ListenPort:       18601,
+			ReservedProxyDir: "/opt/haligward/run/modv2/proxy",
+			UnixSocketDirs:   []string{"/opt/haligward/seats/modv2", "/opt/haligward/run/shared-sock"},
+		}
+		claimEntry := collisionEntryFromClaim(v2Claim)
+		if len(claimEntry.ClaimedSegs) == 0 {
+			t.Fatal("expected collisionEntryFromClaim to derive ClaimedSegs")
+		}
+		assertSeatErrCode(t, compareSeatCollisionEntries(v1Entry, claimEntry), ErrCodeUnixSocketOverlap, 2)
+		assertSeatErrCode(t, compareSeatCollisionEntries(claimEntry, v1Entry), ErrCodeUnixSocketOverlap, 2)
+	})
+
+	// P1-3: Non-canonical plan_file without runtime.command AND invalid JSON plan.json refused in zero-write preflight!
+	t.Run("p1_3_canonical_valid_session_plan_preflight", func(t *testing.T) {
+		env := setupV2TestEnv(t, "planpref")
+		env.cfg.Runtime = &SeatRuntimeConfig{
+			PlanFile: filepath.Join(env.cfg.Home, "noncanonical-plan.json"),
+		}
+		_, err := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		assertSeatErrCode(t, err, ErrCodeConflictingPlanConfig, 2)
+
+		// Canonical path with invalid JSON -> ApplySeatV2 fails in zero-write preflight!
+		env.cfg.Runtime = &SeatRuntimeConfig{}
+		pol, err := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(pol.ResolvedPlanFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pol.ResolvedPlanFile, []byte("not-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env.writeConfig()
+		mockRunning := false
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeMissingSessionPlan, 2)
+		for _, d := range []string{env.dirs.LockDir, env.dirs.OpsDir, env.dirs.ClaimsDir, env.dirs.RegistryDir} {
+			if _, serr := os.Lstat(d); !errors.Is(serr, os.ErrNotExist) {
+				t.Fatalf("invalid plan.json preflight must NOT create %s", d)
+			}
+		}
+		// Non-object JSON array [] also rejected!
+		_ = os.WriteFile(pol.ResolvedPlanFile, []byte("[]\n"), 0o600)
+		_, err = ValidateExistingSessionPlan(pol.ResolvedPlanFile)
+		assertSeatErrCode(t, err, ErrCodeMissingSessionPlan, 2)
+	})
+
+	// P1-5: RequestedHarnesses subset check + fresh convergence check on lock-held verify!
+	t.Run("p1_5_requested_harnesses_and_final_verify_convergence", func(t *testing.T) {
+		env := setupV2TestEnv(t, "harnsub")
+		env.cfg.Harnesses = []string{"codex_cli", "claude_code"}
+		env.writeConfig()
+		pol, err := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, desiredPolicySHA, err := BuildDesiredProxyPolicy(pol.Config, env.opHome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.convergeMockProxy("55555555555555555555555555555555")
+		// Craft receipt with LoadedHarnesses missing "claude" while EffectiveConfigSHA256 matches!
+		env.receipt.RequestedHarnesses = []string{"claude", "codex"}
+		env.receipt.LoadedHarnesses = []string{"codex"}
+		env.receipt.EffectiveConfigSHA256 = seatproxy.ComputeEffectiveConfigSHA256(
+			env.cfg.Seat, env.receipt.ListenAddr, true, env.receipt.PassthroughPorts,
+			env.receipt.RequestedHarnesses, env.receipt.LoadedHarnesses, desiredPolicySHA,
+		)
+		raw, _ := json.MarshalIndent(env.receipt, "", "  ")
+		_ = os.WriteFile(pol.Runtime.ProxyReadyFile, raw, 0o644)
+		_, _, err = ReadAndVerifyProxyConvergence(ctx, pol, env.opID, env.seatUID, desiredPolicySHA, nil)
+		assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+
+		// Lock-held verifySeatLocked MUST repeat fresh convergence check (failing if proxy rotated)!
+		env2 := setupV2TestEnv(t, "verrot")
+		env2.startEndpointSocket()
+		env2.convergeMockProxy("66666666666666666666666666666666")
+		pol2, _ := resolveSeatPolicy(env2.cfg, env2.dirs, &env2.opID)
+		oldReceipt := env2.receipt
+		// Simulate proxy rotating to a new InstanceID after receipt snapshot was passed into verifySeatLocked!
+		env2.receipt.InstanceID = "77777777777777777777777777777777"
+		mockRunning := true
+		aOpts := env2.applyOptions(&mockRunning)
+		vrep, verr := verifySeatLocked(ctx, pol2, env2.opID, UserAccount{Exists: true, Username: env2.cfg.User, UID: env2.seatUID, GID: env2.seatGID, HomeDir: env2.cfg.Home}, nil, VerifySeatOptions{
+			Seat:               env2.cfg.Seat,
+			Dirs:               env2.dirs,
+			Runner:             aOpts.Runner,
+			Safety:             aOpts.Safety,
+			GetEUID:            aOpts.GetEUID,
+			LookupUserByID:     aOpts.LookupUserByID,
+			LookupGroups:       aOpts.LookupGroups,
+			SandboxCheck:       aOpts.SandboxCheck,
+			PeerIdentity:       aOpts.PeerIdentity,
+			ListUIDPIDs:        aOpts.ListUIDPIDs,
+			ProcessInfo:        aOpts.ProcessInfo,
+			StatHome:           aOpts.StatHome,
+			PathExists:         aOpts.PathExists,
+			SkipNegativeProbes: true,
+		}, nil, &oldReceipt)
+		if verr == nil || vrep.OK {
+			t.Fatalf("expected verifySeatLocked to catch rotated proxy instance via fresh convergence check, rep=%+v err=%v", vrep, verr)
+		}
+	})
+
+	// P1-8: Repeated interrupted .inventory.pending reconciliation with changed desired content (A -> crash mid B -> C -> crash mid C -> D)!
+	t.Run("p1_8_repeated_interrupted_inventory_pending", func(t *testing.T) {
+		base := t.TempDir()
+		skillRoot := filepath.Join(base, "skills")
+		seatHome := filepath.Join(base, "home")
+		_ = os.MkdirAll(skillRoot, 0o755)
+		_ = os.MkdirAll(seatHome, 0o700)
+		tmpl := filepath.Join(skillRoot, "AGENTS.md")
+		_ = os.WriteFile(tmpl, []byte("Version={{VER}}\n"), 0o644)
+		opID := OperatorIdentity{UID: os.Getuid(), Username: "tester", HomeDir: base}
+		mkPlan := func(ver string) ToolingMaterializationPlan {
+			cfg := SeatConfig{
+				Version: SeatConfigSchemaVersionV2,
+				Seat:    "invrep",
+				User:    "hw-invrep",
+				Home:    seatHome,
+				Proxy:   &SeatProxyConfig{ListenPort: 18610, BlockUnknown: boolPtr(true)},
+				Tooling: &SeatToolingConfig{
+					SkillRoots:     []string{skillRoot},
+					AgentsMDSource: tmpl,
+					TemplateVars:   map[string]string{"VER": ver},
+				},
+			}
+			p, err := PrepareToolingPlan(cfg, opID, 64999)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		// Materialize A cleanly.
+		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan("A"), false); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate crash mid-B: committed=A, pending=(prev=A, intended=B), on-disk=B; now apply desired C!
+		pendingPath := filepath.Join(seatHome, managedInventoryRelDir, managedInventoryPendingFile)
+		pend1, _ := json.Marshal(PendingInventory{
+			SchemaVersion:  managedPendingSchema,
+			PreviousHashes: map[string]string{"AGENTS.md": sha256OfBytes([]byte("Version=A\n"))},
+			IntendedHashes: map[string]string{"AGENTS.md": sha256OfBytes([]byte("Version=B\n"))},
+		})
+		_ = os.WriteFile(pendingPath, pend1, 0o644)
+		_ = os.WriteFile(filepath.Join(seatHome, "AGENTS.md"), []byte("Version=B\n"), 0o644)
+		if _, err := ApplyToolingPlan(seatHome, 64999, 20, mkPlan("C"), false); err != nil {
+			t.Fatalf("repeated interruption A->B->C failed: %v", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(seatHome, "AGENTS.md")); string(got) != "Version=C\n" {
+			t.Fatalf("expected Version=C, got %q", string(got))
+		}
+	})
+
+	// P1-9: Unified ResolvedEnv delivery via resolveV2EnvFromReadyFile (includes allowlist + endpoints + capability)!
+	t.Run("p1_9_unified_v2_env_delivery", func(t *testing.T) {
+		env := setupV2TestEnv(t, "unienv")
+		env.convergeMockProxy("88888888888888888888888888888888")
+		pol, err := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := resolveV2EnvFromReadyFile(pol, env.opID.UID, env.seatUID)
+		if err != nil {
+			t.Fatalf("resolveV2EnvFromReadyFile failed: %v", err)
+		}
+		if got["APP_REGION"] != "eu-central" || got["SVC_SOCK"] == "" || got["SVCAPI_MACRO"] != "HW_DUMMY_SVCAPI" {
+			t.Fatalf("expected full unified env (allowlist + endpoint + capability), got %+v", got)
+		}
+	})
+
+	// P1-10: DefaultEffectiveDirs derives identical ClaimsDir for non-default RegistryDir across ALL consumers!
+	t.Run("p1_10_authoritative_claims_dir_defaulting", func(t *testing.T) {
+		tmp := nativeTemp(t)
+		customReg := filepath.Join(tmp, "custom-base", "seats")
+		wantClaims := filepath.Join(tmp, "custom-base", "claims")
+		eff := DefaultEffectiveDirs(EffectiveDirs{RegistryDir: customReg})
+		if eff.ClaimsDir != wantClaims {
+			t.Fatalf("DefaultEffectiveDirs.ClaimsDir = %q want %q", eff.ClaimsDir, wantClaims)
+		}
+		// Write a v2 pending claim at wantClaims; non-root v1 RegisterSeats with ONLY RegistryDir set
+		// (omitting ClaimsDir!) MUST discover wantClaims and fail closed with v2_requires_root!
+		if err := writePendingClaim(wantClaims, PendingSeatClaim{
+			SchemaVersion:    pendingClaimSchema,
+			Seat:             "claimdirchk",
+			OperationID:      "op-cd-1",
+			OperatorUID:      777,
+			ListenPort:       18619,
+			ReservedProxyDir: filepath.Join(tmp, "run", "claimdirchk", "proxy"),
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		sctx := SafetyContext{
+			CurrentUser: "tester",
+			LookupUser: func(name string) UserAccount {
+				return UserAccount{Exists: true, Username: name, UID: 64221, GID: 20, HomeDir: filepath.Join(tmp, "seats", "claimdirchk")}
+			},
+		}
+		batch, _ := RegisterSeats(RegisterOptions{
+			Seat:        "claimdirchk",
+			User:        "hw-claimdirchk",
+			Home:        filepath.Join(tmp, "seats", "claimdirchk"),
+			RegistryDir: customReg,
+			// ClaimsDir deliberately omitted!
+			Runtime: SeatRuntimeConfig{ProxyPort: 18619},
+			Force:   true,
+			GetEUID: func() int { return os.Getuid() },
+			Safety:  &sctx,
+		})
+		if batch.OK || len(batch.Seats) != 1 || !strings.Contains(batch.Seats[0].Error, ErrCodeV2RequiresRoot) {
+			t.Fatalf("expected RegisterSeats to derive identical ClaimsDir=%q from custom RegistryDir, got %+v", wantClaims, batch)
+		}
+	})
+
+	// P1-12: Standalone SeatUp without VerifyLockedHook MUST NOT promote v2 Verified=true!
+	t.Run("p1_12_standalone_up_no_v2_verified_promotion", func(t *testing.T) {
+		env := setupV2TestEnv(t, "noverify")
+		mockRunning := false
+		env.startEndpointSocket()
+		env.convergeMockProxy("99999999999999999999999999999999")
+		aOpts := env.applyOptions(&mockRunning)
+		// Run Apply with --skip-verify first so seat is registered & materialized cleanly.
+		aOpts.SkipVerify = true
+		if rep, err := ApplySeatV2(ctx, aOpts); err != nil || !rep.OK {
+			t.Fatalf("setup apply failed: rep=%+v err=%v", rep, err)
+		}
+		// Now run standalone SeatUp (no VerifyLockedHook, no ActiveGenerationDigest) -> Verified MUST stay false!
+		upRep, _ := SeatUp(ctx, SeatUpOptions{
+			Seat:               env.cfg.Seat,
+			RegistryDir:        env.dirs.RegistryDir,
+			SandboxDir:         env.dirs.SandboxDir,
+			LockDir:            env.dirs.LockDir,
+			ClaimsDir:          env.dirs.ClaimsDir,
+			SharedBinDir:       env.dirs.SharedBinDir,
+			AllowedOperatorUID: env.opID.UID,
+			Runner:             aOpts.Runner,
+			Safety:             aOpts.Safety,
+			GetEUID:            aOpts.GetEUID,
+			LookupGroups:       aOpts.LookupGroups,
+			SandboxCheck:       aOpts.SandboxCheck,
+			PeerIdentity:       aOpts.PeerIdentity,
+			ListUIDPIDs:        aOpts.ListUIDPIDs,
+			ProcessInfo:        aOpts.ProcessInfo,
+		})
+		if !upRep.OK {
+			t.Fatalf("standalone SeatUp failed: %+v", upRep)
+		}
+		ld, _ := openSeatLockDir(ctx, env.dirs.LockDir, false)
+		st, err := readSeatLaunchState(ld, env.cfg.Seat)
+		_ = ld.Close()
+		if err != nil || st.Verified {
+			t.Fatalf("standalone SeatUp MUST NOT promote v2 Verified=true, got st=%+v err=%v", st, err)
+		}
+	})
+
+	// P1-13: v1 custom runtime.shared_bin_dir survives RegisterSeats readback!
+	t.Run("p1_13_v1_custom_shared_bin_dir_preserved", func(t *testing.T) {
+		tmp := nativeTemp(t)
+		regDir := filepath.Join(tmp, "etc", "seats")
+		cfgPath := filepath.Join(tmp, "v1-custom.json")
+		customBin := "/opt/custom/bin"
+		v1 := SeatConfig{
+			Version: SeatConfigSchemaVersion,
+			Seat:    "v1keep",
+			User:    "hw-v1keep",
+			Home:    filepath.Join(tmp, "seats", "v1keep"),
+			Runtime: &SeatRuntimeConfig{
+				ProxyPort:    18620,
+				SharedBinDir: customBin,
+			},
+		}
+		raw, _ := json.MarshalIndent(v1, "", "  ")
+		_ = os.WriteFile(cfgPath, raw, 0o600)
+		sctx := SafetyContext{
+			CurrentUser: "tester",
+			LookupUser: func(name string) UserAccount {
+				return UserAccount{Exists: true, Username: name, UID: 64222, GID: 20, HomeDir: v1.Home}
+			},
+		}
+		batch, err := RegisterSeats(RegisterOptions{
+			ConfigPath:  cfgPath,
+			RegistryDir: regDir,
+			Force:       true,
+			GetEUID:     func() int { return os.Getuid() },
+			Safety:      &sctx,
+		})
+		if err != nil || !batch.OK {
+			t.Fatalf("v1 RegisterSeats failed: batch=%+v err=%v", batch, err)
+		}
+		saved, err := LoadSeatConfig(filepath.Join(regDir, "v1keep.json"))
+		if err != nil || saved.Runtime == nil || saved.Runtime.SharedBinDir != customBin {
+			t.Fatalf("v1 custom shared_bin_dir overwritten: err=%v saved=%+v", err, saved.Runtime)
+		}
+	})
+
+	// P1-14: Post-lock standalone --config SHA-256 preimage verification fails closed on tampering!
+	t.Run("p1_14_post_lock_standalone_config_preimage_check", func(t *testing.T) {
+		tmp := nativeTemp(t)
+		cfgPath := filepath.Join(tmp, "standalone.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"version":"seat-config/v1","seat":"preimg"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := registeredManifest{path: cfgPath, sourceSHA256: sha256Hex("different-preimage")}
+		if err := verifyStandaloneManifestPreimage(m, "up"); err == nil {
+			t.Fatal("expected verifyStandaloneManifestPreimage to refuse modified standalone config on up")
+		}
+		if err := verifyStandaloneManifestPreimage(m, "down"); err == nil {
+			t.Fatal("expected verifyStandaloneManifestPreimage to refuse modified standalone config on down")
+		}
+	})
+
+	// P2-2: Concurrent .registry.lock goroutine mutual exclusion under -race!
+	t.Run("p2_2_concurrent_registry_lock_serialization", func(t *testing.T) {
+		regDir := filepath.Join(nativeTemp(t), "seats")
+		sctx := SafetyContext{CurrentUser: "tester"}
+		acc := newManifestAccess(os.Getuid(), &sctx)
+		var inCrit atomic.Int32
+		var overlap atomic.Int32
+		var wg sync.WaitGroup
+		const workers = 6
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				lk, err := lockRegistryDir(ctx, regDir, acc, true, os.Getuid(), 5*time.Second)
+				if err != nil {
+					t.Errorf("lockRegistryDir failed: %v", err)
+					return
+				}
+				if inCrit.Add(1) > 1 {
+					overlap.Add(1)
+				}
+				time.Sleep(5 * time.Millisecond)
+				inCrit.Add(-1)
+				lk.Close()
+			}()
+		}
+		wg.Wait()
+		if overlap.Load() != 0 {
+			t.Fatalf("detected %d overlapping critical sections under .registry.lock", overlap.Load())
+		}
+	})
 }

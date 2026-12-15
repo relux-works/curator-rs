@@ -12,6 +12,8 @@ import (
 	"github.com/relux-works/haligward/internal/seatprobe"
 )
 
+var applySeatV2Func = seatprobe.ApplySeatV2
+
 func addEffectiveDirFlags(fs *flag.FlagSet, dirs *seatprobe.EffectiveDirs) {
 	fs.StringVar(&dirs.RegistryDir, "registry-dir", "", "seat registry directory (default /opt/haligward/etc/seats)")
 	fs.StringVar(&dirs.SandboxDir, "sandbox-dir", "", "Seatbelt profile directory (default /opt/haligward/etc/sandbox)")
@@ -49,7 +51,7 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 	if !quiet {
 		progress = stderr
 	}
-	rep, err := seatprobe.ApplySeatV2(context.Background(), seatprobe.ApplyOptions{
+	rep, err := applySeatV2Func(context.Background(), seatprobe.ApplyOptions{
 		ConfigPath: configPath,
 		Dirs:       dirs,
 		DryRun:     dryRun,

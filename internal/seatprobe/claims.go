@@ -341,9 +341,14 @@ func collisionEntryFromPolicy(pol ResolvedSeatPolicy) seatCollisionEntry {
 }
 
 func collisionEntryFromClaim(c PendingSeatClaim) seatCollisionEntry {
-	segs := map[string]string{}
-	if c.Execution != "" {
-		segs[strings.ToLower(c.Execution)] = "claim.execution"
+	synCfg := SeatConfig{
+		Seat:    c.Seat,
+		Runtime: &SeatRuntimeConfig{Execution: c.Execution},
+	}
+	allDirs := make([]string, 0, len(c.UnixSocketDirs)+1)
+	allDirs = append(allDirs, c.UnixSocketDirs...)
+	if c.ReservedProxyDir != "" {
+		allDirs = append(allDirs, c.ReservedProxyDir)
 	}
 	return seatCollisionEntry{
 		Seat:        c.Seat,
@@ -354,7 +359,7 @@ func collisionEntryFromClaim(c PendingSeatClaim) seatCollisionEntry {
 		Endpoints:   c.UnixSocketEndpoints,
 		Execution:   c.Execution,
 		SharedBins:  c.SharedBins,
-		ClaimedSegs: segs,
+		ClaimedSegs: seatClaimedExecSegments(synCfg, allDirs),
 	}
 }
 
@@ -663,25 +668,33 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 	return status, hex.EncodeToString(gotSum[:]), nil
 }
 
-// unregisterLocked deletes <registryDir>/<seat>.json under Level-2 <registryDir>/.registry.lock.
-func unregisterLocked(ctx context.Context, seat string, dirs EffectiveDirs, a manifestAccess) error {
+// finalizeRetirementLocked atomically deletes <registryDir>/<seat>.json,
+// <claimsDir>/<seat>.claim.json, and <opsDir>/<seat>.op.json while holding
+// Level-2 <registryDir>/.registry.lock, propagating every deletion error (HW-SEAT2-008).
+func finalizeRetirementLocked(ctx context.Context, seat string, dirs EffectiveDirs, a manifestAccess) error {
 	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
 	regLock, err := lockRegistryDir(ctx, regDir, a, false, a.euid, 15*time.Second)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	defer regLock.Close()
-	err = unix.Unlinkat(int(regLock.dir.Fd()), seat+".json", 0)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
-		return nil
+	if regLock != nil {
+		defer regLock.Close()
+		uerr := unix.Unlinkat(int(regLock.dir.Fd()), seat+".json", 0)
+		if uerr != nil && !errors.Is(uerr, os.ErrNotExist) && !errors.Is(uerr, syscall.ENOENT) {
+			return uerr
+		}
+		if serr := regLock.dir.Sync(); serr != nil {
+			return serr
+		}
 	}
-	if err != nil {
-		return err
+	var errs []error
+	if cerr := removePendingClaim(dirs.ClaimsDir, seat); cerr != nil {
+		errs = append(errs, fmt.Errorf("removing pending claim: %w", cerr))
 	}
-	return regLock.dir.Sync()
+	if oerr := removeOpRecord(dirs.OpsDir, seat); oerr != nil {
+		errs = append(errs, fmt.Errorf("removing operation record: %w", oerr))
+	}
+	return errors.Join(errs...)
 }
 
 // Keep slices import available when sorting claims/peers.

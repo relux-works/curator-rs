@@ -66,8 +66,11 @@ type ProxyReadyReceipt struct {
 }
 
 // ProxyHealthProbe holds the non-secret /healthz response and convergence headers.
+// Reachable distinguishes any HTTP listener response (even 503/500/404) from a
+// confirmed unreachable TCP port (connection refused / dial error, R1:14).
 type ProxyHealthProbe struct {
 	OK              bool   `json:"ok"`
+	Reachable       bool   `json:"reachable"`
 	StatusCode      int    `json:"status_code,omitempty"`
 	Body            string `json:"body,omitempty"`
 	InstanceID      string `json:"instance_id,omitempty"`
@@ -175,16 +178,17 @@ func DefaultProxyHealthProbe(ctx context.Context, port uint16) (ProxyHealthProbe
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return ProxyHealthProbe{}, err
+		return ProxyHealthProbe{Reachable: false}, err
 	}
 	defer resp.Body.Close()
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64))
 	if err != nil {
-		return ProxyHealthProbe{}, err
+		return ProxyHealthProbe{Reachable: true, StatusCode: resp.StatusCode}, err
 	}
 	body := string(bodyBytes)
 	probe := ProxyHealthProbe{
 		OK:              resp.StatusCode == http.StatusOK && body == "ok\n",
+		Reachable:       true,
 		StatusCode:      resp.StatusCode,
 		Body:            body,
 		InstanceID:      strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderInstance)),
@@ -330,6 +334,12 @@ func ReadAndVerifyProxyConvergence(
 		if !reqSet[h] || !loadedSet[h] {
 			return nil, ProxyHealthProbe{}, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 				fmt.Sprintf("configured harness %q missing from proxy requested=%v loaded=%v", h, receipt.RequestedHarnesses, receipt.LoadedHarnesses), nil)
+		}
+	}
+	for _, h := range receipt.RequestedHarnesses {
+		if !loadedSet[h] {
+			return nil, ProxyHealthProbe{}, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("requested harness %q not loaded in proxy (loaded=%v)", h, receipt.LoadedHarnesses), nil)
 		}
 	}
 	if len(receipt.InstanceID) != 32 {
@@ -885,7 +895,8 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		rep.RemovedFiles = append(rep.RemovedFiles, envDir)
 	}
 
-	// Confirm /healthz is no longer reachable before writing retired.json.
+	// Confirm /healthz listener is completely unreachable (dial failure, NOT merely HTTP 503!)
+	// before writing retired.json (R1:14).
 	probeFn := opts.HealthProbe
 	if probeFn == nil {
 		probeFn = DefaultProxyHealthProbe
@@ -894,12 +905,12 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			probe, perr := probeFn(ctx, listenPort)
-			if perr != nil || !probe.OK {
+			if !probe.Reachable && !probe.OK && perr != nil {
 				break
 			}
 			if time.Now().After(deadline) {
 				err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-					fmt.Sprintf("proxy on 127.0.0.1:%d is still answering /healthz after bootout", listenPort), nil)
+					fmt.Sprintf("proxy listener on 127.0.0.1:%d is still reachable (status=%d) after bootout", listenPort, probe.StatusCode), nil)
 				rep.OK = false
 				rep.Status = "error"
 				rep.Error = err.Error()

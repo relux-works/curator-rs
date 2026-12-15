@@ -781,10 +781,23 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		_ = os.Chown(invDir, 0, 0)
 	}
 
-	// Phase 2: Persist .inventory.pending before any file mutations.
+	// Phase 2: Compute verified current on-disk baseline before renewing .inventory.pending
+	// so repeated interrupted runs with changing desired content never lose track of bytes
+	// currently on disk (R1:26).
+	verifiedPrevious := make(map[string]string, len(allowed))
+	for rel, hashes := range allowed {
+		full := filepath.Join(home, filepath.FromSlash(rel))
+		diskHash, exists, serr := sha256RegularNoFollow(full)
+		if serr == nil && exists && hashes[diskHash] {
+			verifiedPrevious[rel] = diskHash
+		} else if h, ok := currentInv.Files[rel]; ok && !exists {
+			// Retain committed inventory entry when file already absent so retirement completes cleanly.
+			verifiedPrevious[rel] = h
+		}
+	}
 	pending := PendingInventory{
 		SchemaVersion:  managedPendingSchema,
-		PreviousHashes: currentInv.Files,
+		PreviousHashes: verifiedPrevious,
 		IntendedHashes: intendedMap,
 	}
 	pendingRaw, err := json.MarshalIndent(pending, "", "  ")
@@ -839,7 +852,11 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 			res.Warnings = append(res.Warnings, fmt.Sprintf("preserved locally modified retired file %s", rel))
 			continue
 		}
-		if err := os.Remove(full); err == nil {
+		if err := os.Remove(full); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return res, fmt.Errorf("removing retired managed file %s: %w", full, err)
+			}
+		} else {
 			res.Removed = append(res.Removed, rel)
 			// Best-effort prune empty managed parent directories under skills/.
 			for cur := filepath.Dir(full); cur != home && isUnderDir(cur, home); cur = filepath.Dir(cur) {
@@ -915,9 +932,79 @@ func VerifyManagedInventory(seatHome string, plan ToolingMaterializationPlan) er
 	return nil
 }
 
+// validateRelArtifactPath validates the shared POSIX relative path contract
+// emitted by seatproxy.Broker.PublishSeatArtifacts (e.g. "ca-bundle.pem" or
+// "codex/auth.json"), rejecting absolute paths, traversal, backslashes, or deep trees.
+func validateRelArtifactPath(name string) (string, error) {
+	if name == "" || strings.Contains(name, "\\") || strings.ContainsAny(name, "\x00\r\n") {
+		return "", newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("invalid proxy artifact path %q", name), nil)
+	}
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(name)))
+	if clean != name || clean == "." || clean == ".." || !filepath.IsLocal(filepath.FromSlash(clean)) {
+		return "", newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("non-canonical proxy artifact path %q", name), nil)
+	}
+	parts := strings.Split(clean, "/")
+	if len(parts) > 4 {
+		return "", newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("proxy artifact path %q exceeds max depth 4", name), nil)
+	}
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return "", newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("invalid proxy artifact path segment in %q", name), nil)
+		}
+	}
+	return clean, nil
+}
+
+func collectRelFilesNoFollow(root string) ([]string, error) {
+	var files []string
+	var walk func(cur, prefix string) error
+	walk = func(cur, prefix string) error {
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			return err
+		}
+		for _, ent := range entries {
+			name := ent.Name()
+			if name == "" || name == "." || name == ".." {
+				continue
+			}
+			rel := name
+			if prefix != "" {
+				rel = prefix + "/" + name
+			}
+			full := filepath.Join(cur, name)
+			info, lerr := os.Lstat(full)
+			if lerr != nil {
+				return lerr
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("unexpected symlink %s in seat proxy artifacts", full)
+			}
+			if info.IsDir() {
+				if err := walk(full, rel); err != nil {
+					return err
+				}
+				continue
+			}
+			files = append(files, rel)
+		}
+		return nil
+	}
+	if err := walk(root, ""); err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
 // SyncSeatProxyArtifacts validates and copies public proxy artifacts (ca-bundle.pem +
-// dummy macros) from operator-owned sourceEnvDir into <seatHome>/.haligward-proxy/,
-// verifying every file against expectedArtifacts and retiring stale files when mounts disappear.
+// nested dummy macros such as codex/auth.json) from operator-owned sourceEnvDir into
+// <seatHome>/.haligward-proxy/, verifying every file against expectedArtifacts and
+// retiring stale files (and empty subdirs) when mounts disappear (P0-1, R1:22).
 func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatGID int, expectedArtifacts map[string]string, caBundleSHA256 string, asRoot bool) error {
 	if len(expectedArtifacts) > maxProxyArtifactFiles {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
@@ -945,71 +1032,88 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 
 	names := make([]string, 0, len(expectedArtifacts))
 	for name := range expectedArtifacts {
-		if name == "" || filepath.Base(name) != name || strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") {
-			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-				fmt.Sprintf("invalid proxy artifact filename %q", name), nil)
+		cleanRel, verr := validateRelArtifactPath(name)
+		if verr != nil {
+			return verr
 		}
-		names = append(names, name)
+		names = append(names, cleanRel)
 	}
 	sort.Strings(names)
 
-	for _, name := range names {
-		wantDigest := expectedArtifacts[name]
-		data, hexHash, rerr := readValidatedSourceFileFD(int(srcDirFD.Fd()), sourceEnvDir, name, opUID, seatUID, maxProxyArtifactFileBytes)
+	for _, rel := range names {
+		wantDigest := expectedArtifacts[rel]
+		data, hexHash, rerr := readValidatedSourceFileFD(int(srcDirFD.Fd()), sourceEnvDir, filepath.FromSlash(rel), opUID, seatUID, maxProxyArtifactFileBytes)
 		if rerr != nil {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-				fmt.Sprintf("reading proxy artifact %s: %v", name, rerr), rerr)
+				fmt.Sprintf("reading proxy artifact %s: %v", rel, rerr), rerr)
 		}
 		gotDigest := "sha256:" + hexHash
 		if gotDigest != wantDigest {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-				fmt.Sprintf("proxy artifact %s digest mismatch: got %s want %s", name, gotDigest, wantDigest), nil)
+				fmt.Sprintf("proxy artifact %s digest mismatch: got %s want %s", rel, gotDigest, wantDigest), nil)
 		}
-		dstPath := filepath.Join(destDir, name)
+		if parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel))); parentRel != "." && parentRel != "" {
+			if err := ensureSeatSubdir(destDir, parentRel, 0o755, seatUID, seatGID, asRoot); err != nil {
+				return err
+			}
+		}
+		dstPath := filepath.Join(destDir, filepath.FromSlash(rel))
 		if err := atomicWriteSeatFile(dstPath, data, 0o644, seatUID, seatGID, asRoot); err != nil {
 			return err
 		}
 	}
 
-	// Retire obsolete artifacts no longer published by the converged proxy.
-	entries, err := os.ReadDir(destDir)
+	// Retire obsolete artifacts (including nested files and empty parent dirs) no longer published.
+	existingFiles, err := collectRelFilesNoFollow(destDir)
 	if err != nil {
 		return err
 	}
-	for _, ent := range entries {
-		if _, keep := expectedArtifacts[ent.Name()]; !keep {
-			_ = os.Remove(filepath.Join(destDir, ent.Name()))
+	for _, rel := range existingFiles {
+		if _, keep := expectedArtifacts[rel]; !keep {
+			full := filepath.Join(destDir, filepath.FromSlash(rel))
+			if rerr := os.Remove(full); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				return rerr
+			}
+			for cur := filepath.Dir(full); cur != destDir && isUnderDir(cur, destDir); cur = filepath.Dir(cur) {
+				if os.Remove(cur) != nil {
+					break
+				}
+			}
 		}
 	}
 	return nil
 }
 
 // VerifySeatProxyArtifacts verifies read-only that <seatHome>/.haligward-proxy/
-// matches expectedArtifacts byte-for-byte with zero stale files.
+// matches expectedArtifacts (including nested relative paths) byte-for-byte with zero stale files.
 func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]string, caBundleSHA256 string) error {
 	destDir := filepath.Join(filepath.Clean(seatHome), seatProxyArtifactsRelDir)
-	entries, err := os.ReadDir(destDir)
+	for name := range expectedArtifacts {
+		if _, err := validateRelArtifactPath(name); err != nil {
+			return err
+		}
+	}
+	existingFiles, err := collectRelFilesNoFollow(destDir)
 	if err != nil {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("reading seat proxy artifacts dir %s: %v", destDir, err), err)
 	}
 	found := map[string]bool{}
-	for _, ent := range entries {
-		name := ent.Name()
-		wantDigest, ok := expectedArtifacts[name]
+	for _, rel := range existingFiles {
+		wantDigest, ok := expectedArtifacts[rel]
 		if !ok {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-				fmt.Sprintf("stale seat proxy artifact %s present in %s", name, destDir), nil)
+				fmt.Sprintf("stale seat proxy artifact %s present in %s", rel, destDir), nil)
 		}
-		found[name] = true
-		diskHex, exists, serr := sha256RegularNoFollow(filepath.Join(destDir, name))
+		found[rel] = true
+		diskHex, exists, serr := sha256RegularNoFollow(filepath.Join(destDir, filepath.FromSlash(rel)))
 		if serr != nil || !exists {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-				fmt.Sprintf("seat proxy artifact %s missing or invalid", name), serr)
+				fmt.Sprintf("seat proxy artifact %s missing or invalid", rel), serr)
 		}
 		if "sha256:"+diskHex != wantDigest {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-				fmt.Sprintf("seat proxy artifact %s digest mismatch on disk", name), nil)
+				fmt.Sprintf("seat proxy artifact %s digest mismatch on disk", rel), nil)
 		}
 	}
 	if len(found) != len(expectedArtifacts) {
@@ -1021,6 +1125,26 @@ func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]stri
 			"ca_bundle_sha256 mismatch in seat proxy artifacts", nil)
 	}
 	return nil
+}
+
+// ValidateExistingSessionPlan validates that an existing canonical plan.json exists,
+// is a regular non-symlink file, and decodes as a valid JSON object (R1:18).
+func ValidateExistingSessionPlan(planPath string) (string, error) {
+	clean := filepath.Clean(planPath)
+	hexHash, exists, err := sha256RegularNoFollow(clean)
+	if err != nil {
+		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, err.Error(), err)
+	}
+	if !exists {
+		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+			fmt.Sprintf("no runtime.command set and session plan %s does not exist", clean), nil)
+	}
+	var checkObj map[string]any
+	if ok, jerr := readJSONFileNoFollow(clean, 1<<20, &checkObj); jerr != nil || !ok || len(checkObj) == 0 {
+		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+			fmt.Sprintf("existing session plan %s must be a non-empty valid JSON object", clean), jerr)
+	}
+	return "sha256:" + hexHash, nil
 }
 
 type generatedSessionPlan struct {
@@ -1052,20 +1176,7 @@ func EnsureSeatWorkspaceAndPlan(pol ResolvedSeatPolicy, seatUID, seatGID int, en
 
 	planPath := filepath.Clean(pol.ResolvedPlanFile)
 	if len(pol.Runtime.Command) == 0 {
-		hexHash, exists, err := sha256RegularNoFollow(planPath)
-		if err != nil {
-			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, err.Error(), err)
-		}
-		if !exists {
-			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
-				fmt.Sprintf("no runtime.command set and session plan %s does not exist", planPath), nil)
-		}
-		var checkObj map[string]any
-		if ok, jerr := readJSONFileNoFollow(planPath, 1<<20, &checkObj); jerr != nil || !ok {
-			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
-				fmt.Sprintf("existing session plan %s is not valid JSON", planPath), jerr)
-		}
-		return "sha256:" + hexHash, nil
+		return ValidateExistingSessionPlan(planPath)
 	}
 
 	// Materialize SanctuaryHome/sessions/Execution directories as 0700 seatUID:seatGID.

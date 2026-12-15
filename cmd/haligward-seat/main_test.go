@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -338,5 +340,114 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 		if !strings.Contains(out.String(), "haligward-seat "+cmd) {
 			t.Fatalf("--help missing subcommand %q", cmd)
 		}
+	}
+
+	// 7. P1-6 & P1-7: Legacy zero-secret and create reject seat-config/v2 cleanly (exit 2).
+	for _, sub := range [][]string{
+		{"zero-secret", "--config", cfgPath},
+		{"create", "--config", cfgPath},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(sub, &out, &errBuf); code != 2 {
+			t.Fatalf("%v on v2 config exit=%d want 2 (out=%s err=%s)", sub, code, out.String(), errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), seatprobe.ErrCodeV1V2Mismatch) {
+			t.Fatalf("%v expected %s in stderr, got %q", sub, seatprobe.ErrCodeV1V2Mismatch, errBuf.String())
+		}
+	}
+
+	// 8. P1-7: sync-bins on v2 enforces RequireDestOnly / unpinned_shared_bin (exit 2).
+	emptyDest := filepath.Join(tmp, "empty-dest")
+	if err := os.MkdirAll(emptyDest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sync-bins", "--config", cfgPath, "--dest", emptyDest, "--json"}, &out, &errBuf); code != 2 {
+		t.Fatalf("sync-bins v2 empty dest exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "cannot stage unpinned binary") || !strings.Contains(out.String(), `"ok": false`) {
+		t.Fatalf("sync-bins v2 expected unpinned refusal in JSON, got out=%q err=%q", out.String(), errBuf.String())
+	}
+
+	// 9. P1-4: sanctuary start (non-dry-run) preserves typed exit 2 on sun_path > 100B!
+	longSockCfgPath := filepath.Join(tmp, "v2-longsock.json")
+	longSock := "/opt/haligward/r/" + strings.Repeat("a", 85) + ".sock"
+	longRaw := strings.Replace(raw, `"command": ["/opt/haligward/bin/haligward", "status"]`,
+		`"socket": "`+longSock+`", "command": ["/opt/haligward/bin/haligward", "status"]`, 1)
+	if err := os.WriteFile(longSockCfgPath, []byte(longRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sanctuary", "start", "--config", longSockCfgPath}, &out, &errBuf); code != 2 {
+		t.Fatalf("sanctuary start >100B socket exit=%d want 2 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), seatprobe.ErrCodeUnixSocketPathTooLong) {
+		t.Fatalf("sanctuary start expected %s, got %q", seatprobe.ErrCodeUnixSocketPathTooLong, errBuf.String())
+	}
+
+	// 10. P1-16 & P2-1: Registered-seat v2 dispatch (without --config) for verify & sanctuary start,
+	//     PLUS CLI JSON exit 1 (verify runtime failure) and exit 3 (apply awaiting_dependency).
+	regDir := filepath.Join(tmp, "seats")
+	if err := os.MkdirAll(regDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "clidemo.json"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// sanctuary start --seat clidemo --registry-dir <regDir> --dry-run --json -> v2 /.sanctuary + /sanctuary/host.sock!
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"sanctuary", "start", "--seat", "clidemo", "--registry-dir", regDir, "--dry-run", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("sanctuary start registered v2 exit=%d want 0 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var regSanc seatprobe.SanctuaryStartResult
+	if err := json.Unmarshal(out.Bytes(), &regSanc); err != nil || !strings.HasSuffix(regSanc.Socket, "/sanctuary/host.sock") || !strings.HasSuffix(regSanc.SanctuaryHome, "/.sanctuary") {
+		t.Fatalf("expected registered v2 sanctuary defaults, err=%v res=%+v raw=%s", err, regSanc, out.String())
+	}
+
+	// verify --seat clidemo --registry-dir <regDir> --json -> dispatches to v2 VerifySeat (exit 1 on missing OS user, version=seat-config/v2)!
+	if os.Geteuid() != 0 {
+		out.Reset()
+		errBuf.Reset()
+		code := run([]string{"verify", "--seat", "clidemo", "--registry-dir", regDir, "--json"}, &out, &errBuf)
+		if code != 1 {
+			t.Fatalf("verify registered v2 missing user exit=%d want 1 (out=%s err=%s)", code, out.String(), errBuf.String())
+		}
+		var vRep seatprobe.VerifySeatReport
+		if err := json.Unmarshal(out.Bytes(), &vRep); err != nil || vRep.OK || vRep.Version != seatprobe.SeatConfigSchemaVersionV2 {
+			t.Fatalf("expected v2 VerifySeatReport JSON on exit 1, err=%v rep=%+v raw=%s", err, vRep, out.String())
+		}
+	}
+
+	// CLI exit 3 (WaitingError) and exit 1 (runtime failure) JSON envelopes via runApply seam.
+	origApply := applySeatV2Func
+	t.Cleanup(func() { applySeatV2Func = origApply })
+	applySeatV2Func = func(context.Context, seatprobe.ApplyOptions) (seatprobe.ApplyReport, error) {
+		we := &seatprobe.WaitingError{Code: seatprobe.ErrCodeAwaitingDependency, Status: "awaiting_dependency", Seat: "clidemo", Detail: "socket absent"}
+		return seatprobe.ApplyReport{OK: false, Seat: "clidemo", Status: "awaiting_dependency", Error: we.Error()}, we
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"apply", "--config", cfgPath, "--json"}, &out, &errBuf); code != 3 {
+		t.Fatalf("apply waiting exit=%d want 3 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var waitRep seatprobe.ApplyReport
+	if err := json.Unmarshal(out.Bytes(), &waitRep); err != nil || waitRep.OK || waitRep.Status != "awaiting_dependency" {
+		t.Fatalf("invalid exit 3 apply JSON: err=%v rep=%+v", err, waitRep)
+	}
+	applySeatV2Func = func(context.Context, seatprobe.ApplyOptions) (seatprobe.ApplyReport, error) {
+		return seatprobe.ApplyReport{OK: false, Seat: "clidemo", Status: "failed", Error: "runtime boom"}, errors.New("runtime boom")
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"apply", "--config", cfgPath, "--json"}, &out, &errBuf); code != 1 {
+		t.Fatalf("apply runtime err exit=%d want 1 (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var failRep seatprobe.ApplyReport
+	if err := json.Unmarshal(out.Bytes(), &failRep); err != nil || failRep.OK || failRep.Status != "failed" {
+		t.Fatalf("invalid exit 1 apply JSON: err=%v rep=%+v", err, failRep)
 	}
 }

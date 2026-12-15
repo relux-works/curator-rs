@@ -400,21 +400,10 @@ func ensureSeatTmpDir(home string, uid, gid uint32) error {
 	return checkNode(filepath.Join(home, ".tmp"), os.ModeDir, uid, 0077, false)
 }
 
-func effectiveClaimsDir(registryDir, claimsDir string) string {
-	if strings.TrimSpace(claimsDir) != "" {
-		return filepath.Clean(claimsDir)
-	}
-	regDir := fallback(registryDir, DefaultRegistryDir)
-	if regDir == DefaultRegistryDir {
-		return DefaultClaimsDir
-	}
-	return filepath.Join(filepath.Dir(regDir), "claims")
-}
-
 func seatResolvedUnixPolicy(cfg SeatConfig, registryDir, claimsDir string, a manifestAccess) (ResolvedSeatPolicy, error) {
 	dirs := DefaultEffectiveDirs(EffectiveDirs{
 		RegistryDir: fallback(registryDir, DefaultRegistryDir),
-		ClaimsDir:   effectiveClaimsDir(registryDir, claimsDir),
+		ClaimsDir:   claimsDir,
 	})
 	pol, err := resolveSeatPolicy(cfg, dirs, nil)
 	if err != nil {
@@ -1595,16 +1584,62 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	if string(raw) != plan.Rules {
 		return fail(fmt.Errorf("seatprobe: Seatbelt profile %s drifted from authorized policy for seat %q (run: sudo haligward-seat down %s && sudo haligward-seat up %s)", profilePath, seat, seat, seat))
 	}
+	proxyEnvSlice := seatProxyEnv(cfg, listenAddr)
+	if cfg.IsV2() {
+		if v2Env, verr := resolveV2EnvFromReadyFile(resPol, allowedOperatorUID, int(seatUID)); verr == nil && len(v2Env) > 0 {
+			proxyEnvSlice = formatSortedEnvMap(v2Env)
+		} else if verr != nil {
+			return fail(fmt.Errorf("seatprobe: resolving unified v2 admission environment for %q: %w", seat, verr))
+		}
+	}
 	return &SeatSandboxAdmission{
 		ProfilePath:   profilePath,
 		ProfileSHA256: rawSHA,
-		ProxyEnv:      seatProxyEnv(cfg, listenAddr),
+		ProxyEnv:      proxyEnvSlice,
 		seat:          seat,
 		seatUID:       seatUID,
 		lockDir:       lockDir,
 		euid:          euid,
 		lock:          admitLock,
 	}, nil
+}
+
+func formatSortedEnvMap(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+m[k])
+	}
+	return out
+}
+
+func resolveV2EnvFromReadyFile(pol ResolvedSeatPolicy, allowedOperatorUID, seatUID int) (map[string]string, error) {
+	opUID := allowedOperatorUID
+	if opUID <= 0 {
+		if u, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SUDO_UID"))); err == nil && u >= MinSeatUID {
+			opUID = u
+		} else if pol.Config.Proxy != nil && pol.Config.Proxy.OperatorUser != "" {
+			if acct := defaultLookupUser(pol.Config.Proxy.OperatorUser); acct.Exists {
+				opUID = acct.UID
+			}
+		}
+	}
+	receipt, err := readProxyReadyReceipt(pol.Runtime.ProxyReadyFile, opUID, seatUID)
+	if err != nil {
+		return nil, err
+	}
+	profileEnv := make(map[string]map[string]string, len(receipt.Profiles))
+	for name, prof := range receipt.Profiles {
+		if len(prof.SeatEnv) > 0 {
+			profileEnv[name] = prof.SeatEnv
+		}
+	}
+	seatProxyDir := filepath.Join(pol.Config.Home, seatProxyArtifactsRelDir)
+	return ResolveSeatEnvV2(pol, seatProxyDir, receipt.CapabilityEnv, profileEnv)
 }
 
 func liveSeatPIDs(hostPID, runnerPID int) []int {
@@ -2391,6 +2426,22 @@ func (e seatEngine) purgeLegacyPF(ctx context.Context, seat, anchor, tokenDir st
 	return nil
 }
 
+func verifyStandaloneManifestPreimage(m registeredManifest, op string) error {
+	if m.path == "" || m.sourceSHA256 == "" {
+		return newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+			fmt.Sprintf("standalone config preimage missing during %s", op), nil)
+	}
+	postRaw, rerr := os.ReadFile(m.path)
+	if rerr != nil {
+		return rerr
+	}
+	if sha256Hex(string(postRaw)) != m.sourceSHA256 {
+		return newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+			fmt.Sprintf("standalone config %s changed concurrently during %s", m.path, op), nil)
+	}
+	return nil
+}
+
 func (e seatEngine) up(ctx context.Context, m registeredManifest, o SeatUpOptions, r *SeatUpResult) error {
 	if o.DryRun {
 		return e.upLocked(ctx, m, o, nil, r)
@@ -2409,8 +2460,8 @@ func (e seatEngine) up(ctx context.Context, m registeredManifest, o SeatUpOption
 	}
 	defer lifeLock.Close()
 
-	// Post-lock authoritative manifest re-read so concurrent register/apply updates
-	// cannot race with pre-lock resolution (HW-SEAT2-007).
+	// Post-lock authoritative manifest verification for BOTH registered and standalone
+	// targets so concurrent edits cannot race with pre-lock resolution (HW-SEAT2-007).
 	if o.ConfigPath == "" {
 		regDir := fallback(o.RegistryDir, DefaultRegistryDir)
 		reloaded, rerr := resolveTargetManifests(m.cfg.Seat, false, "", regDir, o.SharedBinDir, e.manifestAccess)
@@ -2418,13 +2469,18 @@ func (e seatEngine) up(ctx context.Context, m registeredManifest, o SeatUpOption
 			return rerr
 		}
 		m = reloaded[0]
+	} else {
+		if err := verifyStandaloneManifestPreimage(m, "up"); err != nil {
+			return err
+		}
 	}
 	return e.upLocked(ctx, m, o, lifeLock, r)
 }
 
 func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUpOptions, lifeLock *seatLifecycleLock, r *SeatUpResult) error {
 	cfg, rt := m.cfg, *m.cfg.Runtime
-	if claim, cexists, cerr := readPendingClaim(effectiveClaimsDir(o.RegistryDir, o.ClaimsDir), cfg.Seat); cerr != nil {
+	effDirs := DefaultEffectiveDirs(EffectiveDirs{RegistryDir: o.RegistryDir, ClaimsDir: o.ClaimsDir})
+	if claim, cexists, cerr := readPendingClaim(effDirs.ClaimsDir, cfg.Seat); cerr != nil {
 		return cerr
 	} else if cexists && claim.PendingRetirement {
 		return newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
@@ -2529,8 +2585,16 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		Status:    "planned",
 	}
 	r.Sanctuary = SanctuaryCheckResult{Socket: rt.Socket, Execution: rt.Execution}
+	resolvedEnv := o.ResolvedEnv
+	if cfg.IsV2() && len(resolvedEnv) == 0 && !o.DryRun {
+		if v2Env, verr := resolveV2EnvFromReadyFile(resPol, allowedOpUID, int(cred.UID)); verr == nil {
+			resolvedEnv = v2Env
+		} else {
+			return fmt.Errorf("resolving unified v2 launch environment: %w", verr)
+		}
+	}
 	validateSpec := sandboxValidateSpec(cred, profilePath)
-	start := sandboxStartSpecWithResolvedEnv(cfg, cred, profilePath, r.Proxy.ListenAddr, rp, o.ResolvedEnv)
+	start := sandboxStartSpecWithResolvedEnv(cfg, cred, profilePath, r.Proxy.ListenAddr, rp, resolvedEnv)
 	if o.DryRun {
 		r.Steps = append(r.Steps, LifecycleStep{Name: "sandbox_profile", Status: "planned", Detail: profilePath})
 		if _, err = e.step(ctx, &r.Steps, "sandbox_validate", validateSpec, true); err != nil {
@@ -2552,14 +2616,16 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	}
 	defer sbDir.Close()
 
-	if err = hardenSharedRunDirSticky(DefaultRunDir); err != nil {
-		return fmt.Errorf("hardening sticky bit on %s: %w", DefaultRunDir, err)
+	if isUnderDir(rt.Socket, DefaultRunDir) || isUnderDir(rt.ProxyReadyFile, DefaultRunDir) {
+		if err = hardenSharedRunDirSticky(DefaultRunDir); err != nil {
+			return fmt.Errorf("hardening sticky bit on %s: %w", DefaultRunDir, err)
+		}
 	}
 	if err = ensureSeatTmpDir(cfg.Home, cred.UID, cred.GID); err != nil {
 		return err
 	}
 	// Refresh start spec now that <seatHome>/.tmp is provisioned so TMPDIR points inside seatHome.
-	start = sandboxStartSpecWithResolvedEnv(cfg, cred, profilePath, r.Proxy.ListenAddr, rp, o.ResolvedEnv)
+	start = sandboxStartSpecWithResolvedEnv(cfg, cred, profilePath, r.Proxy.ListenAddr, rp, resolvedEnv)
 
 	publishedProfile := false
 	launchedNew := false
@@ -2827,9 +2893,15 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		}
 	}
 	if activeState != nil && !o.SkipVerifyPromote {
-		activeState.Verified = true
-		if werr := writeSeatLaunchState(lifeLock.dir, *activeState); werr != nil {
-			return rollbackNew(werr)
+		// On seat-config/v2, bind Verified=true strictly to successful extended
+		// verification (VerifyLockedHook) AND matching ActiveGenerationDigest so
+		// standalone SeatUp cannot promote an unverified v2 generation (HW-SEAT2-007).
+		canPromote := !cfg.IsV2() || (o.VerifyLockedHook != nil && o.ActiveGenerationDigest != "" && activeState.ActiveGenerationDigest == o.ActiveGenerationDigest)
+		if canPromote {
+			activeState.Verified = true
+			if werr := writeSeatLaunchState(lifeLock.dir, *activeState); werr != nil {
+				return rollbackNew(werr)
+			}
 		}
 	}
 	return nil
@@ -2950,10 +3022,17 @@ func (e seatEngine) down(ctx context.Context, m registeredManifest, o SeatDownOp
 	}
 	defer lifeLock.Close()
 
+	// Post-lock authoritative manifest verification for BOTH registered and standalone targets (HW-SEAT2-007).
 	if o.ConfigPath == "" {
 		regDir := fallback(o.RegistryDir, DefaultRegistryDir)
-		if reloaded, rerr := resolveTargetManifests(m.cfg.Seat, false, "", regDir, o.SharedBinDir, e.manifestAccess); rerr == nil {
-			m = reloaded[0]
+		reloaded, rerr := resolveTargetManifests(m.cfg.Seat, false, "", regDir, o.SharedBinDir, e.manifestAccess)
+		if rerr != nil {
+			return rerr
+		}
+		m = reloaded[0]
+	} else {
+		if err := verifyStandaloneManifestPreimage(m, "down"); err != nil {
+			return err
 		}
 	}
 	return e.downLocked(ctx, m, o, lifeLock, r)

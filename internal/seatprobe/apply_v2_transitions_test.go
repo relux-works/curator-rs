@@ -81,10 +81,41 @@ func TestApplyOrchestratorTransitionsAndRecovery(t *testing.T) {
 		t.Fatal("expected pending claim cleared after active convergence")
 	}
 
+	// 5b. Non-root v1 RegisterSeats MUST ALSO refuse against an already-published v2 manifest (P2-2 / R1:13)!
+	v1AfterPub, _ := RegisterSeats(RegisterOptions{
+		Seat:        env.cfg.Seat,
+		User:        env.cfg.User,
+		Home:        env.cfg.Home,
+		RegistryDir: env.dirs.RegistryDir,
+		ClaimsDir:   env.dirs.ClaimsDir,
+		Runtime:     SeatRuntimeConfig{ProxyPort: 19001},
+		Force:       true,
+		GetEUID:     func() int { return env.opID.UID },
+		Safety:      opts.Safety,
+	})
+	if v1AfterPub.OK || len(v1AfterPub.Seats) != 1 || !strings.Contains(v1AfterPub.Seats[0].Error, ErrCodeV2RequiresRoot) {
+		t.Fatalf("expected non-root v1 register refused by published v2 manifest, got %+v", v1AfterPub)
+	}
+
 	// 6. Re-running identical Apply takes fast-path "unchanged" (zero restart)!
 	rep4, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
 	if err != nil || !rep4.OK || rep4.Status != "unchanged" {
 		t.Fatalf("expected unchanged fast-path, got rep=%+v err=%v", rep4, err)
+	}
+
+	// 6b. Tampering on-disk plan.json breaks unchanged fast-path and forces re-materialization (P1-11 / R1:29)!
+	polOrch, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+	if err := os.WriteFile(polOrch.ResolvedPlanFile, []byte(`{"tampered":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repPlanFix, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+	if err != nil || !repPlanFix.OK || repPlanFix.Status != "applied" {
+		t.Fatalf("expected tampered plan.json to break unchanged fast-path and re-apply, got rep=%+v err=%v", repPlanFix, err)
+	}
+	// Restore unchanged fast-path verification right after re-apply.
+	rep4Again, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+	if err != nil || !rep4Again.OK || rep4Again.Status != "unchanged" {
+		t.Fatalf("expected unchanged fast-path restored after plan repair, got rep=%+v err=%v", rep4Again, err)
 	}
 
 	// 7. Modifying a managed file on disk breaks unchanged fast-path (R1:29) and refuses silent clobber!
@@ -168,6 +199,16 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 	if err != nil || !vrep.OK {
 		t.Fatalf("VerifySeat --live-smoke failed: rep=%+v err=%v", vrep, err)
 	}
+	// Verify skipped negative probes are explicitly marked Skipped=true (P1-17 / HW-SEAT2-008).
+	sawSkipped := false
+	for _, chk := range vrep.Checks {
+		if chk.Name == "negative_seatbelt_probes" && chk.Skipped {
+			sawSkipped = true
+		}
+	}
+	if !sawSkipped {
+		t.Fatalf("expected SkipNegativeProbes to emit explicit Skipped=true check, got %+v", vrep.Checks)
+	}
 
 	// 2. Remove without --confirm fails closed (exit 2).
 	remOpts := RemoveOptions{
@@ -211,10 +252,48 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 	_ = os.WriteFile(policyPath, []byte("{}\n"), 0o600)
 	_ = os.WriteFile(plistPath, []byte("<plist/>\n"), 0o644)
 
-	// Stop mock proxy when bootout runs.
+	// 4a. P0-6 / R1:14: An HTTP 503 reachable listener MUST BE REFUSED by ProxyRemove!
+	opRunner503 := nativeRunner(func(_ context.Context, spec ExecSpec) ExecResult {
+		if filepath.Base(spec.Binary) == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "bootout" {
+			// Simulate proxy still listening and returning HTTP 503 (NOT closed!).
+			env.proxyUp = false
+		}
+		return ExecResult{ExitCode: 0}
+	})
+	_, err = ProxyRemove(ctx, ProxyRemoveOptions{
+		Seat:        env.cfg.Seat,
+		OperationID: rA.OperationID,
+		Confirm:     true,
+		Dirs:        env.dirs,
+		GetEUID:     func() int { return env.opID.UID },
+		LookupUserByID: func(uid int) UserAccount {
+			return UserAccount{Exists: true, Username: env.opID.Username, UID: uid, GID: env.opID.GID, HomeDir: env.opHome}
+		},
+		Runner: opRunner503,
+	})
+	assertSeatErrCode(t, err, ErrCodeProxyNotConverged, 1)
+
+	// 4b. Even if a valid retired.json exists on disk while HTTP 503 listener is still reachable,
+	//     Phase B RemoveSeatV2 MUST STILL REFUSE with awaiting_proxy_retirement (P0-6 / R1:14)!
+	polTD, _ := resolveSeatPolicy(env.cfg, env.dirs, &env.opID)
+	fakeRetRaw, _ := json.Marshal(ProxyRetiredReceipt{
+		SchemaVersion: proxyRetiredSchema,
+		Seat:          env.cfg.Seat,
+		OperationID:   rA.OperationID,
+		OperatorUID:   env.opID.UID,
+		RetiredAt:     time.Now().UTC().Format(time.RFC3339),
+	})
+	_ = os.WriteFile(filepath.Join(filepath.Dir(polTD.Runtime.ProxyReadyFile), "retired.json"), fakeRetRaw, 0o644)
+	_, err = RemoveSeatV2(ctx, remOpts)
+	assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
+	_ = os.Remove(filepath.Join(filepath.Dir(polTD.Runtime.ProxyReadyFile), "retired.json"))
+
+	// 4c. Real TCP close of mock proxy when bootout runs -> ProxyRemove succeeds!
+	_ = os.WriteFile(policyPath, []byte("{}\n"), 0o600)
+	_ = os.WriteFile(plistPath, []byte("<plist/>\n"), 0o644)
 	opRunner := nativeRunner(func(_ context.Context, spec ExecSpec) ExecResult {
 		if filepath.Base(spec.Binary) == "launchctl" && len(spec.Args) > 0 && spec.Args[0] == "bootout" {
-			env.proxyUp = false
+			env.stopProxyListener()
 		}
 		return ExecResult{ExitCode: 0}
 	})
@@ -246,19 +325,28 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 		t.Fatalf("policy.json must be removed by proxy-remove: %v", err)
 	}
 
-	// 5. Even with retired.json present, if proxy /healthz still answers, Phase B MUST STILL refuse (R1:14)!
-	env.proxyUp = true
-	_, err = RemoveSeatV2(ctx, remOpts)
+	// 5. Even with valid retired.json, an injected probe reporting Reachable=true (HTTP 503) MUST refuse Phase B!
+	remOptsReachable := remOpts
+	remOptsReachable.HealthProbe = func(context.Context, uint16) (ProxyHealthProbe, error) {
+		return ProxyHealthProbe{Reachable: true, OK: false, StatusCode: 503}, errors.New("http 503")
+	}
+	_, err = RemoveSeatV2(ctx, remOptsReachable)
 	assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
 
-	// 6. Proxy actually down + valid retired.json -> Phase B finalizes unregistration, leaves shared bins & OS user intact!
-	env.proxyUp = false
+	// 6. Proxy listener closed (confirmed unreachable) + valid retired.json -> Phase B atomically deletes
+	//    registry manifest, pending claim, AND operation record (P1-1), leaving shared bins & OS user intact!
 	rB, err := RemoveSeatV2(ctx, remOpts)
 	if err != nil || !rB.OK || rB.Status != "removed" {
 		t.Fatalf("Remove Phase B failed: rep=%+v err=%v", rB, err)
 	}
-	if _, err := os.Lstat(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected registry manifest deleted in Phase B, err=%v", err)
+	for _, gone := range []string{
+		filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"),
+		claimPath(env.dirs.ClaimsDir, env.cfg.Seat),
+		opRecordPath(env.dirs.OpsDir, env.cfg.Seat),
+	} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s deleted atomically in Phase B, err=%v", gone, err)
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(env.dirs.SharedBinDir, "echo-worker")); err != nil {
 		t.Fatalf("shared binaries must survive single-seat remove: %v", err)
@@ -291,7 +379,7 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 func TestCrashRecoveryTransitionTable14States(t *testing.T) {
 	ctx := context.Background()
 
-	// Row 1b: Oversized serialized manifest fails during pure preflight with zero writes (R1:32).
+	// Row 1b: Oversized serialized manifest fails during pure preflight with ZERO writes (R1:32 / P2-1).
 	t.Run("row_1b_serialized_size_preflight", func(t *testing.T) {
 		env := setupV2TestEnv(t, "bigser")
 		// Add many env allowlist entries to push formatted JSON > 65536B without exceeding raw invalid fields.
@@ -303,9 +391,46 @@ func TestCrashRecoveryTransitionTable14States(t *testing.T) {
 		if len(raw) != 0 {
 			t.Fatal("expected nil bytes on oversized serialized manifest")
 		}
+		// Orchestration-level ApplySeatV2 refusal with ZERO host directory creation!
+		// Compact JSON input fits under 64KiB (Wait: MarshalIndent with 260 entries is ~75KiB, compact Marshal is ~64KiB).
+		// Use compact JSON < 65536B whose indented canonical manifest exceeds 65536B!
+		env2 := setupV2TestEnv(t, "bigser2")
+		for i := 0; i < 235; i++ {
+			env2.cfg.Tooling.EnvAllowlist["VAR_"+strings.Repeat("Y", 20)+"_"+string(rune('A'+i%26))+string(rune('A'+(i/26)%26))] = strings.Repeat("v", 240)
+		}
+		compactRaw, merr := json.Marshal(env2.cfg)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		// Ensure input < MaxRegistryManifestBytes while indented canonical > MaxRegistryManifestBytes!
+		for len(compactRaw) >= MaxRegistryManifestBytes {
+			for k := range env2.cfg.Tooling.EnvAllowlist {
+				delete(env2.cfg.Tooling.EnvAllowlist, k)
+				break
+			}
+			compactRaw, _ = json.Marshal(env2.cfg)
+		}
+		if _, serr := ValidateSerializedManifestSize(env2.cfg); serr == nil {
+			// Add 1-char keys so compact stays <=65536 while indented (+4 spaces + newline per key) crosses 65536!
+			for i := 0; i < 600 && len(compactRaw) < MaxRegistryManifestBytes-20; i++ {
+				env2.cfg.Tooling.EnvAllowlist["K_"+string(rune('A'+i%26))+string(rune('A'+(i/26)%26))+string(rune('A'+(i/676)%26))] = "1"
+				compactRaw, _ = json.Marshal(env2.cfg)
+			}
+		}
+		if err := os.WriteFile(env2.cfgPath, compactRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mockRunning := false
+		_, err = ApplySeatV2(ctx, env2.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeManifestTooLarge, 2)
+		for _, d := range []string{env2.dirs.LockDir, env2.dirs.OpsDir, env2.dirs.ClaimsDir, env2.dirs.RegistryDir} {
+			if _, serr := os.Lstat(d); !errors.Is(serr, os.ErrNotExist) {
+				t.Fatalf("oversized serialized preflight refusal must NOT create %s (err=%v)", d, serr)
+			}
+		}
 	})
 
-	// Row 5b: Unpublished claim cancellation via remove --seat <name> --confirm (R1:28).
+	// Row 5b: Unpublished claim cancellation via remove --seat <name> --confirm (R1:28, P0-6).
 	t.Run("row_5b_cancel_unpublished_claim", func(t *testing.T) {
 		env := setupV2TestEnv(t, "cancelcl")
 		mockRunning := false
@@ -316,6 +441,20 @@ func TestCrashRecoveryTransitionTable14States(t *testing.T) {
 			t.Fatal("expected pending claim present")
 		}
 		applyOpts := env.applyOptions(&mockRunning)
+		// While mock proxy listener is still bound (returning 503), remove MUST refuse (P0-6)!
+		_, err = RemoveSeatV2(ctx, RemoveOptions{
+			Seat:           env.cfg.Seat,
+			Confirm:        true,
+			Dirs:           env.dirs,
+			Runner:         applyOpts.Runner,
+			Safety:         applyOpts.Safety,
+			GetEUID:        applyOpts.GetEUID,
+			LookupUserByID: applyOpts.LookupUserByID,
+		})
+		assertSeatErrCode(t, err, ErrCodeAwaitingProxyRetire, 3)
+
+		// Once proxy listener is truly closed (ECONNREFUSED), unpublished claim cancellation succeeds immediately!
+		env.stopProxyListener()
 		r, err := RemoveSeatV2(ctx, RemoveOptions{
 			Seat:           env.cfg.Seat,
 			Confirm:        true,
@@ -330,6 +469,9 @@ func TestCrashRecoveryTransitionTable14States(t *testing.T) {
 		}
 		if _, ok, _ := readPendingClaim(env.dirs.ClaimsDir, env.cfg.Seat); ok {
 			t.Fatal("expected pending claim removed on cancellation")
+		}
+		if _, ok, _ := readOpRecord(env.dirs.OpsDir, env.cfg.Seat); ok {
+			t.Fatal("expected operation record removed on cancellation")
 		}
 	})
 
@@ -374,14 +516,19 @@ func TestCrashRecoveryTransitionTable14States(t *testing.T) {
 		if rep2.ActiveGenerationDigest == gen1 {
 			t.Fatal("expected ActiveGenerationDigest to change after resource_policy update")
 		}
-		sawDown := false
-		for _, s := range rep2.Steps {
-			if s.Name == "controlled_replacement_down" {
-				sawDown = true
+		downIdx, matIdx, regIdx := -1, -1, -1
+		for i, s := range rep2.Steps {
+			switch s.Name {
+			case "controlled_replacement_down":
+				downIdx = i
+			case "materialize":
+				matIdx = i
+			case "register":
+				regIdx = i
 			}
 		}
-		if !sawDown {
-			t.Fatalf("expected controlled_replacement_down step, got %+v", rep2.Steps)
+		if downIdx < 0 || matIdx < 0 || regIdx < 0 || !(downIdx < matIdx && matIdx < regIdx) {
+			t.Fatalf("expected strict step order controlled_replacement_down(%d) < materialize(%d) < register(%d), got %+v", downIdx, matIdx, regIdx, rep2.Steps)
 		}
 
 		// Row 10b: Verify failure inside upLocked triggers rollbackNew (stops Sanctuary, removes .sb)!

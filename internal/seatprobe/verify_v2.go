@@ -42,9 +42,10 @@ type VerifySeatOptions struct {
 
 // VerifyCheckItem records one structured verification check result.
 type VerifyCheckItem struct {
-	Name   string `json:"name"`
-	Passed bool   `json:"passed"`
-	Detail string `json:"detail,omitempty"`
+	Name    string `json:"name"`
+	Passed  bool   `json:"passed"`
+	Skipped bool   `json:"skipped,omitempty"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 // VerifySeatReport is the structured result of VerifySeat / verifySeatLocked.
@@ -97,6 +98,22 @@ func VerifySeat(ctx context.Context, opts VerifySeatOptions) (VerifySeatReport, 
 
 	var opID OperatorIdentity
 	if cfg.IsV2() {
+		var opRec SeatOperationRecord
+		var hasOpRec bool
+		if euid == 0 {
+			var oerr error
+			opRec, hasOpRec, oerr = readOpRecord(dirs.OpsDir, cfg.Seat)
+			if oerr != nil {
+				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: oerr.Error()}, oerr
+			}
+			if hasOpRec && opRec.Dirs != (EffectiveDirs{}) {
+				reconciled, rerr := reconcileEffectiveDirsOverride(opts.Dirs, opRec.Dirs)
+				if rerr != nil {
+					return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: rerr.Error()}, rerr
+				}
+				dirs = reconciled
+			}
+		}
 		var err error
 		if euid == 0 {
 			opID, err = ResolveOperatorIdentityForRoot(cfg, os.Getenv("SUDO_UID"), fallback(sctx.SudoUser, os.Getenv("SUDO_USER")), sctx.LookupUser, opts.LookupUserByID)
@@ -104,11 +121,17 @@ func VerifySeat(ctx context.Context, opts VerifySeatOptions) (VerifySeatReport, 
 			opID, err = ResolveOperatorIdentityForOperator(cfg, euid, opts.LookupUserByID)
 		}
 		if err != nil {
-			// Fall back to persisted .ops operator identity if available.
-			if opRec, ok, oerr := readOpRecord(dirs.OpsDir, cfg.Seat); oerr == nil && ok {
+			// NEVER swallow custody_violation! Only adopt persisted .ops operator identity
+			// when direct root invocation had no SUDO_UID / proxy.operator_user context.
+			var se *SeatError
+			if errors.As(err, &se) && se.Code == ErrCodeOperatorIdentityReq && hasOpRec {
 				opID = opRec.Operator
 			} else {
 				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: err.Error()}, err
+			}
+		} else if hasOpRec {
+			if rerr := ReconcileOperatorIdentity(opRec.Operator, opID); rerr != nil {
+				return VerifySeatReport{OK: false, Seat: cfg.Seat, Version: cfg.Version, Error: rerr.Error()}, rerr
 			}
 		}
 		sctx.OperatorHome = opID.HomeDir
@@ -282,14 +305,13 @@ func verifySeatCore(
 			if probeFn == nil {
 				probeFn = DefaultProxyHealthProbe
 			}
-			curReceipt := receipt
-			if curReceipt == nil {
-				var cerr error
-				curReceipt, _, cerr = ReadAndVerifyProxyConvergence(ctx, pol, opID, acct.UID, desiredPolicySHA256, probeFn)
-				record("proxy_convergence", cerr, "proxy-ready.json recomputed digests and 3 /healthz headers match")
-			} else {
-				record("proxy_convergence", nil, fmt.Sprintf("instance=%s verified", curReceipt.InstanceID))
+			// Always repeat live receipt + /healthz convergence at the final verification boundary (R1:22).
+			curReceipt, _, cerr := ReadAndVerifyProxyConvergence(ctx, pol, opID, acct.UID, desiredPolicySHA256, probeFn)
+			if cerr == nil && receipt != nil && curReceipt.InstanceID != receipt.InstanceID {
+				cerr = newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+					fmt.Sprintf("proxy instance changed between materialization (%s) and final verify (%s)", receipt.InstanceID, curReceipt.InstanceID), nil)
 			}
+			record("proxy_convergence", cerr, "proxy-ready.json recomputed digests and 3 /healthz headers match")
 			if curReceipt != nil {
 				artErr := VerifySeatProxyArtifacts(cfg.Home, curReceipt.Artifacts, curReceipt.CABundleSHA256)
 				record("seat_proxy_artifacts", artErr, "ca-bundle.pem and dummy macros match proxy receipt")
@@ -376,19 +398,26 @@ func verifySeatCore(
 					if lsRes.ExitCode == 0 {
 						negErrs = append(negErrs, fmt.Errorf("seat unexpectedly listed endpoint parent directory %s under Seatbelt", parent))
 					}
-					statRes := runner.Run(ctx, ExecSpec{
+					// Verify O_SEARCH traversal + S_IFSOCK lookup without parent readdir (cd parent && test -S leaf).
+					travRes := runner.Run(ctx, ExecSpec{
 						Binary:     sandboxExecBinary,
-						Args:       []string{"-f", profilePath, "/usr/bin/stat", canon},
+						Args:       []string{"-f", profilePath, "/bin/sh", "-c", `cd "$1" && test -S "$2"`, "_", parent, filepath.Base(canon)},
 						Credential: cred,
 						Dir:        neutralSeatExecDir,
 						Env:        []string{"PATH=/usr/bin:/bin"},
 					})
-					if statRes.ExitCode != 0 {
-						negErrs = append(negErrs, fmt.Errorf("seat could not traverse/stat declared endpoint %s under Seatbelt: %s", canon, TruncateExcerpt(statRes.Stderr, 200)))
+					if travRes.ExitCode != 0 {
+						negErrs = append(negErrs, fmt.Errorf("seat could not traverse parent via O_SEARCH to declared endpoint %s under Seatbelt: %s", canon, TruncateExcerpt(travRes.Stderr, 200)))
 					}
 				}
 				record("negative_seatbelt_probes", errors.Join(negErrs...), "non-loopback egress denied, endpoint parent readdir denied, endpoint O_SEARCH traversal allowed")
 			}
+		} else {
+			reason := "skipped (requires root on Darwin host)"
+			if opts.SkipNegativeProbes {
+				reason = "skipped (SkipNegativeProbes enabled by test harness)"
+			}
+			rep.Checks = append(rep.Checks, VerifyCheckItem{Name: "negative_seatbelt_probes", Passed: true, Skipped: true, Detail: reason})
 		}
 
 		// Optional generic --live-smoke (proxy /healthz + endpoint AF_UNIX connect).

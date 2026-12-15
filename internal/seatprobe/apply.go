@@ -333,18 +333,27 @@ func defaultVerifyAccountAttrs(ctx context.Context, runner Runner, timeout time.
 		}
 		return strings.TrimSpace(res.Stdout), nil
 	}
+	parseAttrVal := func(out, attr string) string {
+		for _, line := range strings.Split(out, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, attr+":") {
+				return strings.TrimSpace(strings.TrimPrefix(trimmed, attr+":"))
+			}
+		}
+		return strings.TrimSpace(out)
+	}
 	shellOut, err := readAttr("UserShell")
-	if err != nil || !strings.Contains(shellOut, "/usr/bin/false") {
+	if err != nil || parseAttrVal(shellOut, "UserShell") != "/usr/bin/false" {
 		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
 			fmt.Sprintf("seat user %q UserShell must be /usr/bin/false (got %q)", cfg.User, shellOut), err)
 	}
 	hiddenOut, err := readAttr("IsHidden")
-	if err != nil || !strings.Contains(hiddenOut, "1") {
+	if err != nil || parseAttrVal(hiddenOut, "IsHidden") != "1" {
 		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
 			fmt.Sprintf("seat user %q IsHidden must be 1 (got %q)", cfg.User, hiddenOut), err)
 	}
 	passOut, err := readAttr("Password")
-	if err != nil || !strings.Contains(passOut, "*") {
+	if err != nil || parseAttrVal(passOut, "Password") != "*" {
 		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
 			fmt.Sprintf("seat user %q password must be locked (*) (got %q)", cfg.User, passOut), err)
 	}
@@ -421,19 +430,17 @@ func reconcileSeatIdentityV2(
 	}
 	seatsParent := filepath.Dir(cfg.Home)
 	if !isUnderDir(cfg.Home, "/Users") {
-		if err := os.MkdirAll(seatsParent, 0o755); err != nil {
+		if err := ensureOwnedDirNoFollow(seatsParent, 0o755, 0, 0); err != nil {
 			return UserAccount{}, err
 		}
-		_ = os.Chmod(seatsParent, 0o755)
-		if os.Geteuid() == 0 {
-			_ = os.Chown(seatsParent, 0, 0)
-		}
 	}
-	if err := os.MkdirAll(dirs.RunDir, 0o755); err != nil {
+	if err := ensureOwnedDirNoFollow(dirs.RunDir, 0o755, 0, 0); err != nil {
 		return UserAccount{}, err
 	}
 	if os.Geteuid() == 0 && cfg.Group != "" {
-		_ = ensureSharedRunDir(dirs.RunDir, cfg.Group)
+		if err := ensureSharedRunDir(dirs.RunDir, cfg.Group); err != nil {
+			return UserAccount{}, fmt.Errorf("ensuring shared run dir %s: %w", dirs.RunDir, err)
+		}
 	}
 
 	// Check marker / account existence recovery invariant (R1:12).
@@ -533,42 +540,22 @@ func reconcileSeatIdentityV2(
 
 	// Materialize 0700 home, .tmp, workspace, harness dirs, and distinct proxy/sanctuary run dirs.
 	for _, d := range append([]string{cfg.Home, filepath.Join(cfg.Home, ".tmp"), pol.Runtime.Workspace}, mustHarnessDirs(cfg)...) {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		if err := ensureOwnedDirNoFollow(d, 0o700, acct.UID, acct.GID); err != nil {
 			return UserAccount{}, err
-		}
-		if err := os.Chmod(d, 0o700); err != nil {
-			return UserAccount{}, err
-		}
-		if os.Geteuid() == 0 {
-			if err := os.Chown(d, acct.UID, acct.GID); err != nil {
-				return UserAccount{}, err
-			}
 		}
 	}
 	seatRunBase := filepath.Join(dirs.RunDir, cfg.Seat)
 	proxyRunDir := filepath.Dir(pol.Runtime.ProxyReadyFile)
 	sancRunDir := filepath.Dir(pol.Runtime.Socket)
 	socketGID := lookupGroupGID(pol.Runtime.SocketGroup, acct.GID)
-	if err := os.MkdirAll(seatRunBase, 0o755); err != nil {
+	if err := ensureOwnedDirNoFollow(seatRunBase, 0o755, 0, 0); err != nil {
 		return UserAccount{}, err
 	}
-	_ = os.Chmod(seatRunBase, 0o755)
-	if os.Geteuid() == 0 {
-		_ = os.Chown(seatRunBase, 0, 0)
-	}
-	if err := os.MkdirAll(proxyRunDir, 0o750); err != nil {
+	if err := ensureOwnedDirNoFollow(proxyRunDir, 0o750, opID.UID, socketGID); err != nil {
 		return UserAccount{}, err
 	}
-	_ = os.Chmod(proxyRunDir, 0o750)
-	if os.Geteuid() == 0 {
-		_ = os.Chown(proxyRunDir, opID.UID, socketGID)
-	}
-	if err := os.MkdirAll(sancRunDir, 0o770); err != nil {
+	if err := ensureOwnedDirNoFollow(sancRunDir, 0o770, acct.UID, socketGID); err != nil {
 		return UserAccount{}, err
-	}
-	_ = os.Chmod(sancRunDir, 0o770)
-	if os.Geteuid() == 0 {
-		_ = os.Chown(sancRunDir, acct.UID, socketGID)
 	}
 
 	// Publish root-owned 0644 .haligward-seat.json marker LAST (skipping rewrite if valid).
@@ -592,6 +579,53 @@ func reconcileSeatIdentityV2(
 		return UserAccount{}, err
 	}
 	return acct, nil
+}
+
+func ensureOwnedDirNoFollow(path string, mode os.FileMode, uid, gid int) error {
+	clean := filepath.Clean(path)
+	if err := os.MkdirAll(clean, mode); err != nil {
+		return err
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("directory path %s must be a real directory (not a symlink)", clean), nil)
+	}
+	if err := os.Chmod(clean, mode); err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(clean, uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reconcileEffectiveDirsOverride(supplied, persisted EffectiveDirs) (EffectiveDirs, error) {
+	if persisted == (EffectiveDirs{}) {
+		return DefaultEffectiveDirs(supplied), nil
+	}
+	for _, c := range []struct {
+		field, got, want string
+	}{
+		{"registry_dir", supplied.RegistryDir, persisted.RegistryDir},
+		{"sandbox_dir", supplied.SandboxDir, persisted.SandboxDir},
+		{"shared_bin_dir", supplied.SharedBinDir, persisted.SharedBinDir},
+		{"run_dir", supplied.RunDir, persisted.RunDir},
+		{"lock_dir", supplied.LockDir, persisted.LockDir},
+		{"ops_dir", supplied.OpsDir, persisted.OpsDir},
+		{"claims_dir", supplied.ClaimsDir, persisted.ClaimsDir},
+	} {
+		if s := strings.TrimSpace(c.got); s != "" && filepath.Clean(s) != filepath.Clean(c.want) {
+			return EffectiveDirs{}, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
+				fmt.Sprintf("%s override %q disagrees with persisted %q", c.field, s, c.want), nil)
+		}
+	}
+	return persisted, nil
 }
 
 func mustHarnessDirs(cfg SeatConfig) []string {
@@ -756,10 +790,8 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
 	}
 	if len(pol.Runtime.Command) == 0 {
-		if _, exists, perr := sha256RegularNoFollow(pol.ResolvedPlanFile); perr != nil || !exists {
-			return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
-				newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
-					fmt.Sprintf("runtime.command omitted and no existing plan.json at %s", pol.ResolvedPlanFile), perr))
+		if _, perr := ValidateExistingSessionPlan(pol.ResolvedPlanFile); perr != nil {
+			return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, perr)
 		}
 	}
 
@@ -824,10 +856,8 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			return fail(rep, newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
 				fmt.Sprintf("seat %q has pending retirement (operation %s)", pol.Config.Seat, opRec.OperationID), nil))
 		}
-		if opRec.Operator.UID != opID.UID || opRec.Operator.Username != opID.Username || opRec.Operator.HomeDir != opID.HomeDir {
-			return fail(rep, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
-				fmt.Sprintf("operator identity drift: persisted %s (uid=%d) != current %s (uid=%d)",
-					opRec.Operator.Username, opRec.Operator.UID, opID.Username, opID.UID), nil))
+		if err := ReconcileOperatorIdentity(opRec.Operator, opID); err != nil {
+			return fail(rep, err)
 		}
 		if opRec.Dirs != dirs {
 			return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindUsage,
@@ -1010,11 +1040,13 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	prevState, prevStateErr := readSeatLaunchState(lifeLock.dir, pol.Config.Seat)
 
 	// Fast-path unchanged check (R1:29): requires Verified==true, matching ActiveGenerationDigest,
-	// healthy live status, AND verified on-disk managed files + proxy artifacts!
+	// healthy live status, AND verified on-disk managed files + proxy artifacts + plan.json!
 	if !opts.SkipVerify && prevStateErr == nil && prevState.Verified && prevState.ActiveGenerationDigest == desiredDigest {
 		invOK := VerifyManagedInventory(pol.Config.Home, toolingPlan) == nil
 		artOK := VerifySeatProxyArtifacts(pol.Config.Home, receipt.Artifacts, receipt.CABundleSHA256) == nil
-		if invOK && artOK {
+		diskPlanHex, diskPlanExists, diskPlanErr := sha256RegularNoFollow(filepath.Clean(pol.ResolvedPlanFile))
+		planOK := diskPlanErr == nil && diskPlanExists && "sha256:"+diskPlanHex == expectedPlanSHA
+		if invOK && artOK && planOK {
 			regMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
 			var stRes SeatStatusResult
 			stOpts := SeatStatusOptions{
@@ -1028,9 +1060,13 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 				HTTPClient:         opts.HTTPClient,
 			}
 			if stErr := eng.status(ctx, regMan, stOpts, &stRes); stErr == nil && stRes.Proxy.Healthy && stRes.Sanctuary.Alive && stRes.Sandbox.Status == "active" {
-				_ = removePendingClaim(dirs.ClaimsDir, pol.Config.Seat)
+				if cerr := removePendingClaim(dirs.ClaimsDir, pol.Config.Seat); cerr != nil {
+					return fail(rep, cerr)
+				}
 				opRec.LastVerifiedPhase = "active"
-				_ = writeOpRecord(dirs.OpsDir, opRec, true)
+				if oerr := writeOpRecord(dirs.OpsDir, opRec, true); oerr != nil {
+					return fail(rep, oerr)
+				}
 				rep.Status = "unchanged"
 				rep.Steps = append(rep.Steps, LifecycleStep{Name: "unchanged_fast_path", Status: "skipped", Detail: "verified active generation and on-disk files unchanged"})
 				return rep, nil
@@ -1038,42 +1074,8 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		}
 	}
 
-	// Stage 8: Copy public proxy artifacts + post-copy /healthz recheck (closes copy TOCTOU).
-	sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
-	if err := SyncSeatProxyArtifacts(pol.Config.Home, sourceEnvDir, opID.UID, acct.UID, acct.GID, receipt.Artifacts, receipt.CABundleSHA256, true); err != nil {
-		return fail(rep, err)
-	}
-	postProbe, postErr := probeFn(ctx, pol.EffectiveProxyPort)
-	if postErr != nil || !postProbe.OK || postProbe.InstanceID != receipt.InstanceID || postProbe.ArtifactsSHA256 != receipt.ArtifactsSHA256 {
-		return fail(rep, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-			"proxy rotated or became unhealthy during artifact copy; re-run apply", postErr))
-	}
-
-	// Materialize managed skills/AGENTS.md, workspace+plan.json, and .zshenv blocks.
-	toolRes, err := ApplyToolingPlan(pol.Config.Home, acct.UID, acct.GID, toolingPlan, true)
-	if err != nil {
-		return fail(rep, err)
-	}
-	rep.Warnings = append(rep.Warnings, toolRes.Warnings...)
-	if _, err := EnsureSeatWorkspaceAndPlan(pol, acct.UID, acct.GID, resolvedEnv, true); err != nil {
-		return fail(rep, err)
-	}
-	if _, err := UpsertSeatZshenv(pol.Config.Home); err != nil {
-		return fail(rep, err)
-	}
-	if os.Geteuid() == 0 {
-		_ = os.Chown(filepath.Join(pol.Config.Home, ".zshenv"), acct.UID, acct.GID)
-	}
-	if _, err := UpsertSeatZshenvEnv(pol.Config.Home, resolvedEnv, acct.UID, acct.GID, true); err != nil {
-		return fail(rep, err)
-	}
-	opRec.LastVerifiedPhase = "materialized"
-	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
-		return fail(rep, err)
-	}
-	rep.Steps = append(rep.Steps, LifecycleStep{Name: "materialize", Status: "applied", Detail: fmt.Sprintf("written=%d removed=%d", len(toolRes.Written), len(toolRes.Removed))})
-
-	// Stage 9: Controlled replacement if prior generation/crash state exists.
+	// Stage 8: Controlled replacement BEFORE publishing new artifacts/tooling/plan/env
+	// so previous generation is cleanly stopped before mutating seat runtime files (HW-SEAT2-009).
 	if prevStateErr == nil && (prevState.HostPID > 0 || prevState.LaunchAttempted) {
 		prevMan := registeredManifest{cfg: pol.Config, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
 		if loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess); lerr == nil && len(loaded) == 1 {
@@ -1105,6 +1107,43 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		}
 		rep.Steps = append(rep.Steps, LifecycleStep{Name: "controlled_replacement_down", Status: "applied", Detail: "stopped prior generation"})
 	}
+
+	// Stage 9: Copy public proxy artifacts + post-copy /healthz recheck (closes copy TOCTOU),
+	// then materialize managed skills/AGENTS.md, workspace+plan.json, and .zshenv blocks.
+	sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
+	if err := SyncSeatProxyArtifacts(pol.Config.Home, sourceEnvDir, opID.UID, acct.UID, acct.GID, receipt.Artifacts, receipt.CABundleSHA256, true); err != nil {
+		return fail(rep, err)
+	}
+	postProbe, postErr := probeFn(ctx, pol.EffectiveProxyPort)
+	if postErr != nil || !postProbe.OK || postProbe.InstanceID != receipt.InstanceID || postProbe.ArtifactsSHA256 != receipt.ArtifactsSHA256 {
+		return fail(rep, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			"proxy rotated or became unhealthy during artifact copy; re-run apply", postErr))
+	}
+
+	toolRes, err := ApplyToolingPlan(pol.Config.Home, acct.UID, acct.GID, toolingPlan, true)
+	if err != nil {
+		return fail(rep, err)
+	}
+	rep.Warnings = append(rep.Warnings, toolRes.Warnings...)
+	if _, err := EnsureSeatWorkspaceAndPlan(pol, acct.UID, acct.GID, resolvedEnv, true); err != nil {
+		return fail(rep, err)
+	}
+	if _, err := UpsertSeatZshenv(pol.Config.Home); err != nil {
+		return fail(rep, err)
+	}
+	if os.Geteuid() == 0 {
+		if cerr := os.Chown(filepath.Join(pol.Config.Home, ".zshenv"), acct.UID, acct.GID); cerr != nil {
+			return fail(rep, cerr)
+		}
+	}
+	if _, err := UpsertSeatZshenvEnv(pol.Config.Home, resolvedEnv, acct.UID, acct.GID, true); err != nil {
+		return fail(rep, err)
+	}
+	opRec.LastVerifiedPhase = "materialized"
+	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
+		return fail(rep, err)
+	}
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "materialize", Status: "applied", Detail: fmt.Sprintf("written=%d removed=%d", len(toolRes.Written), len(toolRes.Removed))})
 
 	// Stage 10: Register manifest under Level-2 .registry.lock (with readback digest verification).
 	regStatus, regSHA, rerr := registerLocked(ctx, pol, dirs, RegisterOptions{
@@ -1281,6 +1320,14 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if err != nil {
 		return fail(rep, err)
 	}
+	// Enforce single authoritative persisted EffectiveDirs across retirement (R1:11).
+	if hasOpRec && opRec.Dirs != (EffectiveDirs{}) {
+		reconciled, rerr := reconcileEffectiveDirsOverride(opts.Dirs, opRec.Dirs)
+		if rerr != nil {
+			return fail(rep, rerr)
+		}
+		dirs = reconciled
+	}
 	claim, hasClaim, err := readPendingClaim(dirs.ClaimsDir, opts.Seat)
 	if err != nil {
 		return fail(rep, err)
@@ -1290,6 +1337,26 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		regMan = &loaded[0]
 	} else if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
 		return fail(rep, lerr)
+	}
+
+	// Canonical OperatorIdentity reconciliation across retirement (R1:10).
+	sudoUIDEnv := os.Getenv("SUDO_UID")
+	sudoUserEnv := fallback(sctx.SudoUser, os.Getenv("SUDO_USER"))
+	if hasOpRec && (sudoUIDEnv != "" || sudoUserEnv != "" || (regMan != nil && regMan.cfg.IsV2())) {
+		probeCfg := SeatConfig{Seat: opts.Seat, User: opRec.TargetUser}
+		if regMan != nil && regMan.cfg.IsV2() {
+			probeCfg = regMan.cfg
+		}
+		if curOp, rerr := ResolveOperatorIdentityForRoot(probeCfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID); rerr == nil {
+			if err := ReconcileOperatorIdentity(opRec.Operator, curOp); err != nil {
+				return fail(rep, err)
+			}
+		} else {
+			var se *SeatError
+			if errors.As(rerr, &se) && se.Code == ErrCodeCustodyViolation {
+				return fail(rep, rerr)
+			}
+		}
 	}
 
 	// Determine operation ID, operator UID, proxy port, and proxy run dir.
@@ -1321,6 +1388,10 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		}
 	}
 	if hasClaim {
+		if opUID > 0 && claim.OperatorUID > 0 && claim.OperatorUID != opUID {
+			return fail(rep, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("pending claim operator_uid %d disagrees with operation record uid %d", claim.OperatorUID, opUID), nil))
+		}
 		if opUID == 0 {
 			opUID = claim.OperatorUID
 		}
@@ -1344,8 +1415,13 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 			}
 		}
 		if opUID == 0 {
-			if resolvedOp, rerr := ResolveOperatorIdentityForRoot(regMan.cfg, os.Getenv("SUDO_UID"), fallback(sctx.SudoUser, os.Getenv("SUDO_USER")), sctx.LookupUser, opts.LookupUserByID); rerr == nil {
+			if resolvedOp, rerr := ResolveOperatorIdentityForRoot(regMan.cfg, sudoUIDEnv, sudoUserEnv, sctx.LookupUser, opts.LookupUserByID); rerr == nil {
 				opUID = resolvedOp.UID
+			} else {
+				var se *SeatError
+				if errors.As(rerr, &se) && se.Code == ErrCodeCustodyViolation {
+					return fail(rep, rerr)
+				}
 			}
 		}
 	}
@@ -1417,10 +1493,10 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if regMan != nil && regMan.cfg.IsV2() {
 		proxyNeeded = true
 	} else if listenPort > 0 {
-		// Unpublished claim: check if proxy-ready.json exists OR /healthz answers.
+		// Unpublished claim: check if proxy-ready.json exists OR listener is reachable (even 503!).
 		if _, serr := os.Lstat(filepath.Join(proxyRunDir, "proxy-ready.json")); serr == nil {
 			proxyNeeded = true
-		} else if pr, perr := probeFn(ctx, listenPort); perr == nil && pr.OK {
+		} else if pr, perr := probeFn(ctx, listenPort); pr.Reachable || pr.OK || perr == nil {
 			proxyNeeded = true
 		}
 	}
@@ -1428,19 +1504,20 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if proxyNeeded {
 		retiredPath := filepath.Join(proxyRunDir, "retired.json")
 		_, retErr := readProxyRetiredReceipt(retiredPath, opIDStr, opts.Seat, opUID)
-		healthAlive := false
+		listenerReachable := false
 		if listenPort > 0 {
-			if pr, perr := probeFn(ctx, listenPort); perr == nil && pr.OK {
-				healthAlive = true
+			pr, perr := probeFn(ctx, listenPort)
+			if pr.Reachable || pr.OK || perr == nil {
+				listenerReachable = true
 			}
 		}
-		if retErr != nil || healthAlive {
+		if retErr != nil || listenerReachable {
 			detail := "operator proxy retirement receipt missing or invalid"
 			if retErr != nil {
 				detail = retErr.Error()
 			}
-			if healthAlive {
-				detail = fmt.Sprintf("proxy on 127.0.0.1:%d is still answering /healthz", listenPort)
+			if listenerReachable {
+				detail = fmt.Sprintf("proxy listener on 127.0.0.1:%d is still reachable (R1:14 requires confirmed unreachability)", listenPort)
 			}
 			we := &WaitingError{
 				Code:        ErrCodeAwaitingProxyRetire,
@@ -1455,12 +1532,10 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		rep.Steps = append(rep.Steps, LifecycleStep{Name: "verify_proxy_retired", Status: "applied", Detail: retiredPath})
 	}
 
-	// Phase B: Finalize unregistration under Level-2 .registry.lock & clear claim/ops.
-	if err := unregisterLocked(ctx, opts.Seat, dirs, a); err != nil {
+	// Phase B: Finalize unregistration + claim + operation record cleanup atomically under Level-2 .registry.lock (HW-SEAT2-008).
+	if err := finalizeRetirementLocked(ctx, opts.Seat, dirs, a); err != nil {
 		return fail(rep, err)
 	}
-	_ = removePendingClaim(dirs.ClaimsDir, opts.Seat)
-	_ = removeOpRecord(dirs.OpsDir, opts.Seat)
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "unregister_and_cleanup", Status: "applied", Detail: "manifest, claim, and operation record removed; /opt/haligward/bin and OS user preserved"})
 	rep.Status = "removed"
 	return rep, nil

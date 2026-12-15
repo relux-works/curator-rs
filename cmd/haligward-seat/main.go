@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -238,6 +239,10 @@ func runZeroSecret(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if cfg.IsV2() {
+		_, _ = fmt.Fprintln(stderr, "v1_v2_field_mismatch: zero-secret is a legacy seat-config/v1 command; use `sudo haligward-seat apply --config ...` for seat-config/v2")
+		return 2
+	}
 	if strings.TrimSpace(pubKey) == "" && strings.TrimSpace(pubKeyFile) != "" {
 		raw, rerr := os.ReadFile(strings.TrimSpace(pubKeyFile))
 		if rerr != nil {
@@ -352,6 +357,10 @@ func runProvision(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if cfg.IsV2() {
+		_, _ = fmt.Fprintln(stderr, "v1_v2_field_mismatch: create/provision is for seat-config/v1; use `sudo haligward-seat apply --config ...` for seat-config/v2")
+		return 2
+	}
 	ctx := context.Background()
 	rep, err := seatprobe.Provision(ctx, seatprobe.ProvisionOptions{
 		Config:             cfg,
@@ -435,6 +444,16 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(stderr, "haligward-seat: verify accepts flags only")
 		return 2
+	}
+	if strings.TrimSpace(configPath) == "" && strings.TrimSpace(seat) != "" {
+		regDir := strings.TrimSpace(registryDir)
+		if regDir == "" {
+			regDir = seatprobe.DefaultRegistryDir
+		}
+		cand := filepath.Join(regDir, strings.TrimSpace(seat)+".json")
+		if _, serr := os.Stat(cand); serr == nil {
+			configPath = cand
+		}
 	}
 	cfg, err := loadAndMergeSeatConfig(fs, configPath, seat, user, home, "", "", "", true, "")
 	if err != nil {
@@ -549,6 +568,7 @@ func runSyncBins(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var harnesses []string
+	var syncOpts seatprobe.SyncBinsOptions
 	if strings.TrimSpace(configPath) != "" {
 		loaded, err := seatprobe.LoadSeatConfig(strings.TrimSpace(configPath))
 		if err != nil {
@@ -556,15 +576,22 @@ func runSyncBins(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		harnesses = loaded.Harnesses
+		if loaded.IsV2() {
+			syncOpts.RequireDestOnly = true
+			syncOpts.LockDir = seatprobe.DefaultLockDir
+			if loaded.Tooling != nil {
+				syncOpts.RequiredBins = loaded.Tooling.SharedBins
+				syncOpts.ApprovedPlatformDigests = loaded.Tooling.ApprovedPlatformDigests
+			}
+		}
 	}
 	if strings.TrimSpace(harnessesCSV) != "" {
 		harnesses = splitCSV(harnessesCSV)
 	}
-	rep, err := seatprobe.SyncBins(seatprobe.SyncBinsOptions{
-		Harnesses: harnesses,
-		DestDir:   destDir,
-		Apply:     apply,
-	})
+	syncOpts.Harnesses = harnesses
+	syncOpts.DestDir = destDir
+	syncOpts.Apply = apply
+	rep, err := seatprobe.SyncBins(syncOpts)
 	if err != nil {
 		if len(rep.Items) > 0 {
 			if jsonOut {
@@ -572,13 +599,10 @@ func runSyncBins(args []string, stdout, stderr io.Writer) int {
 			} else {
 				_, _ = fmt.Fprint(stdout, seatprobe.RenderSyncBinsReport(rep))
 			}
-			return 1
+			return seatprobe.ExitCodeForError(err)
 		}
 		_, _ = fmt.Fprintln(stderr, err)
-		if apply {
-			return 1
-		}
-		return 2
+		return seatprobe.ExitCodeForError(err)
 	}
 	if jsonOut {
 		return writeJSON(stdout, stderr, rep)
@@ -706,6 +730,16 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "haligward-seat: sanctuary accepts flags only")
 		return 2
 	}
+	if strings.TrimSpace(configPath) == "" && strings.TrimSpace(seat) != "" {
+		regDir := strings.TrimSpace(registryDir)
+		if regDir == "" {
+			regDir = seatprobe.DefaultRegistryDir
+		}
+		cand := filepath.Join(regDir, strings.TrimSpace(seat)+".json")
+		if _, serr := os.Stat(cand); serr == nil {
+			configPath = cand
+		}
+	}
 	cfg, err := loadAndMergeSeatConfig(fs, configPath, seat, user, home, "", "", "", true, "")
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
@@ -759,15 +793,16 @@ func runSanctuary(args []string, stdout, stderr io.Writer) int {
 			Progress:         progress,
 		})
 		if serr != nil {
+			code := seatprobe.ExitCodeForError(serr)
+			if code == 1 && !errors.Is(serr, seatprobe.ErrSeatUserNotFound) && dryRun {
+				code = 2
+			}
 			if res.Execution != "" && jsonOut {
 				_ = writeJSON(stdout, stderr, res)
-				return 1
+				return code
 			}
 			_, _ = fmt.Fprintln(stderr, serr)
-			if errors.Is(serr, seatprobe.ErrSeatUserNotFound) || !dryRun {
-				return 1
-			}
-			return 2
+			return code
 		}
 		if jsonOut {
 			return writeJSON(stdout, stderr, res)

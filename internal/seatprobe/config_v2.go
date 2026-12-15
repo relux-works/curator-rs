@@ -1039,7 +1039,25 @@ func ResolveOperatorIdentityForRoot(cfg SeatConfig, sudoUIDEnv, sudoUserEnv stri
 	}, nil
 }
 
+// ReconcileOperatorIdentity verifies that all canonical operator identity fields
+// match across apply, resume, verify, and retirement (R1:10).
+func ReconcileOperatorIdentity(persisted, current OperatorIdentity) error {
+	if persisted.Username != current.Username ||
+		persisted.UID != current.UID ||
+		persisted.GID != current.GID ||
+		filepath.Clean(persisted.HomeDir) != filepath.Clean(current.HomeDir) ||
+		persisted.LaunchDomain != current.LaunchDomain {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("operator identity drift: persisted %s (uid=%d gid=%d home=%s domain=%s) != current %s (uid=%d gid=%d home=%s domain=%s)",
+				persisted.Username, persisted.UID, persisted.GID, persisted.HomeDir, persisted.LaunchDomain,
+				current.Username, current.UID, current.GID, current.HomeDir, current.LaunchDomain), nil)
+	}
+	return nil
+}
+
 // DefaultEffectiveDirs fills omitted directory overrides with canonical defaults.
+// When RegistryDir is overridden without an explicit ClaimsDir, ClaimsDir defaults
+// to <filepath.Dir(RegistryDir)>/claims across ALL consumers (Apply, Register, Up, ProxyApply).
 func DefaultEffectiveDirs(dirs EffectiveDirs) EffectiveDirs {
 	cleanOr := func(v, def string) string {
 		if s := strings.TrimSpace(v); s != "" {
@@ -1047,14 +1065,19 @@ func DefaultEffectiveDirs(dirs EffectiveDirs) EffectiveDirs {
 		}
 		return def
 	}
+	regDir := cleanOr(dirs.RegistryDir, DefaultRegistryDir)
+	claimsDefault := DefaultClaimsDir
+	if regDir != DefaultRegistryDir {
+		claimsDefault = filepath.Join(filepath.Dir(regDir), "claims")
+	}
 	return EffectiveDirs{
-		RegistryDir:  cleanOr(dirs.RegistryDir, DefaultRegistryDir),
+		RegistryDir:  regDir,
 		SandboxDir:   cleanOr(dirs.SandboxDir, DefaultSandboxDir),
 		SharedBinDir: cleanOr(dirs.SharedBinDir, SharedBinDir),
 		RunDir:       cleanOr(dirs.RunDir, DefaultRunDir),
 		LockDir:      cleanOr(dirs.LockDir, DefaultLockDir),
 		OpsDir:       cleanOr(dirs.OpsDir, DefaultOpsDir),
-		ClaimsDir:    cleanOr(dirs.ClaimsDir, DefaultClaimsDir),
+		ClaimsDir:    cleanOr(dirs.ClaimsDir, claimsDefault),
 	}
 }
 
@@ -1127,13 +1150,15 @@ func checkNoSymlinkAncestors(target string) error {
 // resolveSeatPolicy builds the single authoritative version-aware policy for cfg.
 func resolveSeatPolicy(cfg SeatConfig, dirs EffectiveDirs, opID *OperatorIdentity) (ResolvedSeatPolicy, error) {
 	cfg = cfg.WithDefaults()
+	explicitBinOverride := strings.TrimSpace(dirs.SharedBinDir)
 	dirs = DefaultEffectiveDirs(dirs)
 	rp, err := ValidateResourcePolicy(cfg.ResourcePolicy)
 	if err != nil {
 		return ResolvedSeatPolicy{}, newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, err.Error(), err)
 	}
 	if !cfg.IsV2() {
-		rt := resolveRuntimeDefaults(cfg, dirs.SharedBinDir)
+		// Preserve v1 manifest's own runtime.shared_bin_dir unless caller passed an explicit override.
+		rt := resolveRuntimeDefaults(cfg, explicitBinOverride)
 		cfg.Runtime = &rt
 		rawDirs := collectV1UnixSocketDirs(cfg, rt)
 		canonDirs := make([]string, 0, len(rawDirs))
@@ -1186,13 +1211,21 @@ func resolveSeatPolicy(cfg SeatConfig, dirs EffectiveDirs, opID *OperatorIdentit
 	rt.Socket = fallback(rt.Socket, filepath.Join(dirs.RunDir, cfg.Seat, "sanctuary", "host.sock"))
 	rt.SocketGroup = fallback(rt.SocketGroup, fallback(cfg.Group, DefaultIPCGroup))
 	rt.SocketMode = fallback(rt.SocketMode, "0660")
-	rt.SharedBinDir = fallback(rt.SharedBinDir, dirs.SharedBinDir)
-	defaultPlan := filepath.Join(rt.SanctuaryHome, "sessions", rt.Execution, "plan.json")
-	if len(rt.Command) > 0 && rt.PlanFile != "" && filepath.Clean(rt.PlanFile) != defaultPlan {
-		return ResolvedSeatPolicy{}, newSeatError(ErrCodeConflictingPlanConfig, ErrorKindUsage,
-			fmt.Sprintf("runtime.plan_file %q conflicts with generated plan path %q when runtime.command is set", rt.PlanFile, defaultPlan), nil)
+	// Single authoritative SharedBinDir from EffectiveDirs on v2 (R1:11).
+	if rt.SharedBinDir != "" && filepath.Clean(rt.SharedBinDir) != dirs.SharedBinDir && explicitBinOverride != "" {
+		rt.SharedBinDir = dirs.SharedBinDir
+	} else {
+		rt.SharedBinDir = fallback(rt.SharedBinDir, dirs.SharedBinDir)
 	}
-	rt.PlanFile = fallback(rt.PlanFile, defaultPlan)
+	if rt.SharedBinDir != dirs.SharedBinDir && explicitBinOverride == "" && dirs.SharedBinDir != SharedBinDir {
+		rt.SharedBinDir = dirs.SharedBinDir
+	}
+	defaultPlan := filepath.Join(rt.SanctuaryHome, "sessions", rt.Execution, "plan.json")
+	if rt.PlanFile != "" && filepath.Clean(rt.PlanFile) != defaultPlan {
+		return ResolvedSeatPolicy{}, newSeatError(ErrCodeConflictingPlanConfig, ErrorKindUsage,
+			fmt.Sprintf("runtime.plan_file %q conflicts with canonical v2 plan path %q", rt.PlanFile, defaultPlan), nil)
+	}
+	rt.PlanFile = defaultPlan
 	rt.Adapter = fallback(rt.Adapter, "json-fixture")
 	rt.Mode = fallback(rt.Mode, "headless")
 	cfg.Runtime = &rt
@@ -1392,6 +1425,31 @@ type SeatEnvBinding struct {
 	Source string
 }
 
+// rebaseProxyArtifactPath rewrites any path inside <proxyDir>/env or <proxyDir>
+// into seatProxyDir while preserving nested relative subpaths (e.g. codex or codex/auth.json).
+func rebaseProxyArtifactPath(val, reservedProxyDir, seatProxyDir string) string {
+	if val == "" || !filepath.IsAbs(val) || reservedProxyDir == "" {
+		return val
+	}
+	canonVal := canonicalizeDarwinPrefix(filepath.Clean(val))
+	canonProxy := canonicalizeDarwinPrefix(filepath.Clean(reservedProxyDir))
+	canonEnv := filepath.Join(canonProxy, "env")
+	if strings.EqualFold(canonVal, canonEnv) {
+		return filepath.Clean(seatProxyDir)
+	}
+	if isUnderDirCaseInsensitive(canonVal, canonEnv) {
+		if rel, err := filepath.Rel(canonEnv, canonVal); err == nil && filepath.IsLocal(rel) {
+			return filepath.Join(filepath.Clean(seatProxyDir), rel)
+		}
+	}
+	if isUnderDirCaseInsensitive(canonVal, canonProxy) {
+		if rel, err := filepath.Rel(canonProxy, canonVal); err == nil && filepath.IsLocal(rel) {
+			return filepath.Join(filepath.Clean(seatProxyDir), rel)
+		}
+	}
+	return val
+}
+
 // ResolveSeatEnvV2 builds the single authoritative non-secret environment map for
 // a v2 seat, rebasing proxy CA and dummy artifact paths to seatProxyDir (<home>/.haligward-proxy).
 // Validates the complete derived slice BEFORE map collapse so collisions fail closed (R1:27).
@@ -1403,23 +1461,34 @@ func ResolveSeatEnvV2(pol ResolvedSeatPolicy, seatProxyDir string, readyCapEnv m
 		"HTTPS_PROXY":                      proxyURL,
 		"ALL_PROXY":                        proxyURL,
 		"NO_PROXY":                         "localhost,127.0.0.1,::1",
+		"http_proxy":                       proxyURL,
+		"https_proxy":                      proxyURL,
+		"all_proxy":                        proxyURL,
+		"no_proxy":                         "localhost,127.0.0.1,::1",
 		"SSL_CERT_FILE":                    caPath,
 		"NODE_EXTRA_CA_CERTS":              caPath,
 		"REQUESTS_CA_BUNDLE":               caPath,
 		"CURL_CA_BUNDLE":                   caPath,
 		"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH": caPath,
+		"GIT_SSL_CAINFO":                   caPath,
 	}
 
 	var tuples []SeatEnvBinding
-	for k, v := range sharedReserved {
-		tuples = append(tuples, SeatEnvBinding{Key: k, Value: v, Source: "proxy.reserved"})
+	reservedKeys := make([]string, 0, len(sharedReserved))
+	for k := range sharedReserved {
+		reservedKeys = append(reservedKeys, k)
+	}
+	sort.Strings(reservedKeys)
+	for _, k := range reservedKeys {
+		tuples = append(tuples, SeatEnvBinding{Key: k, Value: sharedReserved[k], Source: "proxy.reserved"})
 	}
 	if pol.ResolvedSignSocket != "" {
 		tuples = append(tuples, SeatEnvBinding{Key: "SSH_AUTH_SOCK", Value: pol.ResolvedSignSocket, Source: "zero_secret.sign_socket"})
 	}
 
-	// Harness profile env (rebase any proxy-env-dir file paths into seatProxyDir;
-	// skip keys already canonically owned by proxy.reserved).
+	// Harness profile env (rebase any proxy-env-dir paths preserving nested relative
+	// structure into seatProxyDir; defer canonical ownership of shared proxy/CA keys
+	// to proxy.reserved and identical capability exports to proxy.capability).
 	profNames := make([]string, 0, len(readyProfileEnv))
 	for p := range readyProfileEnv {
 		profNames = append(profNames, p)
@@ -1436,9 +1505,13 @@ func ResolveSeatEnvV2(pol ResolvedSeatPolicy, seatProxyDir string, readyCapEnv m
 			if _, owned := sharedReserved[k]; owned {
 				continue
 			}
-			v := pMap[k]
-			if strings.HasPrefix(v, pol.ReservedProxyDir+"/") {
-				v = filepath.Join(seatProxyDir, filepath.Base(v))
+			v := rebaseProxyArtifactPath(pMap[k], pol.ReservedProxyDir, seatProxyDir)
+			if capVal, capOwned := readyCapEnv[k]; capOwned {
+				if v == capVal {
+					continue
+				}
+				return nil, newSeatError(ErrCodeEnvVarCollision, ErrorKindUsage,
+					fmt.Sprintf("environment variable %q value in proxy.profile.%s disagrees with proxy.capability", k, p), nil)
 			}
 			tuples = append(tuples, SeatEnvBinding{Key: k, Value: v, Source: "proxy.profile." + p})
 		}
