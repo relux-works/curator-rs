@@ -434,12 +434,12 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		}
 		stage3Lookups := 0
 		origLook := opts.OperatorLookPath
-		opts.OperatorLookPath = func(file string) (string, error) {
+		opts.OperatorLookPath = func(binary string) string {
 			stage3Lookups++
 			if origLook != nil {
-				return origLook(file)
+				return origLook(binary)
 			}
-			return "", os.ErrNotExist
+			return ""
 		}
 		_, err = ApplySeatV2(ctx, opts)
 		if err == nil || !strings.Contains(err.Error(), "revoking allow_local_tcp_listen") || !strings.Contains(err.Error(), "424242") {
@@ -543,15 +543,14 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 
 func TestProgrammaticResolveSeatPolicyRejectsOmittedHarnessesForLocalTCPListen(t *testing.T) {
 	sctx := SafetyContext{
-		OperatorUser: "operator",
-		OperatorUID:  501,
+		CurrentUser:  "operator",
 		OperatorHome: "/Users/operator",
 		LookupUser: func(name string) UserAccount {
 			return UserAccount{Exists: true, Username: name, UID: 599, GID: 20, HomeDir: "/opt/haligward/seats/progdemo"}
 		},
 	}
 	cfg := SeatConfig{
-		Version:             SeatConfigVersionV2,
+		Version:             SeatConfigV2SchemaVersion,
 		Seat:                "progdemo",
 		User:                "progdemo",
 		Home:                "/opt/haligward/seats/progdemo",
