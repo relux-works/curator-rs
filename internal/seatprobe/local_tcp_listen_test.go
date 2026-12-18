@@ -636,13 +636,13 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(env.dirs.RegistryDir, 0o755); err != nil {
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(env.dirs.SandboxDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		// Revoke allow_local_tcp_listen=false on first Apply, and block right after Stage 2 via live PID!
@@ -698,10 +698,10 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(env.dirs.RegistryDir, 0o755); err != nil {
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		// Desired replacement config revokes allow_local_tcp_listen with env.cfg.User (which DOES resolve!).
