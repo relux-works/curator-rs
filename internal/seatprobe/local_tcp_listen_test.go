@@ -520,7 +520,7 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 			return origLookup(name)
 		}
 		repFail, err := ApplySeatV2(ctx, opts)
-		if err == nil || !strings.Contains(err.Error(), "no resolvable OS UID") {
+		if err == nil || !strings.Contains(err.Error(), "did not resolve to a valid OS UID") {
 			t.Fatalf("expected fail-closed refusal on unresolvable prior UID during revocation, got rep=%+v err=%v", repFail, err)
 		}
 		for _, st := range repFail.Steps {
@@ -636,6 +636,12 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(env.dirs.SandboxDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -690,6 +696,9 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		priorCfg.AllowLocalTCPListen = true
 		priorRaw, err := json.MarshalIndent(priorCfg, "", "  ")
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(env.dirs.RegistryDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o644); err != nil {
