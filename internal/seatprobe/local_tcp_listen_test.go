@@ -550,7 +550,7 @@ func TestProgrammaticResolveSeatPolicyRejectsOmittedHarnessesForLocalTCPListen(t
 		},
 	}
 	cfg := SeatConfig{
-		Version:             SeatConfigV2SchemaVersion,
+		Version:             SeatConfigSchemaVersionV2,
 		Seat:                "progdemo",
 		User:                "progdemo",
 		Home:                "/opt/haligward/seats/progdemo",
