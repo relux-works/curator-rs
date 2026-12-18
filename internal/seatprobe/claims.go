@@ -94,6 +94,108 @@ func readPendingClaim(claimsDir, seat string) (PendingSeatClaim, bool, error) {
 	return c, true, nil
 }
 
+// readEffectivePendingClaim reconciles pending claims across both the caller/derived
+// claims directory and any persisted custom EffectiveDirs.ClaimsDir recorded in the
+// seat's operation record or root-private launch state so standalone activation or
+// admission cannot miss an outstanding retirement or allow_local_tcp_listen revocation.
+func readEffectivePendingClaim(seat, regDir, claimsDir, opsDir, recordedClaimsDir, recordedOpsDir string) (PendingSeatClaim, bool, error) {
+	effDirs := DefaultEffectiveDirs(EffectiveDirs{
+		RegistryDir: regDir,
+		ClaimsDir:   claimsDir,
+		OpsDir:      opsDir,
+	})
+	var claimDirs []string
+	seenClaims := map[string]bool{}
+	addClaimDir := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return
+		}
+		c := filepath.Clean(d)
+		if seenClaims[c] {
+			return
+		}
+		seenClaims[c] = true
+		claimDirs = append(claimDirs, c)
+	}
+	addClaimDir(effDirs.ClaimsDir)
+	addClaimDir(recordedClaimsDir)
+
+	var opsCandidates []struct {
+		dir      string
+		fallback bool
+	}
+	seenOps := map[string]bool{}
+	addOpsDir := func(d string, fb bool) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return
+		}
+		c := filepath.Clean(d)
+		if seenOps[c] {
+			return
+		}
+		seenOps[c] = true
+		opsCandidates = append(opsCandidates, struct {
+			dir      string
+			fallback bool
+		}{dir: c, fallback: fb})
+	}
+	if strings.TrimSpace(opsDir) != "" {
+		addOpsDir(opsDir, false)
+	}
+	if strings.TrimSpace(recordedOpsDir) != "" {
+		addOpsDir(recordedOpsDir, false)
+	}
+	if effDirs.RegistryDir != DefaultRegistryDir {
+		addOpsDir(filepath.Join(filepath.Dir(effDirs.RegistryDir), ".ops"), true)
+	}
+	addOpsDir(DefaultOpsDir, true)
+
+	for _, cand := range opsCandidates {
+		opRec, hasOp, opErr := readOpRecord(cand.dir, seat)
+		if opErr != nil {
+			if errors.Is(opErr, os.ErrNotExist) {
+				continue
+			}
+			if cand.fallback && errors.Is(opErr, os.ErrPermission) {
+				continue
+			}
+			return PendingSeatClaim{}, false, fmt.Errorf("reconciling effective claims directory from %s: %w", cand.dir, opErr)
+		}
+		if !hasOp {
+			continue
+		}
+		recReg := strings.TrimSpace(opRec.Dirs.RegistryDir)
+		if recReg != "" && filepath.Clean(recReg) != effDirs.RegistryDir {
+			continue
+		}
+		addClaimDir(opRec.Dirs.ClaimsDir)
+	}
+
+	var (
+		found    PendingSeatClaim
+		hasFound bool
+	)
+	for _, dir := range claimDirs {
+		c, ok, err := readPendingClaim(dir, seat)
+		if err != nil {
+			return PendingSeatClaim{}, false, err
+		}
+		if !ok {
+			continue
+		}
+		if c.PendingRetirement || c.RevokingLocalTCPListen {
+			return c, true, nil
+		}
+		if !hasFound {
+			found = c
+			hasFound = true
+		}
+	}
+	return found, hasFound, nil
+}
+
 func listPendingClaims(claimsDir string) ([]PendingSeatClaim, error) {
 	dir := fallback(claimsDir, DefaultClaimsDir)
 	entries, err := os.ReadDir(dir)

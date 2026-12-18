@@ -339,7 +339,7 @@ func (c SeatConfig) WithDefaults() SeatConfig {
 	if c.Home != "" {
 		c.Home = filepath.Clean(strings.TrimSpace(c.Home))
 	}
-	if len(c.Harnesses) == 0 {
+	if len(c.Harnesses) == 0 && !c.AllowLocalTCPListen {
 		c.Harnesses = DefaultHarnessNames()
 	}
 	if c.Plugins != nil {

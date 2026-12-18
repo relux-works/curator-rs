@@ -1211,6 +1211,9 @@ func checkNoSymlinkAncestors(target string) error {
 
 // resolveSeatPolicy builds the single authoritative version-aware policy for cfg.
 func resolveSeatPolicy(cfg SeatConfig, dirs EffectiveDirs, opID *OperatorIdentity) (ResolvedSeatPolicy, error) {
+	if err := validateLocalTCPListenHarnesses(cfg); err != nil {
+		return ResolvedSeatPolicy{}, err
+	}
 	cfg = cfg.WithDefaults()
 	explicitBinOverride := strings.TrimSpace(dirs.SharedBinDir)
 	dirs = DefaultEffectiveDirs(dirs)

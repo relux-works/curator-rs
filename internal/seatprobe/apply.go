@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -983,10 +984,18 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		return fail(rep, fmt.Errorf("reading existing seat launch state (fail closed; P1-15): %w", prevStateErr))
 	}
 	priorAllowLocalTCP := prevStateErr == nil && prevState.AllowLocalTCPListen
-	if priorLoaded, pErr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess); pErr == nil && len(priorLoaded) == 1 && priorLoaded[0].cfg.AllowLocalTCPListen {
-		priorAllowLocalTCP = true
+	priorManifestUser := ""
+	if priorLoaded, pErr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess); pErr == nil && len(priorLoaded) == 1 {
+		priorManifestUser = priorLoaded[0].cfg.User
+		if priorLoaded[0].cfg.AllowLocalTCPListen {
+			priorAllowLocalTCP = true
+		}
 	} else if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
 		return fail(rep, fmt.Errorf("reading prior registered manifest for revocation check: %w", pErr))
+	}
+	priorStateUID := uint32(0)
+	if prevStateErr == nil {
+		priorStateUID = prevState.UID
 	}
 	revokingLocalTCPListen := !pol.Config.AllowLocalTCPListen && ((hasExistingClaim && existingClaim.RevokingLocalTCPListen) || priorAllowLocalTCP)
 
@@ -1110,12 +1119,49 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 
 	// On explicit allow_local_tcp_listen revocation (true -> false), stop any
-	// active prior generation IMMEDIATELY after durable claim publication so
-	// revoked listener privileges never survive Stage 3/4/5/6 delays or errors (P1-6).
+	// active prior generation AND mechanically verify zero live seat PIDs
+	// IMMEDIATELY after durable claim publication (even when no seatLaunchState
+	// existed on disk) so revoked listener privileges never survive Stage 3/4/5/6
+	// delays or failures (P1-6).
 	if revokingLocalTCPListen {
 		if err := stopPriorGeneration("revoked_local_tcp_listen_down", "stopped prior allow_local_tcp_listen generation immediately upon revocation"); err != nil {
 			return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: %w", err))
 		}
+		lookup := sctx.LookupUser
+		if lookup == nil {
+			lookup = defaultLookupUser
+		}
+		uidSet := map[uint32]bool{}
+		for _, uname := range []string{pol.Config.User, priorManifestUser, opRec.TargetUser} {
+			uname = strings.TrimSpace(uname)
+			if uname == "" {
+				continue
+			}
+			if acct := lookup(uname); acct.Exists && acct.UID >= MinSeatUID {
+				uidSet[uint32(acct.UID)] = true
+			}
+		}
+		if opRec.CreatedUID >= MinSeatUID {
+			uidSet[uint32(opRec.CreatedUID)] = true
+		}
+		if priorStateUID >= MinSeatUID {
+			uidSet[priorStateUID] = true
+		}
+		uids := make([]uint32, 0, len(uidSet))
+		for uid := range uidSet {
+			uids = append(uids, uid)
+		}
+		slices.Sort(uids)
+		for _, uid := range uids {
+			if err := eng.ensureZeroSeatPIDs(pol.Config.Seat, uid); err != nil {
+				return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: %w", err))
+			}
+		}
+		rep.Steps = append(rep.Steps, LifecycleStep{
+			Name:   "revoked_local_tcp_listen_zero_pids",
+			Status: "verified",
+			Detail: fmt.Sprintf("confirmed 0 live seat PIDs across %d resolved uid(s) before Stage 3", len(uids)),
+		})
 	}
 
 	// Stage 3: SyncBins ONCE explicitly under Level-2 .bins.lock (never silently unpinned in v2).
@@ -1348,6 +1394,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		RegistryDir:            dirs.RegistryDir,
 		SandboxDir:             dirs.SandboxDir,
 		LockDir:                dirs.LockDir,
+		OpsDir:                 dirs.OpsDir,
 		ClaimsDir:              dirs.ClaimsDir,
 		SharedBinDir:           dirs.SharedBinDir,
 		Verify:                 !opts.SkipVerify,

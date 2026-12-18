@@ -405,4 +405,180 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 			t.Fatalf("expected RevokingLocalTCPListen=false on expansion, exists=%t claim=%+v err=%v", cexists, claim, cerr)
 		}
 	})
+
+	t.Run("revoke_without_launch_state_enforces_zero_pids_before_stage3", func(t *testing.T) {
+		env := setupV2TestEnv(t, "revnost")
+		installMockAgy(env)
+		env.cfg.Harnesses = []string{"agy"}
+		env.cfg.AllowLocalTCPListen = true
+		env.writeConfig()
+		env.startEndpointSocket()
+		env.convergeMockProxy("55555555555555555555555555555555")
+
+		mockRunning := false
+		rep1, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		if err != nil || !rep1.OK {
+			t.Fatalf("initial apply failed: rep=%+v err=%v", rep1, err)
+		}
+		// Simulate missing launch state while an opted-in registered manifest remains on disk.
+		if err := os.Remove(filepath.Join(env.dirs.LockDir, env.cfg.Seat+".state.json")); err != nil {
+			t.Fatalf("removing launch state: %v", err)
+		}
+		// Revoke allow_local_tcp_listen AND make Stage 3 SyncBins impossible to prove zero-PID check runs BEFORE Stage 3!
+		env.cfg.AllowLocalTCPListen = false
+		env.writeConfig()
+
+		opts := env.applyOptions(&mockRunning)
+		opts.ListUIDPIDs = func(uid uint32) ([]int, error) {
+			return []int{424242}, nil
+		}
+		stage3Lookups := 0
+		origLook := opts.OperatorLookPath
+		opts.OperatorLookPath = func(file string) (string, error) {
+			stage3Lookups++
+			if origLook != nil {
+				return origLook(file)
+			}
+			return "", os.ErrNotExist
+		}
+		_, err = ApplySeatV2(ctx, opts)
+		if err == nil || !strings.Contains(err.Error(), "revoking allow_local_tcp_listen") || !strings.Contains(err.Error(), "424242") {
+			t.Fatalf("expected pre-Stage-3 zero-PID refusal when launch state absent, got: %v", err)
+		}
+		if stage3Lookups != 0 {
+			t.Fatalf("expected Stage 3 SyncBins not to execute before zero-PID check passed, got %d lookups", stage3Lookups)
+		}
+
+		// Once 0 PIDs are confirmed, pre-Stage-3 zero-PID verification step succeeds before Stage 3/5.
+		if env.epLn != nil {
+			_ = env.epLn.Close()
+		}
+		_ = os.Remove(env.epSock)
+		opts2 := env.applyOptions(&mockRunning)
+		opts2.ListUIDPIDs = func(uid uint32) ([]int, error) { return nil, nil }
+		rep2, err := ApplySeatV2(ctx, opts2)
+		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
+		foundZeroPIDStep := false
+		for _, st := range rep2.Steps {
+			if st.Name == "revoked_local_tcp_listen_zero_pids" && st.Status == "verified" {
+				foundZeroPIDStep = true
+			}
+		}
+		if !foundZeroPIDStep {
+			t.Fatalf("expected revoked_local_tcp_listen_zero_pids verified step before Stage 3, steps=%+v", rep2.Steps)
+		}
+	})
+
+	t.Run("custom_claims_dir_revocation_blocks_standalone_up_and_admission", func(t *testing.T) {
+		env := setupV2TestEnv(t, "revcust")
+		// Place claims in a completely custom directory NOT equal to sibling <parent>/claims!
+		customClaims := filepath.Join(env.root, "nonstandard-claims-dir")
+		if err := os.MkdirAll(customClaims, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		env.dirs.ClaimsDir = customClaims
+		installMockAgy(env)
+		env.cfg.Harnesses = []string{"agy"}
+		env.cfg.AllowLocalTCPListen = true
+		env.writeConfig()
+		env.startEndpointSocket()
+		env.convergeMockProxy("66666666666666666666666666666666")
+
+		mockRunning := false
+		rep1, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		if err != nil || !rep1.OK {
+			t.Fatalf("initial apply with custom claims dir failed: rep=%+v err=%v", rep1, err)
+		}
+
+		// Trigger revocation -> awaiting_dependency so durable claim lives ONLY in customClaims,
+		// while registered manifest in env.dirs.RegistryDir still has allow_local_tcp_listen=true.
+		if env.epLn != nil {
+			_ = env.epLn.Close()
+		}
+		_ = os.Remove(env.epSock)
+		env.cfg.AllowLocalTCPListen = false
+		env.writeConfig()
+		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
+
+		// Verify claim does NOT exist in default sibling claims dir, ONLY in customClaims.
+		defaultSiblingClaims := filepath.Join(filepath.Dir(env.dirs.RegistryDir), "claims")
+		if _, ok, _ := readPendingClaim(defaultSiblingClaims, env.cfg.Seat); ok {
+			t.Fatalf("expected no claim in default sibling dir %s", defaultSiblingClaims)
+		}
+		if c, ok, cerr := readPendingClaim(customClaims, env.cfg.Seat); cerr != nil || !ok || !c.RevokingLocalTCPListen {
+			t.Fatalf("expected revocation claim in customClaims %s, ok=%t err=%v", customClaims, ok, cerr)
+		}
+
+		// Standalone SeatUp WITHOUT passing ClaimsDir MUST reconcile opRec.EffectiveDirs.ClaimsDir and fail closed!
+		upSafety := env.applyOptions(&mockRunning).Safety
+		blockedUp, _ := SeatUp(ctx, SeatUpOptions{
+			Seat:         env.cfg.Seat,
+			RegistryDir:  env.dirs.RegistryDir,
+			SandboxDir:   env.dirs.SandboxDir,
+			LockDir:      env.dirs.LockDir,
+			SharedBinDir: env.dirs.SharedBinDir,
+			Verify:       false,
+			Safety:       upSafety,
+			GetEUID:      func() int { return 0 },
+		})
+		if blockedUp.OK || len(blockedUp.Seats) == 0 || !strings.Contains(blockedUp.Seats[0].Error, ErrCodeLocalTCPListenRevocationPending) {
+			t.Fatalf("expected standalone SeatUp blocked via reconciled custom claims dir, got %+v", blockedUp)
+		}
+
+		// Standalone SeatAdmission WITHOUT passing ClaimsDir MUST ALSO reconcile and fail closed!
+		if runtime.GOOS == "darwin" {
+			sbPath := filepath.Join(env.dirs.SandboxDir, env.cfg.Seat+".sb")
+			if err := os.WriteFile(sbPath, []byte("(version 1)\n(deny default)\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			adm, admitErr := acquireSeatSandboxLaunchWithLock(env.cfg.Seat, uint32(env.seatUID), env.dirs.SandboxDir, env.dirs.RegistryDir, 0, env.dirs.LockDir, nil)
+			if adm != nil {
+				adm.Close()
+			}
+			assertSeatErrCode(t, admitErr, ErrCodeLocalTCPListenRevocationPending, 2)
+		}
+	})
+}
+
+func TestProgrammaticResolveSeatPolicyRejectsOmittedHarnessesForLocalTCPListen(t *testing.T) {
+	sctx := SafetyContext{
+		OperatorUser: "operator",
+		OperatorUID:  501,
+		OperatorHome: "/Users/operator",
+		LookupUser: func(name string) UserAccount {
+			return UserAccount{Exists: true, Username: name, UID: 599, GID: 20, HomeDir: "/opt/haligward/seats/progdemo"}
+		},
+	}
+	cfg := SeatConfig{
+		Version:             SeatConfigVersionV2,
+		Seat:                "progdemo",
+		User:                "progdemo",
+		Home:                "/opt/haligward/seats/progdemo",
+		AllowLocalTCPListen: true,
+		// Harnesses intentionally omitted!
+	}
+	// WithDefaults MUST NOT silently inject DefaultHarnessNames() when AllowLocalTCPListen is true.
+	withDef := cfg.WithDefaults()
+	if len(withDef.Harnesses) != 0 {
+		t.Fatalf("WithDefaults silently expanded Harnesses=%v for AllowLocalTCPListen=true", withDef.Harnesses)
+	}
+	if err := withDef.Validate(sctx); err == nil {
+		t.Fatal("expected Validate to reject AllowLocalTCPListen=true with omitted harnesses")
+	} else {
+		assertSeatErrCode(t, err, ErrCodeLocalTCPListenRequiresHarness, 2)
+	}
+	// Programmatic resolveSeatPolicy MUST ALSO reject omitted/ineligible harnesses fail-closed.
+	if _, err := resolveSeatPolicy(cfg, EffectiveDirs{}, nil); err == nil {
+		t.Fatal("expected resolveSeatPolicy to reject AllowLocalTCPListen=true with omitted harnesses")
+	} else {
+		assertSeatErrCode(t, err, ErrCodeLocalTCPListenRequiresHarness, 2)
+	}
+	cfgCodex := cfg
+	cfgCodex.Harnesses = []string{"codex"}
+	if _, err := resolveSeatPolicy(cfgCodex, EffectiveDirs{}, nil); err == nil {
+		t.Fatal("expected resolveSeatPolicy to reject AllowLocalTCPListen=true with codex-only harness")
+	} else {
+		assertSeatErrCode(t, err, ErrCodeLocalTCPListenRequiresHarness, 2)
+	}
 }

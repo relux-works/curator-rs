@@ -85,6 +85,7 @@ type SeatUpOptions struct {
 	RegistryDir            string
 	SandboxDir             string
 	LockDir                string
+	OpsDir                 string
 	ClaimsDir              string
 	PFTokenDir             string
 	SharedBinDir           string

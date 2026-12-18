@@ -921,6 +921,8 @@ type seatLaunchState struct {
 	Seat                   string   `json:"seat"`
 	UID                    uint32   `json:"uid"`
 	RegistryDir            string   `json:"registry_dir,omitempty"`
+	OpsDir                 string   `json:"ops_dir,omitempty"`
+	ClaimsDir              string   `json:"claims_dir,omitempty"`
 	ManifestPath           string   `json:"manifest_path,omitempty"`
 	ProfilePath            string   `json:"profile_path,omitempty"`
 	ProfileSHA256          string   `json:"profile_sha256"`
@@ -1539,16 +1541,11 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 		return fail(fmt.Errorf("seatprobe: loading registered manifest for %q: %w", seat, merr))
 	}
 	cfg := manifests[0].cfg
-	effClaimsDir := strings.TrimSpace(claimsDir)
-	if effClaimsDir == "" {
-		if regDir != "" && filepath.Clean(regDir) != DefaultRegistryDir {
-			effClaimsDir = filepath.Join(filepath.Dir(filepath.Clean(regDir)), "claims")
-		} else {
-			effClaimsDir = DefaultClaimsDir
-		}
-	}
-	if claim, cexists, cerr := readPendingClaim(effClaimsDir, cfg.Seat); cerr != nil {
+	if claim, cexists, cerr := readEffectivePendingClaim(cfg.Seat, regDir, claimsDir, "", recordedState.ClaimsDir, recordedState.OpsDir); cerr != nil {
 		return fail(fmt.Errorf("seatprobe: reading pending claim for %q: %w", cfg.Seat, cerr))
+	} else if cexists && claim.PendingRetirement {
+		return fail(newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
+			fmt.Sprintf("seat %q has pending retirement (operation %s); complete proxy-remove and remove before admitting", cfg.Seat, claim.OperationID), nil))
 	} else if cexists && claim.RevokingLocalTCPListen && cfg.AllowLocalTCPListen {
 		return fail(newSeatError(ErrCodeLocalTCPListenRevocationPending, ErrorKindUsage,
 			fmt.Sprintf("seat %q has pending allow_local_tcp_listen revocation (operation %s); complete apply convergence before admitting", cfg.Seat, claim.OperationID), nil))
@@ -2547,8 +2544,17 @@ func (e seatEngine) up(ctx context.Context, m registeredManifest, o SeatUpOption
 
 func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUpOptions, lifeLock *seatLifecycleLock, r *SeatUpResult) error {
 	cfg, rt := m.cfg, *m.cfg.Runtime
-	effDirs := DefaultEffectiveDirs(EffectiveDirs{RegistryDir: o.RegistryDir, ClaimsDir: o.ClaimsDir})
-	if claim, cexists, cerr := readPendingClaim(effDirs.ClaimsDir, cfg.Seat); cerr != nil {
+	var recordedClaimsDir, recordedOpsDir string
+	if lifeLock != nil && lifeLock.dir != nil {
+		if prevRec, prevErr := readSeatLaunchState(lifeLock.dir, cfg.Seat); prevErr == nil {
+			recordedClaimsDir = prevRec.ClaimsDir
+			recordedOpsDir = prevRec.OpsDir
+		} else if !errors.Is(prevErr, os.ErrNotExist) {
+			return fmt.Errorf("reading prior launch state for %q: %w", cfg.Seat, prevErr)
+		}
+	}
+	effDirs := DefaultEffectiveDirs(EffectiveDirs{RegistryDir: o.RegistryDir, ClaimsDir: o.ClaimsDir, OpsDir: o.OpsDir})
+	if claim, cexists, cerr := readEffectivePendingClaim(cfg.Seat, o.RegistryDir, o.ClaimsDir, o.OpsDir, recordedClaimsDir, recordedOpsDir); cerr != nil {
 		return cerr
 	} else if cexists && claim.PendingRetirement {
 		return newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
@@ -2829,6 +2835,8 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 			Seat:                   cfg.Seat,
 			UID:                    cred.UID,
 			RegistryDir:            recordedRegDir,
+			OpsDir:                 strings.TrimSpace(o.OpsDir),
+			ClaimsDir:              effDirs.ClaimsDir,
 			ManifestPath:           recordedManifestPath,
 			ProfilePath:            profilePath,
 			ProfileSHA256:          sha256Hex(plan.Rules),
