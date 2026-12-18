@@ -1223,6 +1223,78 @@ func removeSeatLaunchState(lockDir *os.File, seat string) error {
 	return lockDir.Sync()
 }
 
+// seatDirBinding persists root-private EffectiveDirs (registry/ops/claims)
+// under <LockDir>/<seat>.dirs.json independently of ephemeral seatLaunchState
+// so teardown (which deletes <seat>.state.json) never breaks custom-directory
+// claim or operation-record discovery across standalone SeatUp and admission.
+type seatDirBinding struct {
+	Seat        string `json:"seat"`
+	RegistryDir string `json:"registry_dir,omitempty"`
+	OpsDir      string `json:"ops_dir,omitempty"`
+	ClaimsDir   string `json:"claims_dir,omitempty"`
+}
+
+func writeSeatDirBinding(lockDir *os.File, b seatDirBinding) error {
+	if lockDir == nil {
+		return nil
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return publishPrivate(lockDir, b.Seat+".dirs.json", append(raw, '\n'), 0, true)
+}
+
+func readSeatDirBinding(lockDir *os.File, seat string) (seatDirBinding, bool, error) {
+	if lockDir == nil {
+		return seatDirBinding{}, false, nil
+	}
+	name := seat + ".dirs.json"
+	fullPath := filepath.Join(lockDir.Name(), name)
+	raw, _, err := readMetadata(lockDir, name, func(st syscall.Stat_t) error {
+		if effectiveOwnerUID(fullPath, st) != 0 || st.Mode&07777 != 0600 || st.Nlink != 1 {
+			return fmt.Errorf("unsafe seat directory binding %s", fullPath)
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return seatDirBinding{}, false, nil
+		}
+		return seatDirBinding{}, false, err
+	}
+	var b seatDirBinding
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return seatDirBinding{}, false, fmt.Errorf("invalid seat directory binding %s: %w", fullPath, err)
+	}
+	if b.Seat != seat {
+		return seatDirBinding{}, false, fmt.Errorf("seat directory binding %s targets %q, want %q", fullPath, b.Seat, seat)
+	}
+	return b, true, nil
+}
+
+func removeSeatDirBinding(lockDir *os.File, seat string) error {
+	if lockDir == nil {
+		return nil
+	}
+	name := seat + ".dirs.json"
+	var st unix.Stat_t
+	err := unix.Fstatat(int(lockDir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if uint32(st.Mode)&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("unsafe seat directory binding %s", filepath.Join(lockDir.Name(), name))
+	}
+	if err := unix.Unlinkat(int(lockDir.Fd()), name, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return lockDir.Sync()
+}
+
 func readSandboxProfile(dir *os.File, seat string) ([]byte, error) {
 	name := seat + ".sb"
 	fullPath := filepath.Join(dir.Name(), name)
@@ -1422,16 +1494,31 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	}
 	var admitLock *seatLifecycleLock
 	var recordedState seatLaunchState
+	var dirBinding seatDirBinding
 	hasRecordedState := false
+	readLockFiles := func(dir *os.File) error {
+		if dir == nil {
+			return nil
+		}
+		st, stErr := readSeatLaunchState(dir, seat)
+		if stErr == nil {
+			recordedState = st
+			hasRecordedState = true
+		} else if !errors.Is(stErr, os.ErrNotExist) {
+			return fmt.Errorf("seatprobe: reading launch state for %q: %w", seat, stErr)
+		}
+		b, hasB, bErr := readSeatDirBinding(dir, seat)
+		if bErr != nil {
+			return fmt.Errorf("seatprobe: reading directory binding for %q: %w", seat, bErr)
+		}
+		if hasB {
+			dirBinding = b
+		}
+		return nil
+	}
 	if alreadyLocked {
-		if lockDirFile != nil {
-			st, stErr := readSeatLaunchState(lockDirFile, seat)
-			if stErr == nil {
-				recordedState = st
-				hasRecordedState = true
-			} else if !errors.Is(stErr, os.ErrNotExist) {
-				return nil, fmt.Errorf("seatprobe: reading launch state for %q: %w", seat, stErr)
-			}
+		if err := readLockFiles(lockDirFile); err != nil {
+			return nil, err
 		}
 	} else if euid == 0 && strings.TrimSpace(lockDir) != "" {
 		var lerr error
@@ -1440,13 +1527,9 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 			return nil, fmt.Errorf("seatprobe: acquiring admission lock for %q: %w", seat, lerr)
 		}
 		if admitLock != nil {
-			st, stErr := readSeatLaunchState(admitLock.dir, seat)
-			if stErr == nil {
-				recordedState = st
-				hasRecordedState = true
-			} else if !errors.Is(stErr, os.ErrNotExist) {
+			if err := readLockFiles(admitLock.dir); err != nil {
 				admitLock.Close()
-				return nil, fmt.Errorf("seatprobe: reading launch state for %q: %w", seat, stErr)
+				return nil, err
 			}
 		}
 	}
@@ -1541,7 +1624,13 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 		return fail(fmt.Errorf("seatprobe: loading registered manifest for %q: %w", seat, merr))
 	}
 	cfg := manifests[0].cfg
-	if claim, cexists, cerr := readEffectivePendingClaim(cfg.Seat, regDir, claimsDir, "", recordedState.ClaimsDir, recordedState.OpsDir); cerr != nil {
+	boundClaimsDir := fallback(recordedState.ClaimsDir, dirBinding.ClaimsDir)
+	boundOpsDir := fallback(recordedState.OpsDir, dirBinding.OpsDir)
+	if dirBinding.RegistryDir != "" && regDir != "" && filepath.Clean(dirBinding.RegistryDir) != filepath.Clean(regDir) {
+		boundClaimsDir = recordedState.ClaimsDir
+		boundOpsDir = recordedState.OpsDir
+	}
+	if claim, cexists, cerr := readEffectivePendingClaim(cfg.Seat, regDir, claimsDir, "", boundClaimsDir, boundOpsDir); cerr != nil {
 		return fail(fmt.Errorf("seatprobe: reading pending claim for %q: %w", cfg.Seat, cerr))
 	} else if cexists && claim.PendingRetirement {
 		return fail(newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
@@ -2551,6 +2640,15 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 			recordedOpsDir = prevRec.OpsDir
 		} else if !errors.Is(prevErr, os.ErrNotExist) {
 			return fmt.Errorf("reading prior launch state for %q: %w", cfg.Seat, prevErr)
+		}
+		if b, hasB, bErr := readSeatDirBinding(lifeLock.dir, cfg.Seat); bErr != nil {
+			return fmt.Errorf("reading directory binding for %q: %w", cfg.Seat, bErr)
+		} else if hasB {
+			effReg := fallback(o.RegistryDir, DefaultRegistryDir)
+			if b.RegistryDir == "" || filepath.Clean(b.RegistryDir) == filepath.Clean(effReg) {
+				recordedClaimsDir = fallback(recordedClaimsDir, b.ClaimsDir)
+				recordedOpsDir = fallback(recordedOpsDir, b.OpsDir)
+			}
 		}
 	}
 	effDirs := DefaultEffectiveDirs(EffectiveDirs{RegistryDir: o.RegistryDir, ClaimsDir: o.ClaimsDir, OpsDir: o.OpsDir})

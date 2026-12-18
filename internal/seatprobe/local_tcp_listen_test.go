@@ -428,6 +428,10 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		env.cfg.AllowLocalTCPListen = false
 		env.writeConfig()
 
+		// Remove preinstalled mock agy binary so Stage 3 SyncBins MUST invoke OperatorLookPath if entered!
+		if err := os.Remove(filepath.Join(env.dirs.SharedBinDir, "agy")); err != nil {
+			t.Fatalf("removing mock agy: %v", err)
+		}
 		opts := env.applyOptions(&mockRunning)
 		opts.ListUIDPIDs = func(uid uint32) ([]int, error) {
 			return []int{424242}, nil
@@ -441,15 +445,21 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 			}
 			return ""
 		}
-		_, err = ApplySeatV2(ctx, opts)
+		repFail, err := ApplySeatV2(ctx, opts)
 		if err == nil || !strings.Contains(err.Error(), "revoking allow_local_tcp_listen") || !strings.Contains(err.Error(), "424242") {
 			t.Fatalf("expected pre-Stage-3 zero-PID refusal when launch state absent, got: %v", err)
 		}
 		if stage3Lookups != 0 {
 			t.Fatalf("expected Stage 3 SyncBins not to execute before zero-PID check passed, got %d lookups", stage3Lookups)
 		}
+		for _, st := range repFail.Steps {
+			if st.Name == "sync_bins" || st.Name == "revoked_local_tcp_listen_zero_pids" {
+				t.Fatalf("unexpected step %q recorded on pre-Stage-3 zero-PID refusal: %+v", st.Name, repFail.Steps)
+			}
+		}
 
-		// Once 0 PIDs are confirmed, pre-Stage-3 zero-PID verification step succeeds before Stage 3/5.
+		// Restore mock agy and confirm 0 PIDs: pre-Stage-3 zero-PID verification step MUST precede sync_bins!
+		installMockAgy(env)
 		if env.epLn != nil {
 			_ = env.epLn.Close()
 		}
@@ -458,24 +468,76 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		opts2.ListUIDPIDs = func(uid uint32) ([]int, error) { return nil, nil }
 		rep2, err := ApplySeatV2(ctx, opts2)
 		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
-		foundZeroPIDStep := false
-		for _, st := range rep2.Steps {
+		zeroIdx, syncIdx := -1, -1
+		for idx, st := range rep2.Steps {
 			if st.Name == "revoked_local_tcp_listen_zero_pids" && st.Status == "verified" {
-				foundZeroPIDStep = true
+				zeroIdx = idx
+			}
+			if st.Name == "sync_bins" {
+				syncIdx = idx
 			}
 		}
-		if !foundZeroPIDStep {
-			t.Fatalf("expected revoked_local_tcp_listen_zero_pids verified step before Stage 3, steps=%+v", rep2.Steps)
+		if zeroIdx < 0 || syncIdx < 0 || zeroIdx >= syncIdx {
+			t.Fatalf("expected revoked_local_tcp_listen_zero_pids (idx=%d) strictly before sync_bins (idx=%d), steps=%+v", zeroIdx, syncIdx, rep2.Steps)
+		}
+	})
+
+	t.Run("revoke_without_resolvable_uid_refuses_before_stage3", func(t *testing.T) {
+		env := setupV2TestEnv(t, "revnouid")
+		installMockAgy(env)
+		env.cfg.Harnesses = []string{"agy"}
+		env.cfg.AllowLocalTCPListen = true
+		env.writeConfig()
+		env.startEndpointSocket()
+		env.convergeMockProxy("77777777777777777777777777777777")
+
+		mockRunning := false
+		rep1, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
+		if err != nil || !rep1.OK {
+			t.Fatalf("initial apply failed: rep=%+v err=%v", rep1, err)
+		}
+		// Remove launch state and clear CreatedUID in opRec, then simulate unresolved OS account lookup!
+		if err := os.Remove(filepath.Join(env.dirs.LockDir, env.cfg.Seat+".state.json")); err != nil {
+			t.Fatal(err)
+		}
+		opRec, hasOp, opErr := readOpRecord(env.dirs.OpsDir, env.cfg.Seat)
+		if opErr != nil || !hasOp {
+			t.Fatalf("readOpRecord: hasOp=%t err=%v", hasOp, opErr)
+		}
+		opRec.CreatedUID = 0
+		if err := writeOpRecord(env.dirs.OpsDir, opRec, true); err != nil {
+			t.Fatal(err)
+		}
+		env.cfg.AllowLocalTCPListen = false
+		env.writeConfig()
+
+		opts := env.applyOptions(&mockRunning)
+		opts.Safety.LookupUser = func(name string) UserAccount {
+			return UserAccount{Exists: false, Username: name}
+		}
+		repFail, err := ApplySeatV2(ctx, opts)
+		if err == nil || !strings.Contains(err.Error(), "no resolvable OS UID") {
+			t.Fatalf("expected fail-closed refusal on unresolvable prior UID during revocation, got rep=%+v err=%v", repFail, err)
+		}
+		for _, st := range repFail.Steps {
+			if st.Name == "sync_bins" || st.Name == "revoked_local_tcp_listen_zero_pids" {
+				t.Fatalf("unexpected step %q recorded when UID set was empty: %+v", st.Name, repFail.Steps)
+			}
 		}
 	})
 
 	t.Run("custom_claims_dir_revocation_blocks_standalone_up_and_admission", func(t *testing.T) {
 		env := setupV2TestEnv(t, "revcust")
-		// Place claims in a completely custom directory NOT equal to sibling <parent>/claims!
+		// Customize BOTH OpsDir AND ClaimsDir to completely nonstandard paths (neither sibling to RegistryDir!).
+		customOps := filepath.Join(env.root, "nonstandard-ops-dir")
 		customClaims := filepath.Join(env.root, "nonstandard-claims-dir")
+		if err := os.MkdirAll(customOps, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.MkdirAll(customClaims, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		env.dirs.OpsDir = customOps
 		env.dirs.ClaimsDir = customClaims
 		installMockAgy(env)
 		env.cfg.Harnesses = []string{"agy"}
@@ -487,11 +549,11 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		mockRunning := false
 		rep1, err := ApplySeatV2(ctx, env.applyOptions(&mockRunning))
 		if err != nil || !rep1.OK {
-			t.Fatalf("initial apply with custom claims dir failed: rep=%+v err=%v", rep1, err)
+			t.Fatalf("initial apply with custom ops+claims dirs failed: rep=%+v err=%v", rep1, err)
 		}
 
-		// Trigger revocation -> awaiting_dependency so durable claim lives ONLY in customClaims,
-		// while registered manifest in env.dirs.RegistryDir still has allow_local_tcp_listen=true.
+		// Trigger revocation -> awaiting_dependency: teardown deletes <seat>.state.json while
+		// <seat>.dirs.json remains root-private in LockDir, pointing to nonstandard ops + claims dirs!
 		if env.epLn != nil {
 			_ = env.epLn.Close()
 		}
@@ -501,7 +563,15 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		_, err = ApplySeatV2(ctx, env.applyOptions(&mockRunning))
 		assertSeatErrCode(t, err, ErrCodeAwaitingDependency, 3)
 
-		// Verify claim does NOT exist in default sibling claims dir, ONLY in customClaims.
+		// Confirm launch state was removed by teardown, default sibling dirs have NO records,
+		// and only nonstandard customOps/customClaims hold the durable op record + claim.
+		if _, stErr := os.Lstat(filepath.Join(env.dirs.LockDir, env.cfg.Seat+".state.json")); !os.IsNotExist(stErr) {
+			t.Fatalf("expected launch state removed after revocation teardown, err=%v", stErr)
+		}
+		defaultSiblingOps := filepath.Join(filepath.Dir(env.dirs.RegistryDir), ".ops")
+		if _, ok, _ := readOpRecord(defaultSiblingOps, env.cfg.Seat); ok {
+			t.Fatalf("expected no op record in default sibling dir %s", defaultSiblingOps)
+		}
 		defaultSiblingClaims := filepath.Join(filepath.Dir(env.dirs.RegistryDir), "claims")
 		if _, ok, _ := readPendingClaim(defaultSiblingClaims, env.cfg.Seat); ok {
 			t.Fatalf("expected no claim in default sibling dir %s", defaultSiblingClaims)
@@ -510,7 +580,7 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 			t.Fatalf("expected revocation claim in customClaims %s, ok=%t err=%v", customClaims, ok, cerr)
 		}
 
-		// Standalone SeatUp WITHOUT passing ClaimsDir MUST reconcile opRec.EffectiveDirs.ClaimsDir and fail closed!
+		// Standalone SeatUp WITHOUT passing OpsDir or ClaimsDir MUST reconcile via <LockDir>/<seat>.dirs.json and fail closed!
 		upSafety := env.applyOptions(&mockRunning).Safety
 		blockedUp, _ := SeatUp(ctx, SeatUpOptions{
 			Seat:         env.cfg.Seat,

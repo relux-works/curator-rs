@@ -1031,6 +1031,14 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
 		return fail(rep, err)
 	}
+	if err := writeSeatDirBinding(lifeLock.dir, seatDirBinding{
+		Seat:        pol.Config.Seat,
+		RegistryDir: dirs.RegistryDir,
+		OpsDir:      dirs.OpsDir,
+		ClaimsDir:   dirs.ClaimsDir,
+	}); err != nil {
+		return fail(rep, fmt.Errorf("persisting seat directory binding: %w", err))
+	}
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "publish_claim", Status: "applied", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)})
 
 	stopPriorGeneration := func(stepName, detail string) error {
@@ -1152,6 +1160,9 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			uids = append(uids, uid)
 		}
 		slices.Sort(uids)
+		if len(uids) == 0 {
+			return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: cannot verify zero live seat PIDs before Stage 3: no resolvable OS UID for prior opted-in seat %q (user=%q)", pol.Config.Seat, fallback(priorManifestUser, pol.Config.User)))
+		}
 		for _, uid := range uids {
 			if err := eng.ensureZeroSeatPIDs(pol.Config.Seat, uid); err != nil {
 				return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: %w", err))
@@ -2051,6 +2062,7 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if err := finalizeRetirementLocked(ctx, opts.Seat, dirs, a); err != nil {
 		return fail(rep, err)
 	}
+	_ = removeSeatDirBinding(lifeLock.dir, opts.Seat)
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "unregister_and_cleanup", Status: "applied", Detail: "manifest, claim, and operation record removed; /opt/haligward/bin and OS user preserved"})
 	rep.Status = "removed"
 	return rep, nil

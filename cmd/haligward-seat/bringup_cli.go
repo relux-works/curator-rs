@@ -115,6 +115,8 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 	var quiet, jsonOut bool
 	bindSeatTargetFlags(fs, &opts.Seat, &opts.All, &opts.ConfigPath, &opts.RegistryDir, &opts.SharedBinDir)
 	fs.StringVar(&opts.SandboxDir, "sandbox-dir", seatprobe.DefaultSandboxDir, "Seatbelt SBPL profile directory")
+	fs.StringVar(&opts.LockDir, "lock-dir", "", "root-private seat lock/state directory")
+	fs.StringVar(&opts.ClaimsDir, "claims-dir", "", "operator-readable pending claims directory")
 	fs.StringVar(&opts.PFTokenDir, "pf-token-dir", seatprobe.DefaultPFTokenDir, "legacy PF token directory to purge if present")
 	fs.BoolVar(&opts.Verify, "verify", true, "verify seat health after bring-up")
 	fs.BoolVar(&opts.DryRun, "dry-run", false, "show planned bring-up without applying changes")
@@ -142,6 +144,8 @@ func runDown(args []string, stdout, stderr io.Writer) int {
 	var quiet, jsonOut bool
 	bindSeatTargetFlags(fs, &opts.Seat, &opts.All, &opts.ConfigPath, &opts.RegistryDir, &opts.SharedBinDir)
 	fs.StringVar(&opts.SandboxDir, "sandbox-dir", seatprobe.DefaultSandboxDir, "Seatbelt SBPL profile directory")
+	fs.StringVar(&opts.LockDir, "lock-dir", "", "root-private seat lock/state directory")
+	fs.StringVar(&opts.ClaimsDir, "claims-dir", "", "operator-readable pending claims directory")
 	fs.StringVar(&opts.PFTokenDir, "pf-token-dir", seatprobe.DefaultPFTokenDir, "legacy PF token directory to purge if present")
 	fs.BoolVar(&opts.DryRun, "dry-run", false, "show planned teardown without applying changes")
 	fs.BoolVar(&quiet, "quiet", false, "suppress progress logging on stderr")
@@ -168,6 +172,8 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	var jsonOut bool
 	bindSeatTargetFlags(fs, &opts.Seat, &opts.All, &opts.ConfigPath, &opts.RegistryDir, &opts.SharedBinDir)
 	fs.StringVar(&opts.SandboxDir, "sandbox-dir", seatprobe.DefaultSandboxDir, "Seatbelt SBPL profile directory")
+	fs.StringVar(&opts.LockDir, "lock-dir", "", "root-private seat lock/state directory")
+	fs.StringVar(&opts.ClaimsDir, "claims-dir", "", "operator-readable pending claims directory")
 	fs.BoolVar(&jsonOut, "json", false, "emit structured JSON report")
 	fs.DurationVar(&opts.Timeout, "timeout", 15*time.Second, "per-command timeout")
 	if err := parseBringupFlags(fs, args); err != nil {

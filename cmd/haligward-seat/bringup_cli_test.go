@@ -257,3 +257,43 @@ func TestBringupCLIHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestBringupCLILockAndClaimsDirFlags(t *testing.T) {
+	restoreBringupHooks(t)
+	var gotUp seatprobe.SeatUpOptions
+	var gotDown seatprobe.SeatDownOptions
+	var gotStatus seatprobe.SeatStatusOptions
+	seatUpFn = func(_ context.Context, opts seatprobe.SeatUpOptions) (seatprobe.SeatUpBatchResult, error) {
+		gotUp = opts
+		return seatprobe.SeatUpBatchResult{OK: true}, nil
+	}
+	seatDownFn = func(_ context.Context, opts seatprobe.SeatDownOptions) (seatprobe.SeatDownBatchResult, error) {
+		gotDown = opts
+		return seatprobe.SeatDownBatchResult{OK: true}, nil
+	}
+	seatStatusFn = func(_ context.Context, opts seatprobe.SeatStatusOptions) (seatprobe.SeatStatusBatchResult, error) {
+		gotStatus = opts
+		return seatprobe.SeatStatusBatchResult{OK: true}, nil
+	}
+	for _, tc := range []struct {
+		args []string
+	}{
+		{[]string{"up", "demo", "--lock-dir", "/tmp/lck", "--claims-dir", "/tmp/clm"}},
+		{[]string{"down", "demo", "--lock-dir", "/tmp/lck", "--claims-dir", "/tmp/clm"}},
+		{[]string{"status", "--all", "--lock-dir", "/tmp/lck", "--claims-dir", "/tmp/clm"}},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(tc.args, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%v) exit=%d stderr=%q", tc.args, code, stderr.String())
+		}
+	}
+	if gotUp.LockDir != "/tmp/lck" || gotUp.ClaimsDir != "/tmp/clm" {
+		t.Fatalf("up flags not propagated: %+v", gotUp)
+	}
+	if gotDown.LockDir != "/tmp/lck" || gotDown.ClaimsDir != "/tmp/clm" {
+		t.Fatalf("down flags not propagated: %+v", gotDown)
+	}
+	if gotStatus.LockDir != "/tmp/lck" || gotStatus.ClaimsDir != "/tmp/clm" {
+		t.Fatalf("status flags not propagated: %+v", gotStatus)
+	}
+}
