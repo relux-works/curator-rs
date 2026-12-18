@@ -543,7 +543,6 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		}
 		env.dirs.OpsDir = customOps
 		env.dirs.ClaimsDir = customClaims
-		env.userExist = true
 		installMockAgy(env)
 		env.cfg.Harnesses = []string{"agy"}
 		env.cfg.AllowLocalTCPListen = true
