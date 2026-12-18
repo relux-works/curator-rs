@@ -613,6 +613,112 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 			assertSeatErrCode(t, admitErr, ErrCodeLocalTCPListenRevocationPending, 2)
 		}
 	})
+
+	t.Run("interrupted_initial_publication_persists_dir_binding_before_claim", func(t *testing.T) {
+		env := setupV2TestEnv(t, "revinit")
+		customOps := filepath.Join(env.root, "init-custom-ops")
+		customClaims := filepath.Join(env.root, "init-custom-claims")
+		if err := os.MkdirAll(customOps, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(customClaims, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		env.dirs.OpsDir = customOps
+		env.dirs.ClaimsDir = customClaims
+		installMockAgy(env)
+		// Seed a prior opted-in registered manifest on disk WITHOUT any prior Apply run
+		// (so NO .dirs.json, NO .state.json, and NO .op.json exist yet!).
+		priorCfg := env.cfg
+		priorCfg.Harnesses = []string{"agy"}
+		priorCfg.AllowLocalTCPListen = true
+		priorRaw, err := json.MarshalIndent(priorCfg, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Revoke allow_local_tcp_listen=false on first Apply, and block right after Stage 2 via live PID!
+		env.cfg.Harnesses = []string{"agy"}
+		env.cfg.AllowLocalTCPListen = false
+		env.writeConfig()
+		mockRunning := false
+		opts := env.applyOptions(&mockRunning)
+		opts.ListUIDPIDs = func(uid uint32) ([]int, error) { return []int{77777}, nil }
+		_, err = ApplySeatV2(ctx, opts)
+		if err == nil || !strings.Contains(err.Error(), "77777") {
+			t.Fatalf("expected revocation blocked on live PID after Stage 2, got: %v", err)
+		}
+		// Simulate crash before .op.json was written by removing .op.json while keeping .dirs.json + claim!
+		_ = os.Remove(filepath.Join(customOps, env.cfg.Seat+".op.json"))
+		// Verify <LockDir>/<seat>.dirs.json was persisted BEFORE claim publication and still blocks standalone SeatUp + admission!
+		upSafety := env.applyOptions(&mockRunning).Safety
+		blockedUp, _ := SeatUp(ctx, SeatUpOptions{
+			Seat:         env.cfg.Seat,
+			RegistryDir:  env.dirs.RegistryDir,
+			SandboxDir:   env.dirs.SandboxDir,
+			LockDir:      env.dirs.LockDir,
+			SharedBinDir: env.dirs.SharedBinDir,
+			Verify:       false,
+			Safety:       upSafety,
+			GetEUID:      func() int { return 0 },
+		})
+		if blockedUp.OK || len(blockedUp.Seats) == 0 || !strings.Contains(blockedUp.Seats[0].Error, ErrCodeLocalTCPListenRevocationPending) {
+			t.Fatalf("expected SeatUp blocked after interrupted initial publication, got %+v", blockedUp)
+		}
+		if runtime.GOOS == "darwin" {
+			sbPath := filepath.Join(env.dirs.SandboxDir, env.cfg.Seat+".sb")
+			if err := os.WriteFile(sbPath, []byte("(version 1)\n(deny default)\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			adm, admitErr := acquireSeatSandboxLaunchWithLock(env.cfg.Seat, uint32(env.seatUID), env.dirs.SandboxDir, env.dirs.RegistryDir, 0, env.dirs.LockDir, nil)
+			if adm != nil {
+				adm.Close()
+			}
+			assertSeatErrCode(t, admitErr, ErrCodeLocalTCPListenRevocationPending, 2)
+		}
+	})
+
+	t.Run("distinct_unresolved_prior_manifest_user_refuses_even_when_replacement_user_resolves", func(t *testing.T) {
+		env := setupV2TestEnv(t, "revdiffu")
+		installMockAgy(env)
+		// Seed a prior opted-in registered manifest with a DIFFERENT user that does NOT resolve!
+		priorCfg := env.cfg
+		priorCfg.User = "hw-prior-gone"
+		priorCfg.Harnesses = []string{"agy"}
+		priorCfg.AllowLocalTCPListen = true
+		priorRaw, err := json.MarshalIndent(priorCfg, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(env.dirs.RegistryDir, env.cfg.Seat+".json"), append(priorRaw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Desired replacement config revokes allow_local_tcp_listen with env.cfg.User (which DOES resolve!).
+		env.cfg.Harnesses = []string{"agy"}
+		env.cfg.AllowLocalTCPListen = false
+		env.writeConfig()
+
+		mockRunning := false
+		opts := env.applyOptions(&mockRunning)
+		origLookup := opts.Safety.LookupUser
+		opts.Safety.LookupUser = func(name string) UserAccount {
+			if name == "hw-prior-gone" {
+				return UserAccount{Exists: false, Username: name}
+			}
+			return origLookup(name)
+		}
+		repFail, err := ApplySeatV2(ctx, opts)
+		if err == nil || !strings.Contains(err.Error(), "hw-prior-gone") {
+			t.Fatalf("expected refusal when distinct prior manifest user is unresolvable, got rep=%+v err=%v", repFail, err)
+		}
+		for _, st := range repFail.Steps {
+			if st.Name == "sync_bins" || st.Name == "revoked_local_tcp_listen_zero_pids" {
+				t.Fatalf("unexpected step %q recorded when prior user was unresolvable: %+v", st.Name, repFail.Steps)
+			}
+		}
+	})
 }
 
 func TestProgrammaticResolveSeatPolicyRejectsOmittedHarnessesForLocalTCPListen(t *testing.T) {

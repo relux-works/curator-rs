@@ -999,6 +999,18 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 	revokingLocalTCPListen := !pol.Config.AllowLocalTCPListen && ((hasExistingClaim && existingClaim.RevokingLocalTCPListen) || priorAllowLocalTCP)
 
+	// Persist root-private directory binding BEFORE publishing any claim or op record
+	// so even an interrupted first publication with custom --ops-dir/--claims-dir
+	// remains discoverable by standalone SeatUp and SeatAdmission (Gate-2 P1-2).
+	if err := writeSeatDirBinding(lifeLock.dir, seatDirBinding{
+		Seat:        pol.Config.Seat,
+		RegistryDir: dirs.RegistryDir,
+		OpsDir:      dirs.OpsDir,
+		ClaimsDir:   dirs.ClaimsDir,
+	}); err != nil {
+		return fail(rep, fmt.Errorf("persisting seat directory binding: %w", err))
+	}
+
 	// Stage 2 (R1:25 / HW-SEAT2-006/007): Publish operator-readable pending claim
 	// and reconcile cross-seat release compatibility under Level-2 <registryDir>/.registry.lock
 	// BEFORE staging shared binaries under Level-2 .bins.lock (disjoint Level-2 lock order;
@@ -1030,14 +1042,6 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {
 		return fail(rep, err)
-	}
-	if err := writeSeatDirBinding(lifeLock.dir, seatDirBinding{
-		Seat:        pol.Config.Seat,
-		RegistryDir: dirs.RegistryDir,
-		OpsDir:      dirs.OpsDir,
-		ClaimsDir:   dirs.ClaimsDir,
-	}); err != nil {
-		return fail(rep, fmt.Errorf("persisting seat directory binding: %w", err))
 	}
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "publish_claim", Status: "applied", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)})
 
@@ -1140,27 +1144,42 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			lookup = defaultLookupUser
 		}
 		uidSet := map[uint32]bool{}
-		for _, uname := range []string{pol.Config.User, priorManifestUser, opRec.TargetUser} {
-			uname = strings.TrimSpace(uname)
-			if uname == "" {
-				continue
+		priorResolved := false
+		if u := strings.TrimSpace(priorManifestUser); u != "" {
+			if acct := lookup(u); acct.Exists && acct.UID >= MinSeatUID {
+				uidSet[uint32(acct.UID)] = true
+				priorResolved = true
+			} else if priorStateUID < MinSeatUID && opRec.CreatedUID < MinSeatUID {
+				return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: cannot verify zero live seat PIDs before Stage 3: prior opted-in manifest user %q did not resolve to a valid OS UID", u))
 			}
-			if acct := lookup(uname); acct.Exists && acct.UID >= MinSeatUID {
+		}
+		if u := strings.TrimSpace(opRec.TargetUser); u != "" {
+			if acct := lookup(u); acct.Exists && acct.UID >= MinSeatUID {
+				uidSet[uint32(acct.UID)] = true
+				priorResolved = true
+			} else if opRec.CreatedUID < MinSeatUID && priorStateUID < MinSeatUID && !priorResolved {
+				return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: cannot verify zero live seat PIDs before Stage 3: prior operation target user %q did not resolve to a valid OS UID", u))
+			}
+		}
+		if u := strings.TrimSpace(pol.Config.User); u != "" {
+			if acct := lookup(u); acct.Exists && acct.UID >= MinSeatUID {
 				uidSet[uint32(acct.UID)] = true
 			}
 		}
 		if opRec.CreatedUID >= MinSeatUID {
 			uidSet[uint32(opRec.CreatedUID)] = true
+			priorResolved = true
 		}
 		if priorStateUID >= MinSeatUID {
 			uidSet[priorStateUID] = true
+			priorResolved = true
 		}
 		uids := make([]uint32, 0, len(uidSet))
 		for uid := range uidSet {
 			uids = append(uids, uid)
 		}
 		slices.Sort(uids)
-		if len(uids) == 0 {
+		if len(uids) == 0 || (priorManifestUser != "" && !priorResolved) {
 			return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: cannot verify zero live seat PIDs before Stage 3: no resolvable OS UID for prior opted-in seat %q (user=%q)", pol.Config.Seat, fallback(priorManifestUser, pol.Config.User)))
 		}
 		for _, uid := range uids {
@@ -2058,11 +2077,15 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 		rep.Steps = append(rep.Steps, LifecycleStep{Name: "verify_proxy_retired", Status: "applied", Detail: retiredPath})
 	}
 
-	// Phase B: Finalize unregistration + claim + operation record cleanup atomically under Level-2 .registry.lock (HW-SEAT2-008).
+	// Phase B: Remove root-private directory binding BEFORE finalizing unregistration so
+	// cleanup failures keep retirement state retryable instead of reporting "removed" (Gate-2 P2-2).
+	if err := removeSeatDirBinding(lifeLock.dir, opts.Seat); err != nil {
+		return fail(rep, fmt.Errorf("removing seat directory binding: %w", err))
+	}
+	// Finalize unregistration + claim + operation record cleanup atomically under Level-2 .registry.lock (HW-SEAT2-008).
 	if err := finalizeRetirementLocked(ctx, opts.Seat, dirs, a); err != nil {
 		return fail(rep, err)
 	}
-	_ = removeSeatDirBinding(lifeLock.dir, opts.Seat)
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "unregister_and_cleanup", Status: "applied", Detail: "manifest, claim, and operation record removed; /opt/haligward/bin and OS user preserved"})
 	rep.Status = "removed"
 	return rep, nil
