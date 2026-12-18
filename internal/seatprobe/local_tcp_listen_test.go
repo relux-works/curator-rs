@@ -543,6 +543,7 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		}
 		env.dirs.OpsDir = customOps
 		env.dirs.ClaimsDir = customClaims
+		env.userExist = true
 		installMockAgy(env)
 		env.cfg.Harnesses = []string{"agy"}
 		env.cfg.AllowLocalTCPListen = true
@@ -626,6 +627,7 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		}
 		env.dirs.OpsDir = customOps
 		env.dirs.ClaimsDir = customClaims
+		env.userExist = true
 		installMockAgy(env)
 		// Seed a prior opted-in registered manifest on disk WITHOUT any prior Apply run
 		// (so NO .dirs.json, NO .state.json, and NO .op.json exist yet!).
