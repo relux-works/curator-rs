@@ -512,8 +512,12 @@ func TestV2ApplyTimelyLocalTCPListenRevocationOnWaitingStates(t *testing.T) {
 		env.writeConfig()
 
 		opts := env.applyOptions(&mockRunning)
+		origLookup := opts.Safety.LookupUser
 		opts.Safety.LookupUser = func(name string) UserAccount {
-			return UserAccount{Exists: false, Username: name}
+			if name == env.cfg.User {
+				return UserAccount{Exists: false, Username: name}
+			}
+			return origLookup(name)
 		}
 		repFail, err := ApplySeatV2(ctx, opts)
 		if err == nil || !strings.Contains(err.Error(), "no resolvable OS UID") {
