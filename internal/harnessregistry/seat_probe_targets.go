@@ -38,10 +38,11 @@ type SeatProbeTarget struct {
 	AuthStatusArgs       []string
 	MinimalCallArgs      []string
 	LoginArgs            []string
-	CredentialFiles      []string
-	AuthEnvVars          []string
-	BrowserPopupOnUnauth bool
-	AuthSync             SeatAuthSyncSpec
+	CredentialFiles        []string
+	AuthEnvVars            []string
+	BrowserPopupOnUnauth   bool
+	RequiresLocalTCPListen bool
+	AuthSync               SeatAuthSyncSpec
 }
 
 // DefaultSeatProbeTargets returns the canonical Step-0 3-harness probe matrix.
@@ -101,9 +102,10 @@ func DefaultSeatProbeTargets() []SeatProbeTarget {
 			AuthStatusArgs:       []string{"models"},
 			MinimalCallArgs:      []string{"-p", "Reply with exactly OK.", "--output-format", "text", "--print-timeout", "20s"},
 			LoginArgs:            []string{},
-			CredentialFiles:      []string{"antigravity-oauth-token", "antigravity-cli/antigravity-oauth-token"},
-			AuthEnvVars:          []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
-			BrowserPopupOnUnauth: true,
+			CredentialFiles:        []string{"antigravity-oauth-token", "antigravity-cli/antigravity-oauth-token"},
+			AuthEnvVars:            []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+			BrowserPopupOnUnauth:   true,
+			RequiresLocalTCPListen: true,
 			AuthSync: SeatAuthSyncSpec{
 				CopyFiles: []SeatAuthSyncFile{
 					{

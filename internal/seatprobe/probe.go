@@ -680,10 +680,7 @@ func ensureSeatDirsAsUser(run func(extraEnv []string, binary string, args []stri
 	return res
 }
 
-func resolveTargets(requested []string) ([]harnessregistry.SeatProbeTarget, error) {
-	if len(requested) == 0 {
-		return harnessregistry.DefaultSeatProbeTargets(), nil
-	}
+func resolveExplicitTargets(requested []string) ([]harnessregistry.SeatProbeTarget, error) {
 	seen := map[string]bool{}
 	var out []harnessregistry.SeatProbeTarget
 	for _, raw := range requested {
@@ -702,10 +699,42 @@ func resolveTargets(requested []string) ([]harnessregistry.SeatProbeTarget, erro
 			}
 		}
 	}
+	return out, nil
+}
+
+func resolveTargets(requested []string) ([]harnessregistry.SeatProbeTarget, error) {
+	if len(requested) == 0 {
+		return harnessregistry.DefaultSeatProbeTargets(), nil
+	}
+	out, err := resolveExplicitTargets(requested)
+	if err != nil {
+		return nil, err
+	}
 	if len(out) == 0 {
 		return harnessregistry.DefaultSeatProbeTargets(), nil
 	}
 	return out, nil
+}
+
+// validateLocalTCPListenHarnesses enforces that allow_local_tcp_listen=true is
+// paired with an explicitly declared harness requiring a local TCP listener
+// (e.g. agy/antigravity), never falling back to DefaultSeatProbeTargets().
+func validateLocalTCPListenHarnesses(requested []string) error {
+	targets, err := resolveExplicitTargets(requested)
+	if err != nil {
+		return err
+	}
+	for _, t := range targets {
+		if t.RequiresLocalTCPListen {
+			return nil
+		}
+	}
+	return newSeatError(
+		ErrCodeLocalTCPListenRequiresHarness,
+		ErrorKindUsage,
+		"allow_local_tcp_listen requires an explicit eligible harness (e.g. agy) in harnesses",
+		nil,
+	)
 }
 
 func findOperatorBinary(binary, operatorHome string) string {

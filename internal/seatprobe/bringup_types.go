@@ -35,6 +35,7 @@ type SandboxCheckResult struct {
 	ProcessSandboxed           bool     `json:"process_sandboxed"`
 	NetworkRestricted          bool     `json:"network_restricted"`
 	AllowedLoopbackPort        uint16   `json:"allowed_loopback_port,omitempty"`
+	AllowLocalTCPListen        bool     `json:"allow_local_tcp_listen,omitempty"`
 	AllowedUnixSocketDirs      []string `json:"allowed_unix_socket_dirs,omitempty"`
 	AllowedUnixSocketEndpoints []string `json:"allowed_unix_socket_endpoints,omitempty"`
 	Detail                     string   `json:"detail,omitempty"`

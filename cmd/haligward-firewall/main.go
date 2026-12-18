@@ -50,8 +50,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage (DRY-RUN ONLY — macOS Seatbelt SBPL; ZERO PF user/group rules):
-  haligward-firewall plan     --seat <name> --uid <uid> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--unix-dir <path>]... [--json]
-  haligward-firewall validate --uid <uid> --rules <path> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6]
+  haligward-firewall plan     --seat <name> --uid <uid> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--allow-local-tcp-listen] [--unix-dir <path>]... [--json]
+  haligward-firewall validate --uid <uid> --rules <path> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--allow-local-tcp-listen]
 `)
 }
 
@@ -64,6 +64,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	unixOnly := fs.Bool("unix-only", false, "deny all TCP/UDP including loopback TCP")
 	allowIPv6 := fs.Bool("ipv6", false, "also allow [::1]:proxy-port loopback TCP (shorthand for --family both)")
 	family := fs.String("family", "", "exact loopback IP family: ipv4, ipv6, or both")
+	allowLocalTCPListen := fs.Bool("allow-local-tcp-listen", false, "explicitly allow IPv4 local TCP bind+inbound for eligible harnesses (e.g. agy); forbidden with --unix-only")
 	var unixDirs stringSliceFlag
 	fs.Var(&unixDirs, "unix-dir", "allowlisted canonical AF_UNIX socket directory (repeatable)")
 	asJSON := fs.Bool("json", false, "output JSON plan")
@@ -80,6 +81,10 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	if *unixOnly && (*family != "" || *allowIPv6) {
 		fmt.Fprintln(stderr, "haligward-firewall: --family/--ipv6 cannot be combined with --unix-only")
+		return 2
+	}
+	if *unixOnly && *allowLocalTCPListen {
+		fmt.Fprintln(stderr, "haligward-firewall: --allow-local-tcp-listen cannot be combined with --unix-only")
 		return 2
 	}
 
@@ -100,6 +105,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		AllowLoopbackIPv6:   *allowIPv6,
 		ProxyLoopbackFamily: *family,
 		UnixSocketDirs:      unixDirs,
+		AllowLocalTCPListen: *allowLocalTCPListen,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "haligward-firewall: %v\n", err)
@@ -129,6 +135,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	unixOnly := fs.Bool("unix-only", false, "forbid all TCP allow rules")
 	allowIPv6 := fs.Bool("ipv6", false, "allow [::1]:proxy-port TCP rule (shorthand for --family both)")
 	family := fs.String("family", "", "exact loopback IP family: ipv4, ipv6, or both")
+	allowLocalTCPListen := fs.Bool("allow-local-tcp-listen", false, "explicitly expect IPv4 local TCP bind+inbound rules (requires --proxy-port)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -148,8 +155,12 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "haligward-firewall: --unix-only cannot be combined with --proxy-port")
 		return 2
 	}
-	if (*family != "" || *allowIPv6) && *proxyPort == 0 {
-		fmt.Fprintln(stderr, "haligward-firewall: --family/--ipv6 requires --proxy-port")
+	if *unixOnly && *allowLocalTCPListen {
+		fmt.Fprintln(stderr, "haligward-firewall: --allow-local-tcp-listen cannot be combined with --unix-only")
+		return 2
+	}
+	if (*family != "" || *allowIPv6 || *allowLocalTCPListen) && *proxyPort == 0 {
+		fmt.Fprintln(stderr, "haligward-firewall: --family/--ipv6/--allow-local-tcp-listen requires --proxy-port")
 		return 2
 	}
 	if *rulesPath == "" {
@@ -182,7 +193,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "haligward-firewall: %v\n", ferr)
 			return 2
 		}
-		err = fw.ValidateProfileFamily(uint32(*uid), uint16(*proxyPort), fam, string(raw))
+		err = fw.ValidateProfileFamilyWithOptions(uint32(*uid), uint16(*proxyPort), fam, *allowLocalTCPListen, string(raw))
 	} else {
 		err = fw.ValidateRules(uint32(*uid), string(raw))
 	}

@@ -169,6 +169,7 @@ type SeatConfig struct {
 	Group               string                   `json:"group,omitempty"`
 	Hidden              bool                     `json:"hidden"`
 	Harnesses           []string                 `json:"harnesses,omitempty"`
+	AllowLocalTCPListen bool                     `json:"allow_local_tcp_listen,omitempty"`
 	Plugins             *SeatPluginsConfig       `json:"plugins,omitempty"`
 	ZeroSecret          *SeatZeroSecretConfig    `json:"zero_secret,omitempty"`
 	Runtime             *SeatRuntimeConfig       `json:"runtime,omitempty"`
@@ -436,6 +437,11 @@ func (c SeatConfig) Validate(sctx SafetyContext) error {
 	}
 	if len(c.Harnesses) > 0 {
 		if _, err := resolveTargets(c.Harnesses); err != nil {
+			return err
+		}
+	}
+	if c.AllowLocalTCPListen {
+		if err := validateLocalTCPListenHarnesses(c.Harnesses); err != nil {
 			return err
 		}
 	}

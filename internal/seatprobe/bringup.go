@@ -932,6 +932,7 @@ type seatLaunchState struct {
 	RunnerStartUsec        uint64   `json:"runner_start_usec,omitempty"`
 	ProxyPort              uint16   `json:"proxy_port"`
 	ProxyFamily            string   `json:"proxy_family"`
+	AllowLocalTCPListen    bool     `json:"allow_local_tcp_listen,omitempty"`
 	UnixSocketDirs         []string `json:"unix_socket_dirs,omitempty"`
 	UnixSocketEndpoints    []string `json:"unix_socket_endpoints,omitempty"`
 	ActivationGeneration   string   `json:"activation_generation,omitempty"`
@@ -1538,10 +1539,19 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 		return fail(fmt.Errorf("seatprobe: loading registered manifest for %q: %w", seat, merr))
 	}
 	cfg := manifests[0].cfg
-	if !cfg.IsV2() {
-		if err := fw.ValidateRules(seatUID, string(raw)); err != nil {
-			return fail(fmt.Errorf("seatprobe: invalid Seatbelt profile %s: %w", profilePath, err))
+	effClaimsDir := strings.TrimSpace(claimsDir)
+	if effClaimsDir == "" {
+		if regDir != "" && filepath.Clean(regDir) != DefaultRegistryDir {
+			effClaimsDir = filepath.Join(filepath.Dir(filepath.Clean(regDir)), "claims")
+		} else {
+			effClaimsDir = DefaultClaimsDir
 		}
+	}
+	if claim, cexists, cerr := readPendingClaim(effClaimsDir, cfg.Seat); cerr != nil {
+		return fail(fmt.Errorf("seatprobe: reading pending claim for %q: %w", cfg.Seat, cerr))
+	} else if cexists && claim.RevokingLocalTCPListen && cfg.AllowLocalTCPListen {
+		return fail(newSeatError(ErrCodeLocalTCPListenRevocationPending, ErrorKindUsage,
+			fmt.Sprintf("seat %q has pending allow_local_tcp_listen revocation (operation %s); complete apply convergence before admitting", cfg.Seat, claim.OperationID), nil))
 	}
 	rt := *cfg.Runtime
 	effOpUID := allowedOperatorUID
@@ -1573,21 +1583,9 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	if uerr != nil {
 		return fail(uerr)
 	}
-	fwPol := seatfirewall.Policy{
-		SeatName:            cfg.Seat,
-		Execution:           rt.Execution,
-		SeatUID:             seatUID,
-		OperatorUID:         uint32(e.operator),
-		SudoUID:             uint32(max(0, e.sudo)),
-		ProxyPort:           expectedPort,
-		ProxyLoopbackFamily: family,
-		UnixSocketDirs:      resPol.SeatUnixSocketDirs,
-		UnixSocketEndpoints: resPol.ExternalUnixEndpoints,
-	}
-	if cfg.IsV2() {
-		if verr := fw.ValidateProfileForPolicy(fwPol, string(raw)); verr != nil {
-			return fail(fmt.Errorf("seatprobe: invalid v2 Seatbelt profile %s: %w", profilePath, verr))
-		}
+	fwPol := seatFirewallPolicy(cfg, rt, seatUID, uint32(e.operator), uint32(max(0, e.sudo)), expectedPort, family, resPol.SeatUnixSocketDirs, resPol.ExternalUnixEndpoints)
+	if verr := fw.ValidateProfileForPolicy(fwPol, string(raw)); verr != nil {
+		return fail(fmt.Errorf("seatprobe: invalid Seatbelt profile %s: %w", profilePath, verr))
 	}
 	plan, perr := fw.Plan(fwPol)
 	if perr != nil {
@@ -1835,6 +1833,30 @@ func (e seatEngine) ensureSeatPIDsBelongToLaunch(seat string, seatUID uint32, ho
 	return verified, nil
 }
 
+// seatFirewallPolicy constructs the single authoritative seatfirewall.Policy
+// shared across SeatAdmission, SeatUp, SeatStatus, and v2 Apply.
+func seatFirewallPolicy(
+	cfg SeatConfig,
+	rt SeatRuntimeConfig,
+	seatUID, operatorUID, sudoUID uint32,
+	proxyPort uint16,
+	family string,
+	unixDirs, unixEndpoints []string,
+) seatfirewall.Policy {
+	return seatfirewall.Policy{
+		SeatName:            cfg.Seat,
+		Execution:           rt.Execution,
+		SeatUID:             seatUID,
+		OperatorUID:         operatorUID,
+		SudoUID:             sudoUID,
+		ProxyPort:           proxyPort,
+		ProxyLoopbackFamily: family,
+		UnixSocketDirs:      unixDirs,
+		UnixSocketEndpoints: unixEndpoints,
+		AllowLocalTCPListen: cfg.AllowLocalTCPListen,
+	}
+}
+
 func (e seatEngine) inspectSandbox(
 	ctx context.Context,
 	sb *SandboxCheckResult,
@@ -1855,6 +1877,7 @@ func (e seatEngine) inspectSandbox(
 	sb.AllowedLoopbackPort = expectedPort
 	sb.AllowedUnixSocketDirs = expectedUnixDirs
 	if expectedPolicy != nil {
+		sb.AllowLocalTCPListen = expectedPolicy.AllowLocalTCPListen
 		sb.AllowedUnixSocketEndpoints = expectedPolicy.UnixSocketEndpoints
 	}
 	if sb.ProfilePath == "" {
@@ -1961,6 +1984,11 @@ func (e seatEngine) inspectSandbox(
 		if expectedPlan != "" && st.ProfileSHA256 != sha256Hex(expectedPlan) {
 			sb.Status = "failed"
 			sb.Detail = "running Sanctuary host was launched under a different Seatbelt profile digest than current policy; restart required"
+			return false, errors.New(sb.Detail)
+		}
+		if expectedPolicy != nil && st.AllowLocalTCPListen != expectedPolicy.AllowLocalTCPListen {
+			sb.Status = "failed"
+			sb.Detail = fmt.Sprintf("running Sanctuary host allow_local_tcp_listen=%t differs from current policy (%t); restart required", st.AllowLocalTCPListen, expectedPolicy.AllowLocalTCPListen)
 			return false, errors.New(sb.Detail)
 		}
 		if runnerPID > 0 && runnerPID != hostPID {
@@ -2525,6 +2553,9 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	} else if cexists && claim.PendingRetirement {
 		return newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
 			fmt.Sprintf("seat %q has pending retirement (operation %s); complete proxy-remove and remove before activating", cfg.Seat, claim.OperationID), nil)
+	} else if cexists && claim.RevokingLocalTCPListen && cfg.AllowLocalTCPListen {
+		return newSeatError(ErrCodeLocalTCPListenRevocationPending, ErrorKindUsage,
+			fmt.Sprintf("seat %q has pending allow_local_tcp_listen revocation (operation %s); complete apply convergence before reactivating", cfg.Seat, claim.OperationID), nil)
 	}
 	cred, err := e.credential(m, true)
 	if err != nil {
@@ -2578,33 +2609,14 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		return err
 	}
 	fw := seatfirewall.NewMacOSSeatbeltBackend()
-	fwPol := seatfirewall.Policy{
-		SeatName:            cfg.Seat,
-		Execution:           rt.Execution,
-		SeatUID:             cred.UID,
-		OperatorUID:         uint32(e.operator),
-		SudoUID:             uint32(max(0, e.sudo)),
-		ProxyPort:           r.Proxy.Port,
-		ProxyLoopbackFamily: family,
-		UnixSocketDirs:      unixDirs,
-		UnixSocketEndpoints: unixEndpoints,
-	}
-	var v2PolicyPtr *seatfirewall.Policy
-	if cfg.IsV2() {
-		v2PolicyPtr = &fwPol
-	}
+	fwPol := seatFirewallPolicy(cfg, rt, cred.UID, uint32(e.operator), uint32(max(0, e.sudo)), r.Proxy.Port, family, unixDirs, unixEndpoints)
+	policyPtr := &fwPol
 	plan, err := fw.Plan(fwPol)
 	if err != nil {
 		return err
 	}
-	if cfg.IsV2() {
-		if err = fw.ValidateProfileForPolicy(fwPol, plan.Rules); err != nil {
-			return err
-		}
-	} else {
-		if err = fw.ValidateProfileFamily(cred.UID, r.Proxy.Port, family, plan.Rules); err != nil {
-			return err
-		}
+	if err = fw.ValidateProfileForPolicy(fwPol, plan.Rules); err != nil {
+		return err
 	}
 	anchor, err := seatfirewall.SubAnchorForSeat(cfg.Seat)
 	if err != nil {
@@ -2616,6 +2628,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		ProfilePath:                profilePath,
 		Status:                     "planned",
 		AllowedLoopbackPort:        r.Proxy.Port,
+		AllowLocalTCPListen:        fwPol.AllowLocalTCPListen,
 		AllowedUnixSocketDirs:      unixDirs,
 		AllowedUnixSocketEndpoints: unixEndpoints,
 	}
@@ -2711,7 +2724,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	var recordedGenerationDigest string
 	r.Sanctuary, err = e.probe(ctx, cfg, cred, cred.UID)
 	if err == nil && r.Sanctuary.Alive {
-		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, v2PolicyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
+		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
 			return fmt.Errorf("existing running Sanctuary host failed Seatbelt check (%w); legacy PF left untouched — run: sudo haligward-seat down %s && sudo haligward-seat up %s", sbErr, cfg.Seat, cfg.Seat)
 		}
 		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, false); err != nil {
@@ -2821,6 +2834,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 			ProfileSHA256:          sha256Hex(plan.Rules),
 			ProxyPort:              r.Proxy.Port,
 			ProxyFamily:            family,
+			AllowLocalTCPListen:    fwPol.AllowLocalTCPListen,
 			UnixSocketDirs:         unixDirs,
 			UnixSocketEndpoints:    unixEndpoints,
 			ActivationGeneration:   genID,
@@ -2898,7 +2912,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		}
 		activeState = &st
 		// Verify live Seatbelt enforcement + full-UID lineage BEFORE purging legacy PF!
-		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, v2PolicyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
+		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
 			return rollbackNew(sbErr)
 		}
 		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, false); err != nil {
@@ -2914,7 +2928,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		if err == nil && !v.HostSockAlive {
 			err = errors.New("Sanctuary host socket is missing")
 		}
-		_, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, v2PolicyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true)
+		_, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true)
 		v.SandboxEnforced = sbErr == nil
 		pfErr := e.verifyLegacyPFClean(ctx, cfg.Seat, &r.PF)
 		v.LegacyPFClean = pfErr == nil
@@ -3331,24 +3345,12 @@ func (e seatEngine) status(ctx context.Context, m registeredManifest, opts SeatS
 	resPol, udirErr := seatResolvedUnixPolicy(cfg, regDir, opts.ClaimsDir, e.manifestAccess)
 	var unixDirs []string
 	var expectedPlan string
-	var v2PolicyPtr *seatfirewall.Policy
+	var policyPtr *seatfirewall.Policy
 	if udirErr == nil {
 		unixDirs = resPol.SeatUnixSocketDirs
 		if expectedPort > 0 {
-			fwPol := seatfirewall.Policy{
-				SeatName:            cfg.Seat,
-				Execution:           rt.Execution,
-				SeatUID:             seatUID,
-				OperatorUID:         uint32(e.operator),
-				SudoUID:             uint32(max(0, e.sudo)),
-				ProxyPort:           expectedPort,
-				ProxyLoopbackFamily: family,
-				UnixSocketDirs:      unixDirs,
-				UnixSocketEndpoints: resPol.ExternalUnixEndpoints,
-			}
-			if cfg.IsV2() {
-				v2PolicyPtr = &fwPol
-			}
+			fwPol := seatFirewallPolicy(cfg, rt, seatUID, uint32(e.operator), uint32(max(0, e.sudo)), expectedPort, family, unixDirs, resPol.ExternalUnixEndpoints)
+			policyPtr = &fwPol
 			p, pErr := seatfirewall.NewMacOSSeatbeltBackend().Plan(fwPol)
 			if pErr == nil {
 				expectedPlan = p.Rules
@@ -3366,7 +3368,7 @@ func (e seatEngine) status(ctx context.Context, m registeredManifest, opts SeatS
 	} else {
 		lockDirPath := fallback(opts.LockDir, DefaultLockDir)
 		requireLive := r.Sanctuary.Alive || r.Sanctuary.StopRequested
-		unverifiedSB, sbErr = e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, nil, cfg.Seat, seatUID, expectedPort, family, expectedPlan, unixDirs, v2PolicyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, requireLive, e.euid == 0)
+		unverifiedSB, sbErr = e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, nil, cfg.Seat, seatUID, expectedPort, family, expectedPlan, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, requireLive, e.euid == 0)
 		if r.Sanctuary.StopRequested && sbErr == nil && !unverifiedSB {
 			r.Sandbox.Status = "stopping"
 			r.Sandbox.Detail = "Sanctuary host has stop_requested=true; awaiting shutdown"
@@ -3440,7 +3442,7 @@ func RenderSeatUpBatch(r SeatUpBatchResult) string {
 			fmt.Fprintf(&b, "  resource_policy %s\n", s.ResourcePolicy.Summary())
 		}
 		if s.Sandbox.ProfilePath != "" {
-			fmt.Fprintf(&b, "  sandbox %s  %s  %s\n", s.Sandbox.ProfilePath, s.Sandbox.Status, s.Sandbox.Detail)
+			fmt.Fprintf(&b, "  sandbox %s  %s  local_tcp_listen=%t  %s\n", s.Sandbox.ProfilePath, s.Sandbox.Status, s.Sandbox.AllowLocalTCPListen, s.Sandbox.Detail)
 		}
 		if s.Verify != nil {
 			fmt.Fprintf(&b, "  verified=%t (sandbox=%t legacy_pf_clean=%t)\n", s.Verify.Passed, s.Verify.SandboxEnforced, s.Verify.LegacyPFClean)
@@ -3473,8 +3475,8 @@ func RenderSeatStatusBatch(r SeatStatusBatchResult) string {
 		host := s.Sanctuary
 		fmt.Fprintf(&b, "  sanctuary %s  alive=%t  host_pid=%d  runner_pid=%d  input_state=%s  stop_requested=%t\n",
 			host.Socket, host.Alive, host.HostPID, host.RunnerPID, host.InputState, host.StopRequested)
-		fmt.Fprintf(&b, "  sandbox %s  %s  sandboxed=%t  net_restricted=%t  %s\n",
-			s.Sandbox.ProfilePath, s.Sandbox.Status, s.Sandbox.ProcessSandboxed, s.Sandbox.NetworkRestricted, s.Sandbox.Detail)
+		fmt.Fprintf(&b, "  sandbox %s  %s  sandboxed=%t  net_restricted=%t  local_tcp_listen=%t  %s\n",
+			s.Sandbox.ProfilePath, s.Sandbox.Status, s.Sandbox.ProcessSandboxed, s.Sandbox.NetworkRestricted, s.Sandbox.AllowLocalTCPListen, s.Sandbox.Detail)
 		fmt.Fprintf(&b, "  legacy_pf %s  %s  %s\n", s.PF.Anchor, s.PF.Status, s.PF.Detail)
 	}
 	if r.Error != "" {

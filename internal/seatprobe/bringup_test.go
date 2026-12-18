@@ -1176,7 +1176,11 @@ func TestNativeLegacyPFPurgeAndUnsandboxedGuard(t *testing.T) {
 	}
 
 	// 4. Profile drift guard: if on-disk .sb differs from compiled plan while
-	// running (e.g. proxy port/unix dirs changed), repeat SeatUp MUST fail closed.
+	// running (e.g. proxy port/unix dirs changed or comment drift), repeat SeatUp MUST fail closed.
+	origBytes, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	drifted, err := seatfirewall.NewMacOSSeatbeltBackend().Plan(seatfirewall.Policy{
 		SeatName: f.seat, SeatUID: uint32(f.uid), ProxyPort: f.port,
 	})
@@ -1185,8 +1189,14 @@ func TestNativeLegacyPFPurgeAndUnsandboxedGuard(t *testing.T) {
 	}
 	nativeWrite(t, profilePath, []byte(drifted.Rules), 0644)
 	b, err = SeatUp(ctx, o)
+	if err != nil || b.OK || !strings.Contains(b.Seats[0].Error, "missing ") || !strings.Contains(b.Seats[0].Error, "subpath grant") {
+		t.Fatalf("expected exact policy grant refusal on drifted profile, got %+v %v", b, err)
+	}
+	// Harmless comment-only drift passes AST policy check and MUST still fail byte-drift guard.
+	nativeWrite(t, profilePath, append([]byte("; drift\n"), origBytes...), 0644)
+	b, err = SeatUp(ctx, o)
 	if err != nil || b.OK || !strings.Contains(b.Seats[0].Error, "differs from compiled policy") {
-		t.Fatalf("expected profile drift refusal, got %+v %v", b, err)
+		t.Fatalf("expected profile byte-drift refusal, got %+v %v", b, err)
 	}
 
 	// 5. Rollback guard: if a newly started Sanctuary fails mandatory verify,

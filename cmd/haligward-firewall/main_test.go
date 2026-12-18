@@ -124,6 +124,55 @@ func TestPlanAndValidateCLI(t *testing.T) {
 	if code := run([]string{"validate", "--uid", uidStr, "--rules", bigFile}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "exceeds") {
 		t.Fatalf("expected oversized rules refusal, got code=%d stderr=%s", code, stderr.String())
 	}
+
+	// Explicit --allow-local-tcp-listen opt-in: plan + validate parity and fail-closed refusals.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"plan", "--seat", "agyseat", "--uid", uidStr, "--proxy-port", "41238", "--allow-local-tcp-listen", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("plan --allow-local-tcp-listen failed: exit=%d stderr=%s", code, stderr.String())
+	}
+	var listenPlan seatfirewall.Plan
+	if err := json.Unmarshal(stdout.Bytes(), &listenPlan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(listenPlan.Rules, `(allow network-bind (local tcp4 "localhost:*"))`) ||
+		!strings.Contains(listenPlan.Rules, `(allow network-inbound (local tcp4 "localhost:*"))`) {
+		t.Fatalf("missing local tcp4 listen rules:\n%s", listenPlan.Rules)
+	}
+	listenFile := filepath.Join(t.TempDir(), "listen.sb")
+	if err := os.WriteFile(listenFile, []byte(listenPlan.Rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Validate MUST pass when --allow-local-tcp-listen + --proxy-port match.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"validate", "--uid", uidStr, "--proxy-port", "41238", "--allow-local-tcp-listen", "--rules", listenFile}, &stdout, &stderr); code != 0 {
+		t.Fatalf("validate --allow-local-tcp-listen failed: exit=%d stderr=%s", code, stderr.String())
+	}
+	// Validate MUST fail closed when --allow-local-tcp-listen is omitted (both with and without --proxy-port).
+	for _, args := range [][]string{
+		{"validate", "--uid", uidStr, "--proxy-port", "41238", "--rules", listenFile},
+		{"validate", "--uid", uidStr, "--rules", listenFile},
+		{"validate", "--uid", uidStr, "--proxy-port", "41234", "--allow-local-tcp-listen", "--rules", profileFile},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(args, &stdout, &stderr); code == 0 {
+			t.Fatalf("expected validate failure for %v", args)
+		}
+	}
+	// Incompatible flag combinations MUST exit 2.
+	for _, badArgs := range [][]string{
+		{"plan", "--seat", "agyseat", "--uid", uidStr, "--unix-only", "--allow-local-tcp-listen"},
+		{"validate", "--uid", uidStr, "--unix-only", "--allow-local-tcp-listen", "--rules", listenFile},
+		{"validate", "--uid", uidStr, "--allow-local-tcp-listen", "--rules", listenFile},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(badArgs, &stdout, &stderr); code != 2 {
+			t.Fatalf("expected exit 2 for %v, got code=%d stderr=%s", badArgs, code, stderr.String())
+		}
+	}
 }
 
 func TestUIDBounds(t *testing.T) {

@@ -483,6 +483,10 @@ func (b *MacOSSeatbeltBackend) Plan(p Policy) (Plan, error) {
 		if family == "ipv6" || family == "both" {
 			fmt.Fprintf(&sb, "(allow network-outbound (remote tcp6 \"localhost:%d\"))\n", p.ProxyPort)
 		}
+		if p.AllowLocalTCPListen {
+			sb.WriteString("(allow network-bind (local tcp4 \"localhost:*\"))\n")
+			sb.WriteString("(allow network-inbound (local tcp4 \"localhost:*\"))\n")
+		}
 	}
 	for _, dir := range sockets.dirs {
 		quoted, err := encodeSBPLLiteral(dir)
@@ -522,14 +526,17 @@ func (b *MacOSSeatbeltBackend) Plan(p Policy) (Plan, error) {
 
 // ValidateRules mechanically parses an SBPL profile (SeatFirewall interface)
 // without pinning a specific proxy port. Refuses any PF user/group rules,
-// unknown SBPL directives, wildcard network allows, or inverted rule ordering.
+// unknown SBPL directives, wildcard network allows, local TCP listen grants,
+// or inverted rule ordering (fail-closed).
 func (b *MacOSSeatbeltBackend) ValidateRules(seatUID uint32, profile string) error {
-	return b.validateSBPL(seatUID, false, 0, "both", profile, nil)
+	return b.validateSBPL(seatUID, false, 0, "both", false, profile, nil)
 }
 
 // ValidateProfile mechanically validates an SBPL profile against an exact
 // seat UID, expected loopback proxy port (0 = unix-socket-only, zero TCP
 // allows), and IPv6 permission ("ipv4" when allowIPv6=false, "both" when true).
+// Refuses local TCP listen rules (fail-closed); use ValidateProfileForPolicy
+// or ValidateProfileFamilyWithOptions for opted-in local TCP listen profiles.
 func (b *MacOSSeatbeltBackend) ValidateProfile(seatUID uint32, proxyPort uint16, allowIPv6 bool, profile string) error {
 	family := "ipv4"
 	if allowIPv6 {
@@ -540,24 +547,34 @@ func (b *MacOSSeatbeltBackend) ValidateProfile(seatUID uint32, proxyPort uint16,
 
 // ValidateProfileFamily mechanically validates an SBPL profile against an exact
 // seat UID, proxy port (0 = unix-socket-only), and exact loopback IP family
-// ("ipv4", "ipv6", or "both").
+// ("ipv4", "ipv6", or "both"), failing closed on local TCP listen rules.
 func (b *MacOSSeatbeltBackend) ValidateProfileFamily(seatUID uint32, proxyPort uint16, family string, profile string) error {
+	return b.ValidateProfileFamilyWithOptions(seatUID, proxyPort, family, false, profile)
+}
+
+// ValidateProfileFamilyWithOptions mechanically validates an SBPL profile
+// against exact seat UID, proxy port, loopback family, and explicit local TCP
+// listen authorization (allowLocalTCPListen requires proxyPort > 0).
+func (b *MacOSSeatbeltBackend) ValidateProfileFamilyWithOptions(seatUID uint32, proxyPort uint16, family string, allowLocalTCPListen bool, profile string) error {
 	switch family {
 	case "ipv4", "ipv6", "both":
 	default:
 		return fmt.Errorf("seatfirewall: invalid loopback family %q", family)
 	}
-	return b.validateSBPL(seatUID, true, proxyPort, family, profile, nil)
+	if allowLocalTCPListen && proxyPort == 0 {
+		return errors.New("seatfirewall: allow_local_tcp_listen requires proxy_port > 0")
+	}
+	return b.validateSBPL(seatUID, true, proxyPort, family, allowLocalTCPListen, profile, nil)
 }
 
-// ValidateProfileForPolicy pins every AF_UNIX grant and parent deny in the
-// profile to the supplied policy, including the proxy's exact loopback family.
+// ValidateProfileForPolicy pins every AF_UNIX grant, parent deny, proxy port,
+// loopback family, and local TCP listen permission in the profile to pol.
 func ValidateProfileForPolicy(pol Policy, profile string) error {
 	return NewMacOSSeatbeltBackend().ValidateProfileForPolicy(pol, profile)
 }
 
 // ValidateProfileForPolicy applies the same structural checks as ValidateRules
-// with the policy's canonical paths and port constraints.
+// with the policy's canonical paths, port, and local TCP listen constraints.
 func (b *MacOSSeatbeltBackend) ValidateProfileForPolicy(pol Policy, profile string) error {
 	if err := ValidatePolicy(pol); err != nil {
 		return err
@@ -574,7 +591,7 @@ func (b *MacOSSeatbeltBackend) ValidateProfileForPolicy(pol Policy, profile stri
 	if pol.UnixSocketOnly {
 		port = 0
 	}
-	return b.validateSBPL(pol.SeatUID, true, port, family, profile, sockets)
+	return b.validateSBPL(pol.SeatUID, true, port, family, pol.AllowLocalTCPListen, profile, sockets)
 }
 
 type sbTokenKind int
@@ -746,7 +763,7 @@ func (s *socketPolicy) expectedGrants() map[socketGrant]bool {
 	return grants
 }
 
-func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, proxyPort uint16, family string, profile string, sockets *socketPolicy) error {
+func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, proxyPort uint16, family string, allowLocalTCPListen bool, profile string, sockets *socketPolicy) error {
 	if seatUID == 0 || seatUID < MinSeatUID {
 		return fmt.Errorf("seatfirewall: hard refusal: invalid seat UID %d (must be >= %d)", seatUID, MinSeatUID)
 	}
@@ -774,6 +791,8 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 		seenAnyFileAllow   bool
 		seenTCP4           bool
 		seenTCP6           bool
+		seenTCP4Bind       bool
+		seenTCP4Inbound    bool
 	)
 	deniedParents := protectedSeatParentDirs
 	var remaining map[socketGrant]bool
@@ -907,6 +926,32 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 			}
 			seenAnyNetAllow = true
 		case len(items) == 3 && isAtom(items[0], "allow") &&
+			(isAtom(items[1], "network-bind") || isAtom(items[1], "network-inbound")) &&
+			items[2].kind == sbLParen && len(items[2].list) == 3 &&
+			isAtom(items[2].list[0], "local") && isAtom(items[2].list[1], "tcp4") &&
+			items[2].list[2].kind == sbString && items[2].list[2].val == "localhost:*":
+			if !seenDenyNetwork {
+				return errors.New("seatfirewall: network allow rule must appear after (deny network*)")
+			}
+			if !allowLocalTCPListen {
+				return fmt.Errorf("seatfirewall: unauthorized %s local tcp4 rule (allow_local_tcp_listen is disabled)", items[1].val)
+			}
+			if checkPort && proxyPort == 0 {
+				return errors.New("seatfirewall: unix-socket-only profile forbids local tcp4 listen rules")
+			}
+			if isAtom(items[1], "network-bind") {
+				if seenTCP4Bind {
+					return errors.New("seatfirewall: duplicate local tcp4 network-bind allow rule")
+				}
+				seenTCP4Bind = true
+			} else {
+				if seenTCP4Inbound {
+					return errors.New("seatfirewall: duplicate local tcp4 network-inbound allow rule")
+				}
+				seenTCP4Inbound = true
+			}
+			seenAnyNetAllow = true
+		case len(items) == 3 && isAtom(items[0], "allow") &&
 			(isAtom(items[1], "network-bind") || isAtom(items[1], "network-inbound") || isAtom(items[1], "network-outbound")) &&
 			items[2].kind == sbLParen && len(items[2].list) == 3 &&
 			isAtom(items[2].list[1], "unix-socket") &&
@@ -987,6 +1032,14 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 		}
 		if (family == "ipv6" || family == "both") && !seenTCP6 {
 			return fmt.Errorf("seatfirewall: SBPL profile missing required loopback tcp6 allow rule for port %d", proxyPort)
+		}
+	}
+	if allowLocalTCPListen {
+		if !seenTCP4Bind {
+			return errors.New("seatfirewall: SBPL profile missing required (allow network-bind (local tcp4 \"localhost:*\")) rule")
+		}
+		if !seenTCP4Inbound {
+			return errors.New("seatfirewall: SBPL profile missing required (allow network-inbound (local tcp4 \"localhost:*\")) rule")
 		}
 	}
 	return nil

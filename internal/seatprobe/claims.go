@@ -41,9 +41,10 @@ type PendingSeatClaim struct {
 	ResolvedHostSocket     string            `json:"resolved_host_socket,omitempty"`
 	UnixSocketDirs         []string          `json:"unix_socket_dirs,omitempty"`
 	UnixSocketEndpoints    []string          `json:"unix_socket_endpoints,omitempty"`
-	Execution              string            `json:"execution,omitempty"`
-	SharedBins             map[string]string `json:"shared_bins,omitempty"`
-	PendingRetirement      bool              `json:"pending_retirement,omitempty"`
+	Execution               string            `json:"execution,omitempty"`
+	SharedBins              map[string]string `json:"shared_bins,omitempty"`
+	PendingRetirement       bool              `json:"pending_retirement,omitempty"`
+	RevokingLocalTCPListen  bool              `json:"revoking_local_tcp_listen,omitempty"`
 }
 
 func claimPath(claimsDir, seat string) string {

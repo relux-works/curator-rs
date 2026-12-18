@@ -77,6 +77,12 @@ type Policy struct {
 
 	// UnixSocketEndpoints grants client-only access to exact AF_UNIX paths.
 	UnixSocketEndpoints []string `json:"unix_socket_endpoints,omitempty"`
+
+	// AllowLocalTCPListen explicitly opts an eligible seat (e.g. agy) into
+	// macOS Seatbelt IPv4 local TCP bind+listen rules required for embedded
+	// ephemeral loopback listeners. Default false (fail-closed); forbidden when
+	// UnixSocketOnly is true.
+	AllowLocalTCPListen bool `json:"allow_local_tcp_listen,omitempty"`
 }
 
 // Plan is the dry-run compilation output produced by a SeatFirewall backend.
@@ -130,6 +136,9 @@ func ValidatePolicy(p Policy) error {
 	}
 	if !p.UnixSocketOnly && p.ProxyPort == 0 {
 		return errors.New("seatfirewall: proxy_port must be > 0 unless unix_socket_only is true")
+	}
+	if p.UnixSocketOnly && p.AllowLocalTCPListen {
+		return errors.New("seatfirewall: unix_socket_only forbids allow_local_tcp_listen")
 	}
 	return nil
 }

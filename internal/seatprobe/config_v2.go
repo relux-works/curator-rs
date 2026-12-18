@@ -56,9 +56,11 @@ const (
 	ErrCodeSeatRetirementPending = "seat_retirement_pending"
 	ErrCodeConfirmationRequired  = "confirmation_required"
 	ErrCodeManifestTooLarge      = "manifest_size_exceeded"
-	ErrCodeAwaitingDependency    = "awaiting_dependency"
-	ErrCodeAwaitingProxy         = "awaiting_proxy"
-	ErrCodeAwaitingProxyRetire   = "awaiting_proxy_retirement"
+	ErrCodeAwaitingDependency              = "awaiting_dependency"
+	ErrCodeAwaitingProxy                   = "awaiting_proxy"
+	ErrCodeAwaitingProxyRetire             = "awaiting_proxy_retirement"
+	ErrCodeLocalTCPListenRequiresHarness   = "local_tcp_listen_requires_eligible_harness"
+	ErrCodeLocalTCPListenRevocationPending = "local_tcp_listen_revocation_pending"
 )
 
 // ErrorKind maps typed seat errors to deterministic CLI exit codes (0|1|2|3).
@@ -425,6 +427,12 @@ func DecodeSeatConfig(raw []byte, maxBytes int) (SeatConfig, error) {
 	}
 	if cfg.Version == "" {
 		cfg.Version = SeatConfigSchemaVersion
+	}
+	if cfg.AllowLocalTCPListen {
+		// Enforce against raw harnesses BEFORE WithDefaults() can expand omitted/empty harnesses.
+		if err := validateLocalTCPListenHarnesses(cfg.Harnesses); err != nil {
+			return SeatConfig{}, err
+		}
 	}
 	return cfg, nil
 }

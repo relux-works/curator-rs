@@ -837,7 +837,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	if opts.DryRun {
 		rep.Status = "dry_run"
 		rep.Steps = []LifecycleStep{
-			{Name: "preflight", Status: "planned", Detail: fmt.Sprintf("seat-config/v2 validated (port=%d, endpoints=%d)", pol.EffectiveProxyPort, len(pol.ExternalUnixEndpoints))},
+			{Name: "preflight", Status: "planned", Detail: fmt.Sprintf("seat-config/v2 validated (port=%d, endpoints=%d, allow_local_tcp_listen=%t)", pol.EffectiveProxyPort, len(pol.ExternalUnixEndpoints), pol.Config.AllowLocalTCPListen)},
 			{Name: "publish_claim", Status: "planned", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)},
 			{Name: "sync_bins", Status: "planned", Detail: dirs.SharedBinDir},
 			{Name: "reconcile_identity_v2", Status: "planned", Detail: fmt.Sprintf("user=%s shell=/usr/bin/false hidden=1", pol.Config.User)},
@@ -977,6 +977,19 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	opRec.TargetWorkspace = filepath.Clean(pol.Runtime.Workspace)
 	rep.OperationID = opRec.OperationID
 
+	eng := newSeatEngine(&sctx, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, opts.PeerIdentity, opts.ListUIDPIDs, opts.ProcessInfo)
+	prevState, prevStateErr := readSeatLaunchState(lifeLock.dir, pol.Config.Seat)
+	if prevStateErr != nil && !errors.Is(prevStateErr, os.ErrNotExist) {
+		return fail(rep, fmt.Errorf("reading existing seat launch state (fail closed; P1-15): %w", prevStateErr))
+	}
+	priorAllowLocalTCP := prevStateErr == nil && prevState.AllowLocalTCPListen
+	if priorLoaded, pErr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess); pErr == nil && len(priorLoaded) == 1 && priorLoaded[0].cfg.AllowLocalTCPListen {
+		priorAllowLocalTCP = true
+	} else if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
+		return fail(rep, fmt.Errorf("reading prior registered manifest for revocation check: %w", pErr))
+	}
+	revokingLocalTCPListen := !pol.Config.AllowLocalTCPListen && ((hasExistingClaim && existingClaim.RevokingLocalTCPListen) || priorAllowLocalTCP)
+
 	// Stage 2 (R1:25 / HW-SEAT2-006/007): Publish operator-readable pending claim
 	// and reconcile cross-seat release compatibility under Level-2 <registryDir>/.registry.lock
 	// BEFORE staging shared binaries under Level-2 .bins.lock (disjoint Level-2 lock order;
@@ -992,6 +1005,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	collErr := checkPolicyCrossSeatCollisions(pol, dirs, a, true)
 	if collErr == nil {
 		claim := buildClaimFromPolicy(pol, opID, opRec.OperationID, false)
+		claim.RevokingLocalTCPListen = revokingLocalTCPListen
 		if opRec.ActiveListenPort > 0 && opRec.ActiveListenPort != claim.ListenPort {
 			claim.ActiveListenPort = opRec.ActiveListenPort
 		}
@@ -1009,6 +1023,100 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		return fail(rep, err)
 	}
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "publish_claim", Status: "applied", Detail: claimPath(dirs.ClaimsDir, pol.Config.Seat)})
+
+	stopPriorGeneration := func(stepName, detail string) error {
+		if prevStateErr != nil || (prevState.HostPID == 0 && !prevState.LaunchAttempted) {
+			return nil
+		}
+		var prevMan registeredManifest
+		loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess)
+		if lerr == nil && len(loaded) == 1 {
+			prevMan = loaded[0]
+		} else if errors.Is(lerr, os.ErrNotExist) {
+			if prevState.HostPID > 0 && (!hasOpRec || opRec.SanctuaryRunDir == "" || opRec.TargetUser == "" || opRec.TargetHome == "") {
+				return newSeatError(ErrCodeInconsistentOverride, ErrorKindRuntime,
+					fmt.Sprintf("running prior state (pid=%d) has no registered manifest and incomplete .ops recovery record; run manual down first", prevState.HostPID), lerr)
+			}
+			priorCfg := pol.Config
+			if hasOpRec {
+				if opRec.TargetUser != "" {
+					priorCfg.User = opRec.TargetUser
+				}
+				if opRec.TargetHome != "" {
+					priorCfg.Home = opRec.TargetHome
+				}
+				if priorCfg.Runtime != nil {
+					rtCopy := *priorCfg.Runtime
+					if opRec.ResolvedHostSocket != "" {
+						rtCopy.Socket = opRec.ResolvedHostSocket
+					} else if opRec.SanctuaryRunDir != "" {
+						rtCopy.Socket = filepath.Join(opRec.SanctuaryRunDir, "host.sock")
+					}
+					if opRec.ResolvedProxyReadyFile != "" {
+						rtCopy.ProxyReadyFile = opRec.ResolvedProxyReadyFile
+					} else if opRec.ReservedProxyDir != "" {
+						rtCopy.ProxyReadyFile = filepath.Join(opRec.ReservedProxyDir, "proxy-ready.json")
+					}
+					priorCfg.Runtime = &rtCopy
+				}
+			}
+			prevMan = registeredManifest{cfg: priorCfg, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
+		} else {
+			return fmt.Errorf("reloading prior registered manifest before controlled replacement: %w", lerr)
+		}
+		var downRes SeatDownResult
+		downOpts := SeatDownOptions{
+			Seat:         pol.Config.Seat,
+			RegistryDir:  dirs.RegistryDir,
+			SandboxDir:   dirs.SandboxDir,
+			LockDir:      dirs.LockDir,
+			ClaimsDir:    dirs.ClaimsDir,
+			SharedBinDir: dirs.SharedBinDir,
+			Timeout:      opts.Timeout,
+			Runner:       opts.Runner,
+			Safety:       &sctx,
+			GetEUID:      euidFn,
+			LookupGroups: opts.LookupGroups,
+			SandboxCheck: opts.SandboxCheck,
+			ListUIDPIDs:  opts.ListUIDPIDs,
+		}
+		dErr := eng.downLocked(ctx, prevMan, downOpts, lifeLock, &downRes)
+		downRes.OK = dErr == nil
+		if dErr != nil {
+			downRes.Error = dErr.Error()
+		}
+		if err := adaptSeatDown(downRes, dErr); err != nil {
+			return err
+		}
+		prevState = seatLaunchState{}
+		prevStateErr = os.ErrNotExist
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: stepName, Status: "applied", Detail: detail})
+		return nil
+	}
+
+	enforceWaitingRevocation := func(seatUID int) (bool, error) {
+		if revokingLocalTCPListen {
+			if err := stopPriorGeneration("revoked_local_tcp_listen_down", "stopped prior allow_local_tcp_listen generation before awaiting convergence"); err != nil {
+				return true, err
+			}
+			if seatUID >= MinSeatUID {
+				if err := eng.ensureZeroSeatPIDs(pol.Config.Seat, uint32(seatUID)); err != nil {
+					return true, err
+				}
+			}
+			return false, nil
+		}
+		return prevStateErr == nil && prevState.AllowLocalTCPListen, nil
+	}
+
+	// On explicit allow_local_tcp_listen revocation (true -> false), stop any
+	// active prior generation IMMEDIATELY after durable claim publication so
+	// revoked listener privileges never survive Stage 3/4/5/6 delays or errors (P1-6).
+	if revokingLocalTCPListen {
+		if err := stopPriorGeneration("revoked_local_tcp_listen_down", "stopped prior allow_local_tcp_listen generation immediately upon revocation"); err != nil {
+			return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen: %w", err))
+		}
+	}
 
 	// Stage 3: SyncBins ONCE explicitly under Level-2 .bins.lock (never silently unpinned in v2).
 	var reqBins []SharedBinSpec
@@ -1051,6 +1159,10 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		}
 	}
 	if len(missingDeps) > 0 {
+		effAllow, revErr := enforceWaitingRevocation(acct.UID)
+		if revErr != nil {
+			return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen before awaiting_dependency: %w", revErr))
+		}
 		we := &WaitingError{
 			Code:                ErrCodeAwaitingDependency,
 			Status:              "awaiting_dependency",
@@ -1058,7 +1170,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			SeatUID:             acct.UID,
 			OperationID:         opRec.OperationID,
 			MissingDependencies: missingDeps,
-			Detail:              fmt.Sprintf("external Unix socket endpoint(s) missing: %s", strings.Join(missingDeps, ", ")),
+			Detail:              fmt.Sprintf("external Unix socket endpoint(s) missing: %s (effective_allow_local_tcp_listen=%t pending_allow_local_tcp_listen=%t)", strings.Join(missingDeps, ", "), effAllow, pol.Config.AllowLocalTCPListen),
 			Hint:                fmt.Sprintf("start external endpoint service(s) for seat uid=%d, then re-run: sudo haligward-seat apply --config %s", acct.UID, fallback(opts.ConfigPath, "<seat.json>")),
 		}
 		return fail(rep, we)
@@ -1075,13 +1187,17 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 	receipt, _, perr := ReadAndVerifyProxyConvergence(ctx, pol, opID, acct.UID, desiredPolicySHA256, probeFn)
 	if perr != nil {
+		effAllow, revErr := enforceWaitingRevocation(acct.UID)
+		if revErr != nil {
+			return fail(rep, fmt.Errorf("revoking allow_local_tcp_listen before awaiting_proxy: %w", revErr))
+		}
 		we := &WaitingError{
 			Code:        ErrCodeAwaitingProxy,
 			Status:      "awaiting_proxy",
 			Seat:        pol.Config.Seat,
 			SeatUID:     acct.UID,
 			OperationID: opRec.OperationID,
-			Detail:      perr.Error(),
+			Detail:      fmt.Sprintf("%s (effective_allow_local_tcp_listen=%t pending_allow_local_tcp_listen=%t)", perr.Error(), effAllow, pol.Config.AllowLocalTCPListen),
 			Hint:        fmt.Sprintf("run as operator (%s): haligward-seat proxy-apply --config %s", opID.Username, fallback(opts.ConfigPath, "<seat.json>")),
 		}
 		return fail(rep, we)
@@ -1110,17 +1226,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 	fw := seatfirewall.NewMacOSSeatbeltBackend()
 	family := proxyLoopbackFamily(receipt.ListenAddr)
-	fwPol := seatfirewall.Policy{
-		SeatName:            pol.Config.Seat,
-		Execution:           pol.Runtime.Execution,
-		SeatUID:             uint32(acct.UID),
-		OperatorUID:         uint32(opID.UID),
-		SudoUID:             uint32(max(0, a.sudo)),
-		ProxyPort:           pol.EffectiveProxyPort,
-		ProxyLoopbackFamily: family,
-		UnixSocketDirs:      pol.SeatUnixSocketDirs,
-		UnixSocketEndpoints: pol.ExternalUnixEndpoints,
-	}
+	fwPol := seatFirewallPolicy(pol.Config, pol.Runtime, uint32(acct.UID), uint32(opID.UID), uint32(max(0, a.sudo)), pol.EffectiveProxyPort, family, pol.SeatUnixSocketDirs, pol.ExternalUnixEndpoints)
 	sbPlan, err := fw.Plan(fwPol)
 	if err != nil {
 		return fail(rep, err)
@@ -1135,12 +1241,6 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		expectedPlanSHA,
 	)
 	rep.ActiveGenerationDigest = desiredDigest
-
-	eng := newSeatEngine(&sctx, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, opts.PeerIdentity, opts.ListUIDPIDs, opts.ProcessInfo)
-	prevState, prevStateErr := readSeatLaunchState(lifeLock.dir, pol.Config.Seat)
-	if prevStateErr != nil && !errors.Is(prevStateErr, os.ErrNotExist) {
-		return fail(rep, fmt.Errorf("reading existing seat launch state (fail closed; P1-15): %w", prevStateErr))
-	}
 
 	// Fast-path unchanged check (R1:29, NEW-06): requires Verified==true, matching ActiveGenerationDigest,
 	// authoritative published registry manifest matching desired serialized bytes, healthy live status,
@@ -1184,70 +1284,8 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 
 	// Stage 8: Controlled replacement BEFORE publishing new artifacts/tooling/plan/env
 	// so previous generation is cleanly stopped before mutating seat runtime files (HW-SEAT2-009, P1-15).
-	if prevStateErr == nil && (prevState.HostPID > 0 || prevState.LaunchAttempted) {
-		var prevMan registeredManifest
-		loaded, lerr := resolveTargetManifests(pol.Config.Seat, false, "", dirs.RegistryDir, dirs.SharedBinDir, eng.manifestAccess)
-		if lerr == nil && len(loaded) == 1 {
-			prevMan = loaded[0]
-		} else if errors.Is(lerr, os.ErrNotExist) {
-			// Prior launch crashed before registry publication: reconstruct authoritative prior
-			// target from durable .ops record instead of blindly substituting desired config (P1-15).
-			if prevState.HostPID > 0 && (!hasOpRec || opRec.SanctuaryRunDir == "" || opRec.TargetUser == "" || opRec.TargetHome == "") {
-				return fail(rep, newSeatError(ErrCodeInconsistentOverride, ErrorKindRuntime,
-					fmt.Sprintf("running prior state (pid=%d) has no registered manifest and incomplete .ops recovery record; run manual down first", prevState.HostPID), lerr))
-			}
-			priorCfg := pol.Config
-			if hasOpRec {
-				if opRec.TargetUser != "" {
-					priorCfg.User = opRec.TargetUser
-				}
-				if opRec.TargetHome != "" {
-					priorCfg.Home = opRec.TargetHome
-				}
-				if priorCfg.Runtime != nil {
-					rtCopy := *priorCfg.Runtime
-					if opRec.ResolvedHostSocket != "" {
-						rtCopy.Socket = opRec.ResolvedHostSocket
-					} else if opRec.SanctuaryRunDir != "" {
-						rtCopy.Socket = filepath.Join(opRec.SanctuaryRunDir, "host.sock")
-					}
-					if opRec.ResolvedProxyReadyFile != "" {
-						rtCopy.ProxyReadyFile = opRec.ResolvedProxyReadyFile
-					} else if opRec.ReservedProxyDir != "" {
-						rtCopy.ProxyReadyFile = filepath.Join(opRec.ReservedProxyDir, "proxy-ready.json")
-					}
-					priorCfg.Runtime = &rtCopy
-				}
-			}
-			prevMan = registeredManifest{cfg: priorCfg, path: filepath.Join(dirs.RegistryDir, pol.Config.Seat+".json"), owner: uint32(regOwner)}
-		} else {
-			return fail(rep, fmt.Errorf("reloading prior registered manifest before controlled replacement: %w", lerr))
-		}
-		var downRes SeatDownResult
-		downOpts := SeatDownOptions{
-			Seat:         pol.Config.Seat,
-			RegistryDir:  dirs.RegistryDir,
-			SandboxDir:   dirs.SandboxDir,
-			LockDir:      dirs.LockDir,
-			ClaimsDir:    dirs.ClaimsDir,
-			SharedBinDir: dirs.SharedBinDir,
-			Timeout:      opts.Timeout,
-			Runner:       opts.Runner,
-			Safety:       &sctx,
-			GetEUID:      euidFn,
-			LookupGroups: opts.LookupGroups,
-			SandboxCheck: opts.SandboxCheck,
-			ListUIDPIDs:  opts.ListUIDPIDs,
-		}
-		dErr := eng.downLocked(ctx, prevMan, downOpts, lifeLock, &downRes)
-		downRes.OK = dErr == nil
-		if dErr != nil {
-			downRes.Error = dErr.Error()
-		}
-		if err := adaptSeatDown(downRes, dErr); err != nil {
-			return fail(rep, err)
-		}
-		rep.Steps = append(rep.Steps, LifecycleStep{Name: "controlled_replacement_down", Status: "applied", Detail: "stopped prior generation"})
+	if err := stopPriorGeneration("controlled_replacement_down", "stopped prior generation"); err != nil {
+		return fail(rep, err)
 	}
 
 	// Stage 9: Copy public proxy artifacts + post-copy /healthz recheck (closes copy TOCTOU),
