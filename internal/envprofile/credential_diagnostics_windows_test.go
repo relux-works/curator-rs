@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // Real synthetic Windows link/file shapes never certify exact-target readiness.

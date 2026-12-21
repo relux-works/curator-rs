@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 const (
@@ -300,8 +300,8 @@ func TestRunSeatEnvGroupAndReadyFile(t *testing.T) {
 		t.Fatalf("numeric group lookup: %+v %v", perms, err)
 	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "haligward-proxy")
-	build := exec.Command("go", "build", "-o", bin, "../../cmd/haligward-proxy")
+	bin := filepath.Join(dir, "curator-proxy")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/curator-proxy")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build proxy: %v\n%s", err, out)
 	}

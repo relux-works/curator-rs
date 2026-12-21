@@ -78,7 +78,7 @@ func resolveRuntimeDefaults(cfg SeatConfig, sharedBinDirOverride string) SeatRun
 	if cfg.Runtime != nil {
 		r = *cfg.Runtime
 	}
-	r.SanctuaryHome = fallback(r.SanctuaryHome, filepath.Join(cfg.Home, ".haligward", "sanctuary"))
+	r.SanctuaryHome = fallback(r.SanctuaryHome, filepath.Join(cfg.Home, ".curator", "host"))
 	r.Execution = fallback(r.Execution, cfg.Seat)
 	session := filepath.Join(r.SanctuaryHome, "sessions", r.Execution)
 	r.Workspace = fallback(r.Workspace, filepath.Join(cfg.Home, "src", cfg.Seat))
@@ -372,7 +372,7 @@ func resolveTargetManifests(seat string, all bool, config, registry, bin string,
 		return []registeredManifest{m}, nil
 	}
 	registry = fallback(registry, DefaultRegistryDir)
-	empty := fmt.Errorf("no registered seats in %s; run: sudo haligward-seat register --discover", registry)
+	empty := fmt.Errorf("no registered seats in %s; run: sudo curator-seat register --discover", registry)
 	d, _, err := openPrivateDir(registry, a)
 	if all && errors.Is(err, os.ErrNotExist) {
 		return nil, empty
@@ -485,7 +485,7 @@ func saveRegisteredManifest(cfg SeatConfig, registry string, opts RegisterOption
 			return "planned", nil
 		}
 		parent := filepath.Dir(registry)
-		system := isUnderDir(registry, "/opt/haligward")
+		system := isUnderDir(registry, "/opt/curator")
 		p, err := openDirChain(parent, !system || a.euid == 0, 0755, a.trusts)
 		if err != nil {
 			return "", err
@@ -593,7 +593,7 @@ func proxyMetadataForOperator(path string, a manifestAccess, seatUID, allowedOpe
 		return trusted && (seatUID <= 0 || int(uid) != seatUID)
 	}
 	parentPath := filepath.Dir(path)
-	// Shared IPC run root (e.g. /opt/haligward/run created by haligward-seat create)
+	// Shared IPC run root (e.g. /opt/curator/run created by curator-seat create)
 	// may be root-owned setgid 2770/3770 (never world-writable); parentPath and the
 	// readiness file itself remain strictly non-group/world-writable and non-seat-owned.
 	dir, err := openDirChainMode(parentPath, false, 0, trustNonSeat, true)
@@ -657,7 +657,7 @@ func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess)
 	if err != nil {
 		return cfg, err
 	}
-	sessions := filepath.Join(home, ".haligward", "sanctuary", "sessions")
+	sessions := filepath.Join(home, ".curator", "host", "sessions")
 	d, err := openPathDir(sessions, false, 0)
 	if err != nil {
 		return cfg, err

@@ -5,7 +5,7 @@ package envsnapshot
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"io/fs"
 	"os"
 	"os/exec"

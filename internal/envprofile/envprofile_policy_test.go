@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/contextaudit"
-	"github.com/relux-works/haligward/internal/contextmaterialize"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/contextaudit"
+	"github.com/relux-works/curator-rs/internal/contextmaterialize"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // TestPolicyFromConfigCarriesEnvGates drives the production PolicyFromConfig

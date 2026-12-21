@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // An initially absent snapshot has one publisher and 15 authenticating callers.

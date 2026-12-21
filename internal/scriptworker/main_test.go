@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/godriver"
-	"github.com/relux-works/haligward/internal/testgitenv"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 )
 
 // TestMain gives the test binary the same fixed hidden script-worker mode

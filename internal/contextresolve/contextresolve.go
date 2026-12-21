@@ -19,12 +19,12 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/capabilities"
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/identity"
-	"github.com/relux-works/haligward/internal/pkgversion"
-	"github.com/relux-works/haligward/internal/whitelist"
+	"github.com/relux-works/curator-rs/internal/capabilities"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/identity"
+	"github.com/relux-works/curator-rs/internal/pkgversion"
+	"github.com/relux-works/curator-rs/internal/whitelist"
 )
 
 // Diagnostic codes (environments §1.1, §2.1, §6.1).

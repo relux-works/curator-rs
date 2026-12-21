@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/gitops"
 )
 
 func gitRun(t *testing.T, dir string, args ...string) {

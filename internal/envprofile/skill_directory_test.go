@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextstore"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 type directorySnapshot struct {

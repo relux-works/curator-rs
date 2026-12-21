@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 type frozenRegistrySchemaIndexEntry struct {

@@ -26,7 +26,7 @@ type GitLabScopedTokenConfig struct {
 	Host      string        // e.g. "gitlab.com"
 	Repo      string        // e.g. "group/project" (project token) or "" if Group is set
 	Group     string        // optional group path for group access token
-	TokenName string        // unique descriptive name e.g. "haligward-seat-<seat>"
+	TokenName string        // unique descriptive name e.g. "curator-seat-<seat>"
 	Scope     string        // e.g. "read_repository,read_api" or "write_repository,api"
 	Role      string        // e.g. "developer" or "reporter"
 	Duration  string        // e.g. "24h"

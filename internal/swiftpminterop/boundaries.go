@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 // deriveBoundaries turns every selected consumer-to-C-family target edge into

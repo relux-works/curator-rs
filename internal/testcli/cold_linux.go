@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/godriver"
 )
 
 // RunColdManager allows one production worker budget plus five minutes for

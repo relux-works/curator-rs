@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/envauthority"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/envauthority"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // CompositionAuthority mirrors the I-LEASE contract until its owning package

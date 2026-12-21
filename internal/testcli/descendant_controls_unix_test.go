@@ -5,7 +5,7 @@ package testcli
 import (
 	"encoding/json"
 	"errors"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"

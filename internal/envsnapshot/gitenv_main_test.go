@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // Isolate all scratch Git repositories and native homes before fixture setup.

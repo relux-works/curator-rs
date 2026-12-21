@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/relux-works/haligward/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/identifiers"
 )
 
 // SourceV1Namespace names the distinct runtime-store namespace for

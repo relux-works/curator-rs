@@ -2,17 +2,17 @@
 package harnessregistry
 
 import (
-	"github.com/relux-works/haligward/internal/harness/antigravity"
-	"github.com/relux-works/haligward/internal/harness/claude_code"
-	"github.com/relux-works/haligward/internal/harness/codex_cli"
-	"github.com/relux-works/haligward/internal/harness/cursor"
-	"github.com/relux-works/haligward/internal/harness/gemini"
-	"github.com/relux-works/haligward/internal/harness/kimi_code"
-	"github.com/relux-works/haligward/internal/harness/muse"
-	"github.com/relux-works/haligward/internal/harness/opencode"
-	"github.com/relux-works/haligward/internal/harness/pi"
-	"github.com/relux-works/haligward/internal/harness/windsurf"
-	"github.com/relux-works/haligward/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harness/antigravity"
+	"github.com/relux-works/curator-rs/internal/harness/claude_code"
+	"github.com/relux-works/curator-rs/internal/harness/codex_cli"
+	"github.com/relux-works/curator-rs/internal/harness/cursor"
+	"github.com/relux-works/curator-rs/internal/harness/gemini"
+	"github.com/relux-works/curator-rs/internal/harness/kimi_code"
+	"github.com/relux-works/curator-rs/internal/harness/muse"
+	"github.com/relux-works/curator-rs/internal/harness/opencode"
+	"github.com/relux-works/curator-rs/internal/harness/pi"
+	"github.com/relux-works/curator-rs/internal/harness/windsurf"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
 )
 
 // DefaultID retains the canonical default harness identifier.

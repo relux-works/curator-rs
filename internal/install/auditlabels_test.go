@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/scriptworker"
+	"github.com/relux-works/curator-rs/internal/scriptworker"
 )
 
 // schema7ScriptSkill creates a tagged schema-7 skill whose single script

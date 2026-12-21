@@ -12,24 +12,24 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
 const (
 	SeatConfigSchemaVersion   = "seat-config/v1"
 	SeatConfigSchemaVersionV2 = "seat-config/v2"
 	SeatMarkerSchemaVersion   = "seat-marker/v1"
-	SeatMarkerFilename        = ".haligward-seat.json"
-	DefaultSeatsRoot          = "/opt/haligward/seats"
-	DefaultRunDir             = "/opt/haligward/run"
-	DefaultVoxloomDir         = "/opt/haligward/voxloom"
-	DefaultRegistryDir        = "/opt/haligward/etc/seats"
+	SeatMarkerFilename        = ".curator-seat.json"
+	DefaultSeatsRoot          = "/opt/curator/seats"
+	DefaultRunDir             = "/opt/curator/run"
+	DefaultVoxloomDir         = "/opt/curator/voxloom"
+	DefaultRegistryDir        = "/opt/curator/etc/seats"
 	DefaultSandboxDir         = seatfirewall.DefaultSandboxProfileDir
-	DefaultLockDir            = "/opt/haligward/etc/.sandbox-locks"
-	DefaultOpsDir             = "/opt/haligward/etc/.ops"
-	DefaultClaimsDir          = "/opt/haligward/etc/claims"
-	DefaultPFTokenDir         = "/var/db/haligward-seat-pf"
+	DefaultLockDir            = "/opt/curator/etc/.sandbox-locks"
+	DefaultOpsDir             = "/opt/curator/etc/.ops"
+	DefaultClaimsDir          = "/opt/curator/etc/claims"
+	DefaultPFTokenDir         = "/var/db/curator-seat-pf"
 	DefaultUserPrefix         = "hw-"
 	MinSeatUID                = 500
 	MaxUnixSocketPathBytes    = 100
@@ -40,9 +40,9 @@ const (
 var ErrSeatUserNotFound = errors.New("seat_user_not_found")
 
 func seatUserNotFoundError(seatUser, configHint string) error {
-	hint := fmt.Sprintf("sudo haligward-seat create --user %s --apply", seatUser)
+	hint := fmt.Sprintf("sudo curator-seat create --user %s --apply", seatUser)
 	if strings.TrimSpace(configHint) != "" {
-		hint = fmt.Sprintf("sudo haligward-seat create --config %s --apply", strings.TrimSpace(configHint))
+		hint = fmt.Sprintf("sudo curator-seat create --config %s --apply", strings.TrimSpace(configHint))
 	}
 	return fmt.Errorf("%w: seat user %q does not exist; run: %s", ErrSeatUserNotFound, seatUser, hint)
 }
@@ -78,10 +78,10 @@ var (
 		"/Library":             true,
 		"/Applications":        true,
 		"/opt":                 true,
-		"/opt/haligward":       true,
-		"/opt/haligward/seats": true,
-		"/opt/haligward/bin":   true,
-		"/opt/haligward/run":   true,
+		"/opt/curator":       true,
+		"/opt/curator/seats": true,
+		"/opt/curator/bin":   true,
+		"/opt/curator/run":   true,
 		"/etc":                 true,
 		"/var":                 true,
 		"/tmp":                 true,
@@ -133,7 +133,7 @@ type SeatZeroSecretConfig struct {
 }
 
 // SeatRuntimeConfig declares optional non-secret host bring-up parameters for
-// `haligward-seat up`, `down`, and `status`. All fields are strictly
+// `curator-seat up`, `down`, and `status`. All fields are strictly
 // non-secret identifiers, endpoints, and absolute paths.
 type SeatRuntimeConfig struct {
 	Execution      string   `json:"execution,omitempty"`
@@ -159,7 +159,7 @@ type SeatRuntimeConfig struct {
 }
 
 // SeatConfig is the declarative seat definition stored in seat.json and
-// registered manifests under /opt/haligward/etc/seats/<seat>.json.
+// registered manifests under /opt/curator/etc/seats/<seat>.json.
 type SeatConfig struct {
 	Version             string                   `json:"version"`
 	Seat                string                   `json:"seat,omitempty"`
@@ -179,7 +179,7 @@ type SeatConfig struct {
 	Tooling             *SeatToolingConfig       `json:"tooling,omitempty"`
 }
 
-// SeatMarker is written into <home>/.haligward-seat.json by provision --apply
+// SeatMarker is written into <home>/.curator-seat.json by provision --apply
 // and verified before destroy --apply is ever allowed to delete a seat user.
 type SeatMarker struct {
 	Version   string `json:"version"`
@@ -255,7 +255,7 @@ func DefaultHarnessNames() []string {
 
 // NormalizeSeatIdentity resolves logical seat name, OS username (defaulting to
 // hw-<seat> when --seat is given), and dedicated agent home directory
-// (defaulting to <seatsRoot>/<seat>, i.e. /opt/haligward/seats/<seat>, while
+// (defaulting to <seatsRoot>/<seat>, i.e. /opt/curator/seats/<seat>, while
 // preserving explicit legacy --home paths such as /Users/<user>).
 func NormalizeSeatIdentity(seatName, userName, home, seatsRoot string) (string, string, string) {
 	seat := strings.TrimSpace(seatName)
@@ -330,7 +330,7 @@ func (c SeatConfig) WithDefaults() SeatConfig {
 	}
 	if c.User != "" {
 		if strings.TrimSpace(c.FullName) == "" {
-			c.FullName = "Haligward Seat " + c.User
+			c.FullName = "Curator Seat " + c.User
 		}
 	}
 	if strings.TrimSpace(c.Group) == "" {
@@ -478,7 +478,7 @@ func (c SeatConfig) Validate(sctx SafetyContext) error {
 }
 
 // ValidateSeatName enforces strict logical seat naming compatible with
-// macOS PF direct-child sub-anchor naming (com.apple/works.relux.haligward-seat-<seat>).
+// macOS PF direct-child sub-anchor naming (com.apple/works.relux.curator-seat-<seat>).
 func ValidateSeatName(seat string) error {
 	trimmed := strings.TrimSpace(seat)
 	if trimmed != seat || !validSeatNameRe.MatchString(trimmed) {
@@ -623,12 +623,12 @@ func SaveSeatConfig(path string, cfg SeatConfig, force bool) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
-// MarkerPath returns <home>/.haligward-seat.json.
+// MarkerPath returns <home>/.curator-seat.json.
 func MarkerPath(home string) string {
 	return filepath.Join(filepath.Clean(home), SeatMarkerFilename)
 }
 
-// VerifySeatMarker strictly verifies that <home>/.haligward-seat.json exists,
+// VerifySeatMarker strictly verifies that <home>/.curator-seat.json exists,
 // is a regular non-symlink file, parses as seat-marker/v1, and matches user+home.
 func VerifySeatMarker(seatUser, seatHome string) (SeatMarker, error) {
 	p := MarkerPath(seatHome)

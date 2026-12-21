@@ -7,7 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/relux-works/haligward/internal/verr"
+	"github.com/relux-works/curator-rs/internal/verr"
 )
 
 // SchemaVersion12 is the machine config schema introducing the declarative
@@ -44,32 +44,32 @@ type ProviderRoleSpec struct {
 var ProviderRoleCatalog = []ProviderRoleSpec{
 	{
 		Role:              ProviderRoleRuntimeProvider,
-		EnvVar:            "HALIGWARD_RUNTIME_PROVIDER",
-		DefaultExecutable: "haligward-pantheon",
+		EnvVar:            "CURATOR_RUNTIME_PROVIDER",
+		DefaultExecutable: "curator-runtime",
 		Description:       "External runtime adapter & launch-spec compiler (runtime-provider/v1)",
 	},
 	{
 		Role:              ProviderRoleSessionHost,
-		EnvVar:            "HALIGWARD_SESSION_HOST",
-		DefaultExecutable: "haligward-sanctuary",
+		EnvVar:            "CURATOR_SESSION_HOST",
+		DefaultExecutable: "curator-host",
 		Description:       "External supervised session host & runner (session-host/v1)",
 	},
 	{
 		Role:              ProviderRoleSeatProvider,
-		EnvVar:            "HALIGWARD_SEAT_PROVIDER",
-		DefaultExecutable: "haligward-seat",
+		EnvVar:            "CURATOR_SEAT_PROVIDER",
+		DefaultExecutable: "curator-seat",
 		Description:       "OS-isolated zero-secret agent seat provider (seat-provider/v1)",
 	},
 	{
 		Role:              ProviderRoleCapabilityProxy,
-		EnvVar:            "HALIGWARD_CAPABILITY_PROXY",
-		DefaultExecutable: "haligward-proxy",
-		Description:       "Host-side zero-secret capability proxy & sign.sock (haligward-proxy-policy/v1)",
+		EnvVar:            "CURATOR_CAPABILITY_PROXY",
+		DefaultExecutable: "curator-proxy",
+		Description:       "Host-side zero-secret capability proxy & sign.sock (curator-proxy-policy/v1)",
 	},
 	{
 		Role:              ProviderRoleEgressFirewall,
-		EnvVar:            "HALIGWARD_EGRESS_FIREWALL",
-		DefaultExecutable: "haligward-firewall",
+		EnvVar:            "CURATOR_EGRESS_FIREWALL",
+		DefaultExecutable: "curator-firewall",
 		Description:       "Per-seat egress firewall planner/renderer (egress-firewall/v1)",
 	},
 }

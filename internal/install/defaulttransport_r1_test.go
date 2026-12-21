@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildrepo"
+	"github.com/relux-works/curator-rs/internal/buildrepo"
 )
 
 // A package-provided ssh first on inherited PATH cannot become the selected

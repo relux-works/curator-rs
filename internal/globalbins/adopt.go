@@ -6,9 +6,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/runtimestore"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/runtimestore"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // Adoption describes a verified forwarding shim that was added to the

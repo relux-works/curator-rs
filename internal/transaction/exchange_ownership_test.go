@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/managerlock"
 )
 
 // The real Engine must not publish after its boundary callback returns under a

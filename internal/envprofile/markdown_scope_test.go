@@ -2,7 +2,7 @@ package envprofile
 
 import (
 	"encoding/json"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextlock"
 )
 
 // A local profile can install a repo-root skill containing research, board

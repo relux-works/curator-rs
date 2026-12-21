@@ -7,12 +7,12 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/contextstore"
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/skillintegrity"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/skillintegrity"
 )
 
 // inspectStoreAvailability distinguishes an absent leaf from a present unsafe

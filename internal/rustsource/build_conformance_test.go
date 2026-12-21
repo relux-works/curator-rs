@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy"
-	"github.com/relux-works/haligward/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy"
+	"github.com/relux-works/curator-rs/internal/closureexec"
 )
 
 func TestRustConformanceR03R05R06R07PathWorkspaceBuild(t *testing.T) {

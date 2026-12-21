@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 const stagingCopyChunkSize = 32 * 1024

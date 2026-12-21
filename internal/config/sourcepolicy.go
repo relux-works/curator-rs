@@ -37,12 +37,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/relux-works/haligward/internal/buildrepo"
-	"github.com/relux-works/haligward/internal/gitcred"
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/identity"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/verr"
+	"github.com/relux-works/curator-rs/internal/buildrepo"
+	"github.com/relux-works/curator-rs/internal/gitcred"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/identity"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/verr"
 )
 
 // SourcePolicyFileName is the machine policy filename beside the manager

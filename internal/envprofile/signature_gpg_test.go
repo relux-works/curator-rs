@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 // gpgv verifies against a pre-existing public-only keyring through a signature

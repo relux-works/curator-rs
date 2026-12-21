@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/opaquescan"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/opaquescan"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 // The frozen helper refuses NUL under an excluded runtime root, an

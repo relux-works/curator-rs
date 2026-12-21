@@ -9,9 +9,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/relux-works/haligward/internal/devsub"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/scopes"
+	"github.com/relux-works/curator-rs/internal/devsub"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/scopes"
 )
 
 // A declaration document is one shared file whose *bytes* select installed

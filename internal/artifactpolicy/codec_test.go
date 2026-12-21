@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 func TestCanonicalArtifactManifestCodec(t *testing.T) {

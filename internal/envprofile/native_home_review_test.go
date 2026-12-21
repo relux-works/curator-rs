@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // Every row uses production Resolve --repair, with a fresh outside-origin

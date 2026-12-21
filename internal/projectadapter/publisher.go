@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/relux-works/haligward/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/identifiers"
 )
 
 // PreparedPublisher is I-LEASE's published prepared-lease publication method.

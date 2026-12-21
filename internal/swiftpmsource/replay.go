@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 // ReplayOffline rechecks every admitted tree and C0 tool, repeats manifest

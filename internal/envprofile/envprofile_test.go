@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/contextaudit"
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextstore"
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/contextaudit"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // Production entry points under test: Install, List, Update, Remove, Use,

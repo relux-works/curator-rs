@@ -1,8 +1,8 @@
 package claude_code
 
 import (
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // ClaudeCodeHarnessID is the canonical Curator harness identifier for Claude Code.

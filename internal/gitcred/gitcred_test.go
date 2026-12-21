@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // The credential machinery is exercised against a stand-in Git that

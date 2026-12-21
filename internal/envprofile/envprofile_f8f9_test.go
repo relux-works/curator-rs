@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/identity"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/identity"
 )
 
 // Production entry points under test: Install, Use.

@@ -135,7 +135,7 @@ func TestConnectPassthroughRefusals(t *testing.T) {
 		})
 		w := httptest.NewRecorder()
 		b.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, net.JoinHostPort(host, port), nil))
-		if w.Code != http.StatusForbidden || w.Body.String() != "haligward_proxy_ssrf_denied\n" {
+		if w.Code != http.StatusForbidden || w.Body.String() != "curator_proxy_ssrf_denied\n" {
 			t.Fatalf("response = %d %q", w.Code, w.Body.String())
 		}
 		if ips != nil && lookups != 1 {

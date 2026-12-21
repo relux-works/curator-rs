@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 func lay(t *testing.T, root string, files map[string]string) {

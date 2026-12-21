@@ -1,8 +1,8 @@
 package gemini
 
 import (
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // GeminiHarnessID is the canonical Curator harness identifier for Gemini CLI.

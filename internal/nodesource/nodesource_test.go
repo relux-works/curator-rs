@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 func id(seed string) closuregraph.ID {

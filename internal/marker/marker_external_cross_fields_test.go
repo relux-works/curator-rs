@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // Drive the reader with foreign-writer bytes: Write's validation must not

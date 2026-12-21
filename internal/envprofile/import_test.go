@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextstore"
-	"github.com/relux-works/haligward/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/envmarker"
 )
 
 // Production entry points under test: Import, List. Native homes and the

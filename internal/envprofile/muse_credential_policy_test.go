@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // Resolve projects native/unset/file to file without mutating the selector.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/testruntimes"
+	"github.com/relux-works/curator-rs/internal/testruntimes"
 )
 
 type activationTreeEntry struct {

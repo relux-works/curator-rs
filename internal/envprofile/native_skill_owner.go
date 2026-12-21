@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextmaterialize"
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextmaterialize"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // OwnsNativeSkill verifies a profile-owned native entry without adopting it.

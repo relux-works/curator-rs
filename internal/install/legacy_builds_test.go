@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildcache"
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/marker"
+	"github.com/relux-works/curator-rs/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/marker"
 )
 
 // writeLegacyBuildSkill writes one schema-9 skill declaring a local go-v1

@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 	"golang.org/x/sys/unix"
 )
 
@@ -172,7 +172,7 @@ func checkSeatSymlinks(ctx context.Context, cfg SeatConfig) error {
 			return fmt.Errorf("symlink refused: %s", filepath.Join(cfg.Home, entry.Name()))
 		}
 	}
-	for _, sub := range []string{".haligward", ".ssh"} {
+	for _, sub := range []string{".curator", ".ssh"} {
 		p := filepath.Join(cfg.Home, sub)
 		if info, err := os.Lstat(p); err == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
@@ -242,7 +242,7 @@ func (e seatEngine) checkBinaries(ctx context.Context, rt SeatRuntimeConfig) err
 	if err := checkZeroSymlinks(ctx, rt.SharedBinDir); err != nil {
 		return err
 	}
-	for _, bin := range []string{"haligward-sanctuary", "haligward"} {
+	for _, bin := range []string{"curator-host", "curator"} {
 		if err := checkNode(filepath.Join(rt.SharedBinDir, bin), 0, 0, 0022, true); err != nil {
 			return err
 		}
@@ -275,7 +275,7 @@ func checkCrossSeatUnixDir(canon string, cfg SeatConfig) error {
 	lower := strings.ToLower(canon)
 	allowedSeat := strings.ToLower(cfg.Seat)
 	allowedExec := strings.ToLower(rt.Execution)
-	// Under /opt/haligward/seats/, ONLY the seat's own directory is ever allowed
+	// Under /opt/curator/seats/, ONLY the seat's own directory is ever allowed
 	// (never rt.Execution, which could differ from cfg.Seat).
 	seatsLow := strings.ToLower(filepath.Clean(DefaultSeatsRoot))
 	if strings.HasPrefix(lower, seatsLow+"/") {
@@ -512,7 +512,7 @@ func sanctuarySpec(cfg SeatConfig, cred *ExecCredential, args ...string) ExecSpe
 		// Non-root operator read-only status must keep the operator environment
 		// instead of pointing HOME into the seat's private 0700 home.
 		return ExecSpec{
-			Binary: filepath.Join(rt.SharedBinDir, "haligward-sanctuary"),
+			Binary: filepath.Join(rt.SharedBinDir, "curator-host"),
 			Args:   args,
 			Dir:    neutralSeatExecDir,
 		}
@@ -530,7 +530,7 @@ func sanctuarySpec(cfg SeatConfig, cred *ExecCredential, args ...string) ExecSpe
 		env = append(env, "AXILOOM_HOME="+rt.AxiloomHome, "AXILOOM_HOST="+rt.AxiloomHost)
 	}
 	return ExecSpec{
-		Binary: filepath.Join(rt.SharedBinDir, "haligward-sanctuary"),
+		Binary: filepath.Join(rt.SharedBinDir, "curator-host"),
 		Args:   args, Credential: cred, Dir: rt.Workspace,
 		Env: env,
 	}
@@ -540,7 +540,7 @@ func startSpec(cfg SeatConfig, cred *ExecCredential) ExecSpec {
 	rt := cfg.Runtime
 	args := []string{
 		"start", "--detach", "--home", rt.SanctuaryHome, "--execution", rt.Execution,
-		"--workspace", rt.Workspace, "--haligward-bin", filepath.Join(rt.SharedBinDir, "haligward"),
+		"--workspace", rt.Workspace, "--curator-bin", filepath.Join(rt.SharedBinDir, "curator"),
 		"--socket", rt.Socket, "--socket-group", rt.SocketGroup, "--socket-mode", rt.SocketMode,
 		"--adapter", rt.Adapter,
 	}
@@ -724,7 +724,7 @@ func (e seatEngine) verifyLegacyPFClean(ctx context.Context, seat string, pf *PF
 	if n := countPFRules(r.Stdout); n > 0 {
 		pf.Status = "legacy_pf_present"
 		pf.RuleCount = n
-		pf.Detail = fmt.Sprintf("legacy PF anchor %s still has %d rule(s) (XNU tcbinfo.ipi_lock deadlock hazard); run: sudo haligward-seat down %s", pf.Anchor, n, seat)
+		pf.Detail = fmt.Sprintf("legacy PF anchor %s still has %d rule(s) (XNU tcbinfo.ipi_lock deadlock hazard); run: sudo curator-seat down %s", pf.Anchor, n, seat)
 		return errors.New(pf.Detail)
 	}
 	pf.RuleCount = 0
@@ -1573,12 +1573,12 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	}
 	dir, err := openSandboxDir(context.Background(), sbDir, false)
 	if err != nil {
-		return fail(fmt.Errorf("seatprobe: seat %q requires validated Seatbelt profile %s (run: sudo haligward-seat up %s): %w", seat, profilePath, seat, err))
+		return fail(fmt.Errorf("seatprobe: seat %q requires validated Seatbelt profile %s (run: sudo curator-seat up %s): %w", seat, profilePath, seat, err))
 	}
 	raw, err := readSandboxProfile(dir, seat)
 	dir.Close()
 	if err != nil {
-		return fail(fmt.Errorf("seatprobe: seat %q requires validated Seatbelt profile %s (run: sudo haligward-seat up %s): %w", seat, profilePath, seat, err))
+		return fail(fmt.Errorf("seatprobe: seat %q requires validated Seatbelt profile %s (run: sudo curator-seat up %s): %w", seat, profilePath, seat, err))
 	}
 	fw := seatfirewall.NewMacOSSeatbeltBackend()
 	rawSHA := sha256Hex(string(raw))
@@ -1678,7 +1678,7 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 		return fail(perr)
 	}
 	if string(raw) != plan.Rules {
-		return fail(fmt.Errorf("seatprobe: Seatbelt profile %s drifted from authorized policy for seat %q (run: sudo haligward-seat down %s && sudo haligward-seat up %s)", profilePath, seat, seat, seat))
+		return fail(fmt.Errorf("seatprobe: Seatbelt profile %s drifted from authorized policy for seat %q (run: sudo curator-seat down %s && sudo curator-seat up %s)", profilePath, seat, seat, seat))
 	}
 	proxyEnvSlice := seatProxyEnv(cfg, listenAddr)
 	if cfg.IsV2() {
@@ -2054,7 +2054,7 @@ func (e seatEngine) inspectSandbox(
 		st, stErr := readSeatLaunchState(lockDir, seat)
 		if stErr != nil {
 			sb.Status = "failed"
-			sb.Detail = fmt.Sprintf("missing or invalid root-private launch state (%v); run: sudo haligward-seat down %s && sudo haligward-seat up %s", stErr, seat, seat)
+			sb.Detail = fmt.Sprintf("missing or invalid root-private launch state (%v); run: sudo curator-seat down %s && sudo curator-seat up %s", stErr, seat, seat)
 			return false, errors.New(sb.Detail)
 		}
 		if st.Seat != seat || st.UID != seatUID || st.HostPID != hostPID || st.HostStartSec != hostID.StartSec || st.HostStartUsec != hostID.StartUsec {
@@ -2137,7 +2137,7 @@ func (e seatEngine) inspectSandbox(
 			sb.ProcessSandboxed = sandboxed
 			sb.NetworkRestricted = netRestricted
 			sb.Status = "unsandboxed"
-			sb.Detail = fmt.Sprintf("seat process pid=%d is NOT network-sandboxed in kernel (sandboxed=%t network_restricted=%t); run: sudo haligward-seat down %s && sudo haligward-seat up %s", pid, sandboxed, netRestricted, seat, seat)
+			sb.Detail = fmt.Sprintf("seat process pid=%d is NOT network-sandboxed in kernel (sandboxed=%t network_restricted=%t); run: sudo curator-seat down %s && sudo curator-seat up %s", pid, sandboxed, netRestricted, seat, seat)
 			return false, errors.New(sb.Detail)
 		}
 	}
@@ -2829,7 +2829,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	r.Sanctuary, err = e.probe(ctx, cfg, cred, cred.UID)
 	if err == nil && r.Sanctuary.Alive {
 		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
-			return fmt.Errorf("existing running Sanctuary host failed Seatbelt check (%w); legacy PF left untouched — run: sudo haligward-seat down %s && sudo haligward-seat up %s", sbErr, cfg.Seat, cfg.Seat)
+			return fmt.Errorf("existing running Sanctuary host failed Seatbelt check (%w); legacy PF left untouched — run: sudo curator-seat down %s && sudo curator-seat up %s", sbErr, cfg.Seat, cfg.Seat)
 		}
 		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, false); err != nil {
 			return err
@@ -2856,14 +2856,14 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		if uErr := e.ensureZeroSeatPIDs(cfg.Seat, cred.UID); uErr != nil {
 			r.Sandbox.Status = "unsandboxed"
 			r.Sandbox.Detail = uErr.Error()
-			return fmt.Errorf("%w; legacy PF left untouched — run: sudo haligward-seat down %s && sudo haligward-seat up %s", uErr, cfg.Seat, cfg.Seat)
+			return fmt.Errorf("%w; legacy PF left untouched — run: sudo curator-seat down %s && sudo curator-seat up %s", uErr, cfg.Seat, cfg.Seat)
 		}
 		if prevSt, prevErr := readSeatLaunchState(lifeLock.dir, cfg.Seat); prevErr == nil {
 			if prevSt.UID != 0 && prevSt.UID != cred.UID {
 				if uErr := e.ensureZeroSeatPIDs(cfg.Seat, prevSt.UID); uErr != nil {
 					r.Sandbox.Status = "unsandboxed"
 					r.Sandbox.Detail = uErr.Error()
-					return fmt.Errorf("%w; legacy PF left untouched — run: sudo haligward-seat down %s && sudo haligward-seat up %s", uErr, cfg.Seat, cfg.Seat)
+					return fmt.Errorf("%w; legacy PF left untouched — run: sudo curator-seat down %s && sudo curator-seat up %s", uErr, cfg.Seat, cfg.Seat)
 				}
 			}
 			if prevSt.ProfilePath != "" {
@@ -3078,7 +3078,7 @@ func SeatUp(ctx context.Context, opts SeatUpOptions) (SeatUpBatchResult, error) 
 	euid := effectiveUID(opts.GetEUID)
 	err := validateTarget(opts.Seat, opts.All, opts.ConfigPath)
 	if err == nil && !opts.DryRun && euid != 0 {
-		err = errors.New("seatprobe: up requires root (run via sudo haligward-seat up ...)")
+		err = errors.New("seatprobe: up requires root (run via sudo curator-seat up ...)")
 	}
 	if err != nil {
 		b.Error = err.Error()
@@ -3369,7 +3369,7 @@ func SeatDown(ctx context.Context, opts SeatDownOptions) (SeatDownBatchResult, e
 	b := SeatDownBatchResult{DryRun: opts.DryRun}
 	euid := effectiveUID(opts.GetEUID)
 	if !opts.DryRun && euid != 0 {
-		b.Error = "seatprobe: down requires root (run via sudo haligward-seat down ...)"
+		b.Error = "seatprobe: down requires root (run via sudo curator-seat down ...)"
 		return b, errors.New(b.Error)
 	}
 	e := newSeatEngine(opts.Safety, euid, opts.Runner, opts.Timeout, opts.LookupGroups, opts.SandboxCheck, nil, opts.ListUIDPIDs, nil)

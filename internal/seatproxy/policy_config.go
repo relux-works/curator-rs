@@ -13,9 +13,12 @@ import (
 )
 
 // PolicyConfigSchemaVersion versions the declarative per-seat proxy policy file.
-const PolicyConfigSchemaVersion = "haligward-proxy-policy/v1"
+const (
+	PolicyConfigSchemaVersion       = "curator-proxy-policy/v1"
+	legacyPolicyConfigSchemaVersion = "haligward-proxy-policy/v1"
+)
 
-// PolicyConfig declaratively configures a dedicated per-seat haligward-proxy
+// PolicyConfig declaratively configures a dedicated per-seat curator-proxy
 // instance (capability rules + optional sign.sock config). All real secrets
 // come from explicit 0600 files, environment variables, or vault_ref (the
 // VaultWard PQ operational broker over UDS) and are held in host RAM.
@@ -170,7 +173,7 @@ func ComputeArtifactsSHA256(artifacts map[string]string, envDigest string) strin
 
 // Validate checks the declarative policy without accessing credential sources.
 func (cfg PolicyConfig) Validate() error {
-	if cfg.Version != "" && cfg.Version != PolicyConfigSchemaVersion {
+	if cfg.Version != "" && cfg.Version != PolicyConfigSchemaVersion && cfg.Version != legacyPolicyConfigSchemaVersion {
 		return fmt.Errorf("seatproxy: unsupported policy version %q (want %s)", cfg.Version, PolicyConfigSchemaVersion)
 	}
 	if strings.TrimSpace(cfg.SeatID) == "" {

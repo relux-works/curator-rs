@@ -1,21 +1,20 @@
-# Haligward
+# Curator
 
-Haligward is an agent environment manager (AEM). The software manages what an AI coding agent receives in a project environment: skill packages, transitive dependencies, executable command shims, MCP server requirements, per-agent delivery adapters, and security verification gates. Declarative configuration produces reproducible installations.
+Curator is an agent environment manager (AEM). The software manages what an AI coding agent receives in a project environment: skill packages, transitive dependencies, executable command shims, MCP server requirements, per-agent delivery adapters, and security verification gates. Declarative configuration produces reproducible installations.
 
-Haligward uses the open [skill package specification](https://github.com/relux-works/curator-spec). The specification defines skill packages, project manifests, installation semantics, and audit registry interactions; sections are cited across this repository as `Spec §N.M`.
+Curator uses the open [skill package specification](https://github.com/relux-works/curator-spec). The specification defines skill packages, project manifests, installation semantics, and audit registry interactions; sections are cited across this repository as `Spec §N.M`.
 
 ## Agent-facing CLI API
 
-`haligward` and `haligward-configurator` provide `guide`, `schema`, `q`, and `m`.
+`curator` and `curator-configurator` provide `guide`, `schema`, `q`, and `m`.
 Use `guide` and `q 'schema()'` to discover the API, `q '<operation(...)>'`
 for read-only queries, and `m '<mutation(...)>' --dry-run` to preview changes.
 Destructive edits require `--confirm`. Everyday host discovery is available
-through `haligward q 'runtimes()'`; machine administration uses
-`haligward-configurator`.
+through `curator q 'runtimes()'`; machine administration uses
+`curator-configurator`.
 
-Legacy `archon` and `curator` command symlinks remain supported. Configuration
-resolution prefers `HALIGWARD_*` and `~/.haligward`, then falls back to
-`ARCHON_*` and `~/.archon`, and finally `CURATOR_*` and `~/.curator`.
+Configuration resolution prefers `CURATOR_*` and `~/.curator`, then falls back to
+`HALIGWARD_*` and `~/.haligward`, and finally `ARCHON_*` and `~/.archon`.
 
 ## Register a runtime model
 
@@ -23,9 +22,9 @@ Start with the [CLI reference](docs/cli.md#runtime-models) and preview the
 change under the operator's normal `HOME`.
 
 ```sh
-haligward-configurator runtime add-model codex example-model --tiers fast --efforts low,high --dry-run
-haligward-configurator runtime add-model codex example-model --tiers fast --efforts low,high
-haligward-configurator runtime remove-model codex example-model --confirm
+curator-configurator runtime add-model codex example-model --tiers fast --efforts low,high --dry-run
+curator-configurator runtime add-model codex example-model --tiers fast --efforts low,high
+curator-configurator runtime remove-model codex example-model --confirm
 ```
 
 The configurator checks the effective runtime provider before publishing
@@ -36,19 +35,19 @@ On `catalog_commit_incomplete`, rerun the same command to finish the update.
 ## Implementation and installation
 
 The production command line uses the Rust workspace and the verified core
-in `crates/` and `lean/`. Install the matching `haligward` and
-`haligward-configurator` binaries together. Use `haligward --help` to check
+in `crates/` and `lean/`. Install the matching `curator` and
+`curator-configurator` binaries together. Use `curator --help` to check
 the commands available in your installation. See the
-[Rust conformance harness](#haligward-conformance-rust-conformance-harness)
+[Rust conformance harness](#curator-conformance-rust-conformance-harness)
 for verification details.
 
 The historical package, registry, installation and development workflows
 below also document the retired Go implementation. Its commands and release
 procedures can differ from the current Rust CLI.
 
-## What Haligward manages
+## What Curator manages
 
-Haligward controls environment dependencies and runtime delivery:
+Curator controls environment dependencies and runtime delivery:
 
 - **Skill packages**: `SKILL.md` plus context directories, with an implementation-neutral machine manifest (`agent-skill.json`, schemas 1 through 8) declaring commands, runtime layout, capabilities, and dependencies. The legacy `csk-skill.json` filename remains readable. See [Authoring CLI commands](docs/authoring-cli-commands.md) for command declarations, drivers, and worked examples.
 - **Project manifests**: `Skillfile.json` and committed `Skillfile.lock.json`, like `package-lock.json`; machine source bindings and development substitutions remain private.
@@ -61,7 +60,7 @@ Haligward controls environment dependencies and runtime delivery:
 
 ## Registry client guarantees
 
-Haligward binds persisted rollback and equivocation state to the canonical registry URL, so signing-key rotation never resets the highest accepted snapshot. This durable state lives under the Haligward home `state/registry` directory, outside the disposable `cache/registry` responses; upgrades migrate legacy state without lowering it, and corruption or write failure is fail-closed. A protected catalog distinguishes first use from deletion of a previously accepted registry state. Record pagination rejects repeated or oversized cursors, more than 10,000 records per artifact query, and responses larger than 16 MiB.
+Curator binds persisted rollback and equivocation state to the canonical registry URL, so signing-key rotation never resets the highest accepted snapshot. This durable state lives under the Curator home `state/registry` directory, outside the disposable `cache/registry` responses; upgrades migrate legacy state without lowering it, and corruption or write failure is fail-closed. A protected catalog distinguishes first use from deletion of a previously accepted registry state. Record pagination rejects repeated or oversized cursors, more than 10,000 records per artifact query, and responses larger than 16 MiB.
 
 Registry requests use bounded per-attempt and total deadlines. GET requests retry network failures, `429`, and `503` at most twice after the first attempt. Publication retries the exact body only with its deterministic `Idempotency-Key`; other client errors and unsafe requests are never retried. Redirects are rejected so a registry cannot move a request or bearer token to another endpoint.
 
@@ -69,7 +68,7 @@ Canonical skill stores preserve unmanaged content. Install refuses named stale s
 
 ## Book
 
-The standalone Russian [Haligward book](docs/book/ru/00-dlya-kogo.md) explains
+The standalone Russian [Curator book](docs/book/ru/00-dlya-kogo.md) explains
 context layers, profiles, managed homes, environments, launch routes, MCP and
 the accepted project-context design. The [outline](docs/book/OUTLINE.ru.md) maps
 the chapters, CLI scenarios and glossary.
@@ -82,28 +81,28 @@ PlantUML/Graphviz render commands, tooling tests and artifact locations are in
 
 ## Commands without profile setup
 
-Shell profile changes are not required. After `haligward install`, agents can invoke project commands through `.agents/bin/<command>` on Unix and `.agents\bin\<command>.cmd` on Windows. Global installation publishes non-destructive forwarding shims to a safe user directory already on `PATH` when one is available; otherwise Haligward reports the canonical global bin location. Installed launchers carry the project command directory and resolved system dependency directories themselves, preserve the inherited `PATH`, and return the child command status.
+Shell profile changes are not required. After `curator install`, agents can invoke project commands through `.agents/bin/<command>` on Unix and `.agents\bin\<command>.cmd` on Windows. Global installation publishes non-destructive forwarding shims to a safe user directory already on `PATH` when one is available; otherwise Curator reports the canonical global bin location. Installed launchers carry the project command directory and resolved system dependency directories themselves, preserve the inherited `PATH`, and return the child command status.
 
 Run bootstrap and upgrade to set up a repository:
 
 ```bash
-haligward bootstrap --if-missing --non-interactive --skills-root "$HOME/src/skills"
-haligward upgrade .
+curator bootstrap --if-missing --non-interactive --skills-root "$HOME/src/skills"
+curator upgrade .
 ```
 
-`haligward upgrade` fetches dependency closures for the selected project. `haligward upgrade --dry-run` plans updates without mutating disk state.
+`curator upgrade` fetches dependency closures for the selected project. `curator upgrade --dry-run` plans updates without mutating disk state.
 
 To enable shell integration, cache the optional hook once:
 
 ```bash
-haligward shell-init --install
+curator shell-init --install
 ```
 
-Automatic detection selects zsh or bash from `SHELL`, preserves Git Bash on Windows, and otherwise selects PowerShell on Windows. The cached hook does not start Haligward during later shell launches. Haligward never edits a profile automatically. Set `CURATOR_AUTO_ENV=0` to retain global activation while disabling project-directory scans.
+Automatic detection selects zsh or bash from `SHELL`, preserves Git Bash on Windows, and otherwise selects PowerShell on Windows. The cached hook does not start Curator during later shell launches. Curator never edits a profile automatically. Set `CURATOR_AUTO_ENV=0` to retain global activation while disabling project-directory scans.
 
 ## Installed command security
 
-Commands launched through Haligward-installed shims run as the invoking user and
+Commands launched through Curator-installed shims run as the invoking user and
 with that user's operating-system privileges. Portable assurance does not
 change the command's user identity or provide a complete operating-system
 sandbox. For script commands, only the opt-in `script-worker-v1` policy is an
@@ -120,8 +119,8 @@ and [§5](https://github.com/relux-works/curator-spec/blob/23435129ebc4c29e5b7f7
 
 Startup policy and complete external-skill evidence are specified in
 [Startup verification](docs/startup-verification.md). Read the effective machine
-selection with `haligward-configurator get startup_verification --json`; edits use
-`haligward-configurator startup-verification 3`.
+selection with `curator-configurator get startup_verification --json`; edits use
+`curator-configurator startup-verification 3`.
 Unsafe immutable-store paths refuse at every level, including `--repair`;
 strict repair can restore ordinary bytes only after structural checks pass.
 
@@ -129,15 +128,15 @@ Compiled builds default to portable execution mode using an authenticated manage
 
 ## Compiled-command status, diagnostics, and repair
 
-`haligward status` reports read-only diagnostics for project closures, reporting one status code per declared skill and one diagnostic line per active compiled command. The command accepts `--check` to fail on non-current states and `--json` for machine-readable output.
+`curator status` reports read-only diagnostics for project closures, reporting one status code per declared skill and one diagnostic line per active compiled command. The command accepts `--check` to fail on non-current states and `--json` for machine-readable output.
 
 Supported currentness codes include `up-to-date`, `current`, `not-installed`, `needs-install`, `content-drift`, `unresolvable`, `invalid-marker`, `unsupported-marker`, `build-command-drift`, `build-context-exposed`, `build-source-drift`, `build-input-drift`, `unsupported-build-driver`, `unusable-build-toolchain`, `missing-build-artifact`, `corrupt-build-receipt`, `build-artifact-drift`, `corrupt-build-cache`, `untrusted-build-cache`, `unsupported-build-platform`, `build-state-changed`, and `unknown-build-state`. Cause subcodes for `build-input-drift` are `build-root`, `target`, and `unattributed`.
 
-Run `haligward install` or `haligward upgrade` to reconcile drifted or missing build state. See [docs/compiled-commands.md](docs/compiled-commands.md) for status codes, cause subcodes, logical cache key derivation, and repair semantics. For troubleshooting procedures, see [docs/troubleshooting.md](docs/troubleshooting.md).
+Run `curator install` or `curator upgrade` to reconcile drifted or missing build state. See [docs/compiled-commands.md](docs/compiled-commands.md) for status codes, cause subcodes, logical cache key derivation, and repair semantics. For troubleshooting procedures, see [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Maintenance and the build-cache grace period
 
-`haligward gc` executes maintenance to sweep unreferenced runtime store entries and compiled build cache artifacts. Garbage collection acquires an exclusive lock on the manager home directory and enforces a 24-hour grace period for unreferenced cache items. See [docs/compiled-commands.md](docs/compiled-commands.md) for maintenance locking and garbage collection criteria.
+`curator gc` executes maintenance to sweep unreferenced runtime store entries and compiled build cache artifacts. Garbage collection acquires an exclusive lock on the manager home directory and enforces a 24-hour grace period for unreferenced cache items. See [docs/compiled-commands.md](docs/compiled-commands.md) for maintenance locking and garbage collection criteria.
 
 ## Commands
 
@@ -147,15 +146,15 @@ See [docs/cli.md](docs/cli.md) for the complete CLI reference, command options, 
 <summary>Project lifecycle</summary>
 
 ```bash
-haligward bootstrap  # create machine configuration and default directories
-haligward init       # initialize Skillfile.json and managed gitignore entries
-haligward add        # add or replace a skill declaration and install
-haligward remove     # remove a skill declaration from the project
-haligward install    # apply Skillfile.json and materialize dependencies
-haligward update     # fetch source repositories under skills_root
-haligward upgrade    # fetch dependency closure and install updated packages
-haligward status     # report manifest, installed, and compiled command states
-haligward list       # list configured projects and declared skills
+curator bootstrap  # create machine configuration and default directories
+curator init       # initialize Skillfile.json and managed gitignore entries
+curator add        # add or replace a skill declaration and install
+curator remove     # remove a skill declaration from the project
+curator install    # apply Skillfile.json and materialize dependencies
+curator update     # fetch source repositories under skills_root
+curator upgrade    # fetch dependency closure and install updated packages
+curator status     # report manifest, installed, and compiled command states
+curator list       # list configured projects and declared skills
 ```
 
 </details>
@@ -164,9 +163,9 @@ haligward list       # list configured projects and declared skills
 <summary>Project subcommands</summary>
 
 ```bash
-haligward project add      # register a project alias and path in the machine configuration
-haligward project register # bind a checkout identity for explicit project-context admission
-haligward project resolve  # resolve transitive dependencies for a project closure
+curator project add      # register a project alias and path in the machine configuration
+curator project register # bind a checkout identity for explicit project-context admission
+curator project resolve  # resolve transitive dependencies for a project closure
 ```
 
 </details>
@@ -175,8 +174,8 @@ haligward project resolve  # resolve transitive dependencies for a project closu
 <summary>Skill package validation</summary>
 
 ```bash
-haligward skill check  # validate a skill package directory against schemas
-haligward skill validate-codex ./my-skill --json  # validate SKILL.md content
+curator skill check  # validate a skill package directory against schemas
+curator skill validate-codex ./my-skill --json  # validate SKILL.md content
 ```
 
 `skill validate-codex` reads only the explicit directory's UTF-8 `SKILL.md`;
@@ -207,14 +206,14 @@ snapshot integrity rules.
 <summary>Global scope</summary>
 
 ```bash
-haligward global init     # initialize global machine-wide configuration
-haligward global add      # add a global skill declaration
-haligward global remove   # remove a global skill declaration
-haligward global list     # list installed global skills
-haligward global status   # check global scope installation status
-haligward global install  # materialize global skills into machine storage
-haligward global update   # update global source repositories
-haligward global upgrade  # upgrade global skill packages
+curator global init     # initialize global machine-wide configuration
+curator global add      # add a global skill declaration
+curator global remove   # remove a global skill declaration
+curator global list     # list installed global skills
+curator global status   # check global scope installation status
+curator global install  # materialize global skills into machine storage
+curator global update   # update global source repositories
+curator global upgrade  # upgrade global skill packages
 ```
 
 Global removal serializes with install/add across profile and legacy publication.
@@ -229,28 +228,28 @@ home lock after staged builds succeed.
 <summary>Environment profiles (agent-environments, stage a)</summary>
 
 ```bash
-haligward profile install <git-url|path> [--range|--tag|--revision] [--as <name>] [--use]
-haligward profile list    # installed profiles with locks and current markers; no initialization
-haligward profile use <name> [--env <env-id>]  # linked switch with backups and marker
-haligward profile update [<name>|--all]  # re-resolve; blocking findings keep the old lock
-haligward profile update myprofile --revision <commit>  # repin the same Git URL/directory in place
-haligward profile remove <name> [--purge]  # refuse while current in any scope
-haligward profile sync    # re-materialize current profiles across adapters
-haligward env resolve <env-id> [--profile <name>] [--repair [--preserve-lock] [--dry-run]] [--takeover] [--format json|env|shell]
-haligward env status [--check] [--json]  # profile x environment x surface matrix
-haligward env unmanage [--restore-backups] [--env <env-id>]
-haligward env config show|set|unset [<knob> [<value>]]  # section 12.1 knobs
+curator profile install <git-url|path> [--range|--tag|--revision] [--as <name>] [--use]
+curator profile list    # installed profiles with locks and current markers; no initialization
+curator profile use <name> [--env <env-id>]  # linked switch with backups and marker
+curator profile update [<name>|--all]  # re-resolve; blocking findings keep the old lock
+curator profile update myprofile --revision <commit>  # repin the same Git URL/directory in place
+curator profile remove <name> [--purge]  # refuse while current in any scope
+curator profile sync    # re-materialize current profiles across adapters
+curator env resolve <env-id> [--profile <name>] [--repair [--preserve-lock] [--dry-run]] [--takeover] [--format json|env|shell]
+curator env status [--check] [--json]  # profile x environment x surface matrix
+curator env unmanage [--restore-backups] [--env <env-id>]
+curator env config show|set|unset [<knob> [<value>]]  # section 12.1 knobs
 # <env-id> accepts claude and codex as aliases of claude_code and codex_cli;
 # outputs, markers, fragments, and config keep the canonical id.
 ```
 
-Machine administrators can use the separate `haligward-configurator` binary
+Machine administrators can use the separate `curator-configurator` binary
 for live schema discovery, validation, and top-level, environment, or runtime
-configuration edits. Start with `haligward-configurator guide` (or
-`--json`); everyday read-only host discovery remains `haligward runtime guide`.
+configuration edits. Start with `curator-configurator guide` (or
+`--json`); everyday read-only host discovery remains `curator runtime guide`.
 
-`haligward env resolve --profile <name> --harness <id> --workspace <dir>`,
-`haligward run <harness> --workspace <dir>` and `haligward up` (for a saved
+`curator env resolve --profile <name> --harness <id> --workspace <dir>`,
+`curator run <harness> --workspace <dir>` and `curator up` (for a saved
 seat's working directory) pre-trust exactly one canonical directory in the
 managed harness config: `projects."<dir>".hasTrustDialogAccepted` in Claude
 Code's `.claude.json` and `[projects."<dir>"] trust_level = "trusted"` in
@@ -259,7 +258,7 @@ Codex's `config.toml`. Writes are atomic `0o600` under an exclusive
 project (Claude's `hasCompletedOnboarding` included), and a re-run writes
 nothing; Antigravity and Kimi Code are only validated. `/`, broad system roots,
 the temp root and its ancestors, `$HOME` and the passwd home, their ancestors,
-the `.haligward`/`.archon`/`.curator` tiers, the managed home (also when reached
+the `.curator`/`.archon`/`.curator` tiers, the managed home (also when reached
 through a firmlink or bind mount), mount roots, directories not owned by the
 current user or writable by group or others, missing or non-directory paths,
 `..` and symlinked paths refuse with `path_escape_refused`, and so does a trust
@@ -311,7 +310,7 @@ native, MSYS, or Cygwin executable convention; an unknown convention is unavaila
 
 </details>
 
-When a caller already uses a managed environment, Haligward excludes that managed
+When a caller already uses a managed environment, Curator excludes that managed
 root and its filesystem aliases as native seed or credential origins. For
 `env resolve`, it selects the operator HOME default and reports that fallback.
 This is a current native selection, not recovery of a previous selector. Muse uses the same selection.
@@ -331,18 +330,18 @@ refuses them. No marker upgrade is required for this default-native repair.
 > [Agent logins](docs/agent-logins.md) explains credential-store behavior across supported harnesses. The machine selector accepts `native`, `file`, or `keychain`, with `credential_store.*.<env-id>` defaults and profile-specific overrides. Antigravity resolves native to keychain on macOS and file elsewhere; explicit file mode sets its force-file variable. Muse retains its file mapping and refuses keychain. See [machine policy](docs/environment-config.md#machine-credential-store-selector).
 
 The host runtime registry records locally enabled harnesses and allowed models
-in the machine config. Run `haligward runtime guide` for an agent-readable view,
-`haligward runtime list` to inspect entries, and `haligward runtime set|enable|disable|unset`
+in the machine config. Run `curator runtime guide` for an agent-readable view,
+`curator runtime list` to inspect entries, and `curator runtime set|enable|disable|unset`
 to manage them. See [host runtime registry](docs/environment-config.md#host-runtime-registry).
 
 <details>
 <summary>Hybrid scope</summary>
 
 ```bash
-haligward hybrid add     # add a machine-stored hybrid skill declaration
-haligward hybrid remove  # remove a hybrid skill declaration
-haligward hybrid list    # list stored hybrid skills and activation targets
-haligward hybrid status  # check hybrid declaration status across projects
+curator hybrid add     # add a machine-stored hybrid skill declaration
+curator hybrid remove  # remove a hybrid skill declaration
+curator hybrid list    # list stored hybrid skills and activation targets
+curator hybrid status  # check hybrid declaration status across projects
 ```
 
 </details>
@@ -351,7 +350,7 @@ haligward hybrid status  # check hybrid declaration status across projects
 <summary>Audit and security</summary>
 
 ```bash
-haligward audit  # run security audit, pin trust, or publish audit records
+curator audit  # run security audit, pin trust, or publish audit records
 ```
 
 </details>
@@ -360,9 +359,9 @@ haligward audit  # run security audit, pin trust, or publish audit records
 <summary>Maintenance and shell integration</summary>
 
 ```bash
-haligward gc          # sweep unreferenced runtime store entries and build cache
-haligward shell-init  # print or install shell integration hooks
-haligward ui          # open interactive terminal status dashboard
+curator gc          # sweep unreferenced runtime store entries and build cache
+curator shell-init  # print or install shell integration hooks
+curator ui          # open interactive terminal status dashboard
 ```
 
 </details>
@@ -371,11 +370,11 @@ haligward ui          # open interactive terminal status dashboard
 <summary>Operator configuration</summary>
 
 ```bash
-haligward config show         # display active configuration parameters
-haligward config launcher     # export selected launcher metadata as JSON
-haligward config claude-auth  # plan, apply or restore OAuth metadata references
-haligward config build-ssh    # configure SSH credentials for external build repos
-haligward config build-https  # configure HTTPS credentials for external build repos
+curator config show         # display active configuration parameters
+curator config launcher     # export selected launcher metadata as JSON
+curator config claude-auth  # plan, apply or restore OAuth metadata references
+curator config build-ssh    # configure SSH credentials for external build repos
+curator config build-https  # configure HTTPS credentials for external build repos
 ```
 
 </details>
@@ -384,7 +383,7 @@ haligward config build-https  # configure HTTPS credentials for external build r
 private candidate, and applies inspected bytes with source, result and system
 policy digest guards. It retains an exact private backup for guarded restore.
 Restore refuses later unrelated extension changes, including proxy selection.
-It never resolves credentials. See the [command contract](docs/cli.md#haligward-config-claude-auth)
+It never resolves credentials. See the [command contract](docs/cli.md#curator-config-claude-auth)
 for phase outcomes and the exclusive-custody requirement.
 
 ## Skillfile schema 2 project sources
@@ -393,10 +392,10 @@ Skillfile schema 2 source declarations are supported by default for
 projects. Schema 1 retains its exact meaning, and no on-disk migration is implicit.
 
 ```bash
-haligward project resolve .   # freeze sources into Skillfile.lock.json
-haligward install .           # materialize the locked snapshot (repairs drift)
-haligward status .            # compare installed state against the lock
-haligward project refresh .   # re-resolve explicitly, then install again
+curator project resolve .   # freeze sources into Skillfile.lock.json
+curator install .           # materialize the locked snapshot (repairs drift)
+curator status .            # compare installed state against the lock
+curator project refresh .   # re-resolve explicitly, then install again
 ```
 
 ```json
@@ -442,7 +441,7 @@ Skillfiles still require schema 1. No command implicitly upgrades a manifest.
 }
 ```
 
-`haligward project resolve .` (or `refresh`) validates exact Git packages through
+`curator project resolve .` (or `refresh`) validates exact Git packages through
 machine source/MCP allowlists, signer policy, revocations, strict audit and
 machine environment-name ceilings. It publishes `Skillfile.mcp-lock.json`
 alongside the unchanged source lock and protected local replay authority.
@@ -451,7 +450,7 @@ identity hashes the complete CCJ-1 document; whitespace and object key order
 are immaterial. Declaration, normalized server and package content identities
 remain distinct.
 
-`haligward install . --dry-run` and status consume only locked local input and
+`curator install . --dry-run` and status consume only locked local input and
 never fetch, authenticate or start an MCP runtime. Missing input refuses.
 An actual install can reconstruct a missing snapshot at its exact locked
 commit under current machine policy. No selector is re-resolved during replay.
@@ -476,7 +475,7 @@ env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/envprofile ./cmd/curator -run
 
 ## Profile package MCP first install
 
-`haligward profile mcp status <profile>` inspects the separate per-record native
+`curator profile mcp status <profile>` inspects the separate per-record native
 ownership namespace. `profile mcp install <profile> [--dry-run]` first-installs absent stdio records at the exact qualified native
 pins. Foreign same-NAME entries conflict; drift remains unchanged. Restore,
 replace, cleanup and takeover refuse until the separate authority capability
@@ -517,7 +516,7 @@ capture.
 
 ## An open protocol
 
-Haligward conforms to an open specification. Independent implementations include [cocoaskills](https://github.com/ivanopcode/cocoaskills). The registry protocol is implemented by [Curator Skill Registry](https://github.com/relux-works/curator-skill-registry).
+Curator conforms to an open specification. Independent implementations include [cocoaskills](https://github.com/ivanopcode/cocoaskills). The registry protocol is implemented by [Curator Skill Registry](https://github.com/relux-works/curator-skill-registry).
 
 ## Development
 
@@ -544,8 +543,8 @@ IAT bounds are validated before selecting native, MSYS or Cygwin paths.
 Malformed or ordinal-only inventories remain unavailable. Test keyrings use the
 private-directory API. Directory read-purity witnesses use current handle
 metadata and retain mtime and identity checks.
-Run `haligward env status --json` to inspect `verification`, or
-`haligward env status --check` to reject failed or unavailable evidence.
+Run `curator env status --json` to inspect `verification`, or
+`curator env status --check` to reject failed or unavailable evidence.
 Focused checks are
 `go test ./internal/envprofile -run 'Test(ReadPuritySSHSignatures|ReadPuritySSHNamespaceVerdict|GPGSignaturePipe|ReadPurityDirectoryHandleWitness|ReadOnlyGPGKeyringPrivateBoundary|SignatureFilesRealSSH|SignatureFileTransport|SignaturePEImportValidation|SignatureScratchWitness)'`;
 keep captured test output under `.temp/`.
@@ -557,17 +556,17 @@ controls; `go run ./tools/check-store-compatibility -input .temp/store-replay.js
 checks an actual complete replay stream. Save reports under `.temp/`.
 
 For managed Claude gateway settings, configure
-`haligward env config set claude_settings_mode.<profile> read-only`, then run
-`haligward env resolve claude_code --profile <profile> --repair`. The managed-home
+`curator env config set claude_settings_mode.<profile> read-only`, then run
+`curator env resolve claude_code --profile <profile> --repair`. The managed-home
 outputs, mode diagnostics and atomic replacement contract are documented in
 [environment configuration](docs/environment-config.md#read-only-claude-settings-admission-contract-a).
 Focused checks are `go test ./internal/envprofile -run '^TestClaudeReadOnlySettings'`
 and `go test ./cmd/curator -run '^TestEnv(ConfigClaudeSettingsMode|ClaudeReadOnlySettings)$'`;
 keep local test logs under `.temp/`.
 
-[`haligward profile graph`](docs/cli.md#profile-graph-contract) inspects an installed
+[`curator profile graph`](docs/cli.md#profile-graph-contract) inspects an installed
 profile offline, or previews a local package tree with `--source <dir>`.
-Use `haligward profile graph <profile> --json [--env <id>]` for versioned JSON;
+Use `curator profile graph <profile> --json [--env <id>]` for versioned JSON;
 without `--json` it prints the same graph and exact per-document totals.
 It writes only stdout/stderr. Schema and command goldens live under
 `internal/profilegraph/`. Run
@@ -738,7 +737,7 @@ canonical paths match literally; only the native rules suffix recurses.
 Project files, all `AGENTS.md` forms and the composed profile remain eligible.
 The two operator-native patterns remain excluded even for a project rooted
 at the operator home. Repair preserves user exclusions and unrelated settings,
-and refreshes Haligward-owned ancestor entries when the project changes.
+and refreshes Curator-owned ancestor entries when the project changes.
 Project composition retains its existing native-memory exclusions separately.
 See [the settings and ownership contract](docs/environment-config.md#claude-instruction-exclusions).
 Missing policy entries require `env resolve --repair`. Run focused checks with
@@ -802,13 +801,13 @@ measures 2.1.305 and 2.1.307 separately using the same offline tools. Run
 Its guide lists exact-digest opt-ins, per-atom verdicts, Python collectors and
 narrowing controls; private fixtures go under `.temp/`.
 
-On Unix, umbrella providers (including `haligward run`) receive INT, TERM, HUP
-and QUIT sent to the haligward PID. Haligward waits for the provider: normal exit
+On Unix, umbrella providers (including `curator run`) receive INT, TERM, HUP
+and QUIT sent to the curator PID. Curator waits for the provider: normal exit
 codes pass through and signal deaths return `128 + signal`. A provider that
-ignores TERM keeps haligward waiting; there is no timeout or forced escalation.
+ignores TERM keeps curator waiting; there is no timeout or forced escalation.
 The provider has a separate process group and takes the controlling terminal
-foreground when haligward owns it, so terminal Ctrl-C reaches the provider once.
-Provider stop/continue follows the haligward wrapper, and terminal foreground
+foreground when curator owns it, so terminal Ctrl-C reaches the provider once.
+Provider stop/continue follows the curator wrapper, and terminal foreground
 ownership is restored on completion. The provider owns forwarding to its
 descendants. Argv, environment and stdio pass through as before; non-Unix
 execution is unchanged.
@@ -819,8 +818,8 @@ in `.temp/`.
 Run `go test ./cmd/curator -run 'Test(RegisteredSubcommandHelpNoWrites|CommandHelp)'`
 for built-in and nested command help, zero-write snapshots, the init positive
 control, provider passthrough, and narrowing mutants. Keep logs under `.temp/`.
-Command help is available as `haligward <command> -h`, `--help`, or
-`haligward help <command>`; a help-looking argument after `--` remains an operand.
+Command help is available as `curator <command> -h`, `--help`, or
+`curator help <command>`; a help-looking argument after `--` remains an operand.
 
 Run `go test -count=1 ./tools/ciworkflow/` to validate Linux CI cache isolation,
 workflow concurrency, and fork routing. CI initializes private Go state with
@@ -852,7 +851,7 @@ See [Linux build-cache process evidence](docs/linux-build-cache-sweep.md) for th
 
 The 40 network-contact vectors from curator-spec `c1a2bb25` are pinned in `internal/audit/testdata/network-contacts.json`; run `go test ./internal/audit ./internal/envprofile -run 'Test(NetworkContact|ProfileNetworkContact)'` for classification, cache, member-install and migration coverage. Fixture paths are placed under `scripts/`, the existing detector surface; save execution logs under `.temp/`.
 
-For the managed Muse policy and v4 slice, run `go test ./internal/envfragment ./internal/envprofile ./cmd/curator -run TestMuse`; this includes synthetic fixtures and narrowing controls, not runtime qualification. Credential-store conformance checks use `go test ./internal/config ./internal/envregistry ./internal/envfragment ./internal/envprofile ./cmd/haligward ./cmd/curator -run 'TestCredentialStore|TestAntigravity'`. See [machine credential-store configuration](docs/environment-config.md#machine-credential-store-selector) for wildcard defaults, profile precedence, and platform behavior. Keep validation output under `.temp/`.
+For the managed Muse policy and v4 slice, run `go test ./internal/envfragment ./internal/envprofile ./cmd/curator -run TestMuse`; this includes synthetic fixtures and narrowing controls, not runtime qualification. Credential-store conformance checks use `go test ./internal/config ./internal/envregistry ./internal/envfragment ./internal/envprofile ./cmd/curator ./cmd/curator -run 'TestCredentialStore|TestAntigravity'`. See [machine credential-store configuration](docs/environment-config.md#machine-credential-store-selector) for wildcard defaults, profile precedence, and platform behavior. Keep validation output under `.temp/`.
 
 The [Codex 0.164.0 permission grammar record](docs/qualification/codex-0.164.0.md) preserves sanitized native observations and admission limits.
 The [Codex 0.167.0 permission grammar record](docs/qualification/codex-0.167.0.md) independently repeats those probes for the exact disposable npm binary and records the comparison.
@@ -889,16 +888,16 @@ PlantUML renders the agent-login diagrams. Run `plantuml -tsvg -nometadata diagr
 
 Lychee checks Markdown links. Run `lychee --offline --include-fragments --no-progress README.md docs/environment-config.md docs/agent-logins.md` for local targets and anchors, then `lychee --no-progress --timeout 30 docs/agent-logins.md` for the reference's external links. Store logs under `.temp/`. Run `git diff --check` for whitespace validation.
 
-Managed Muse homes materialize monolithic root context at `config/muse/AGENTS.md`; `referenced` is refused. A profile without a context declaration writes no root file. Haligward resolves the environment fragment; its external Muse `exec` consumer must add `--no-foreign-personal-context` exactly when the root target is materialized (environments §10.2). The v4 fragment carries the verified `root_context` fact, effective file agreement and mandatory `TBH_CREDENTIAL_BACKEND=file`; it carries no argv member. `env status` records the remaining discovery, `serve`, and workspace-precedence bounds.
+Managed Muse homes materialize monolithic root context at `config/muse/AGENTS.md`; `referenced` is refused. A profile without a context declaration writes no root file. Curator resolves the environment fragment; its external Muse `exec` consumer must add `--no-foreign-personal-context` exactly when the root target is materialized (environments §10.2). The v4 fragment carries the verified `root_context` fact, effective file agreement and mandatory `TBH_CREDENTIAL_BACKEND=file`; it carries no argv member. `env status` records the remaining discovery, `serve`, and workspace-precedence bounds.
 
 Project command collision and legacy-shim ownership rules are documented in
 [Project command ownership](docs/project-bin.md).
 
-### haligward-conformance (Rust conformance harness)
+### curator-conformance (Rust conformance harness)
 
-`crates/haligward-conformance` replays the language-neutral vector suites in
-`conformance/vectors/` against `haligward-core`, `haligward-wire` and
-`haligward-shell`, and enforces the CONF-013 gates:
+`crates/curator-conformance` replays the language-neutral vector suites in
+`conformance/vectors/` against `curator-core`, `curator-wire` and
+`curator-shell`, and enforces the CONF-013 gates:
 
 | Gate | What it checks |
 |------|----------------|
@@ -909,8 +908,8 @@ Project command collision and legacy-shim ownership rules are documented in
 | 5 | Optional live Go-vs-Rust configurator differential (skipped unless both binaries are configured). |
 
 ```sh
-cargo run -p haligward-conformance -- run          # prints VECTOR / SUMMARY lines; exits non-zero on any failure
-cargo nextest run -p haligward-conformance         # one test per gate plus control plants for each checker
+cargo run -p curator-conformance -- run          # prints VECTOR / SUMMARY lines; exits non-zero on any failure
+cargo nextest run -p curator-conformance         # one test per gate plus control plants for each checker
 ```
 
 Every `VECTOR` and `SUMMARY` line carries a `[backend=rust-core]`,
@@ -920,9 +919,9 @@ Environment variables:
 
 | Variable | Meaning |
 |----------|---------|
-| `HALIGWARD_VECTORS_DIR` | Vector directory override. Otherwise resolved from the runtime `CARGO_MANIFEST_DIR`, then the compile-time path. |
-| `HALIGWARD_GO_CONFIGURATOR_BIN` and `HALIGWARD_RUST_CONFIGURATOR_BIN` | Enable gate 5; both must be set. Identical `q` / `m` commands run against temporary clones of the config. |
-| `HALIGWARD_CLONED_CONFIG_PATH` | Optional real config to clone for the gate 5 parity cases (a synthetic v12 config is used otherwise). |
+| `CURATOR_VECTORS_DIR` | Vector directory override. Otherwise resolved from the runtime `CARGO_MANIFEST_DIR`, then the compile-time path. |
+| `CURATOR_GO_CONFIGURATOR_BIN` and `CURATOR_RUST_CONFIGURATOR_BIN` | Enable gate 5; both must be set. Identical `q` / `m` commands run against temporary clones of the config. |
+| `CURATOR_CLONED_CONFIG_PATH` | Optional real config to clone for the gate 5 parity cases (a synthetic v12 config is used otherwise). |
 
 Vector files are plain JSON (`kind` selects the case) and can be replayed by any
 implementation. Keep run logs under `.temp/`.

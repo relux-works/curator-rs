@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 // The physical /private/var path is an accepted direct binding while its /var

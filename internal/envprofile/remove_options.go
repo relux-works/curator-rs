@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/relux-works/haligward/internal/envauthority"
+	"github.com/relux-works/curator-rs/internal/envauthority"
 )
 
 // RemoveOptions binds the exact native target set for an explicit purge.

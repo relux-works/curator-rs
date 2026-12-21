@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildcache"
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 func validMarkerV2() *Marker {

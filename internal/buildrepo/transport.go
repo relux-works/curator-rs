@@ -40,7 +40,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/gitcred"
+	"github.com/relux-works/curator-rs/internal/gitcred"
 )
 
 // CodeRepositoryEndpointUnavailable reports exhausted bounded resolution:

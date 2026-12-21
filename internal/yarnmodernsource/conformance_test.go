@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy"
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/closuregraph"
-	"github.com/relux-works/haligward/internal/nodesource"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/nodesource"
 )
 
 const checksumA = "10c0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

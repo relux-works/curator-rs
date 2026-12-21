@@ -7,13 +7,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/buildcache"
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/godriver"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 // BuildOutcome is the stable per-command planner vocabulary. The values match

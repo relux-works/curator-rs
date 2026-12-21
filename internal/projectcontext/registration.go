@@ -14,11 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/identifiers"
-	sourceidentity "github.com/relux-works/haligward/internal/identity"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	sourceidentity "github.com/relux-works/curator-rs/internal/identity"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 type boundedOutput struct {

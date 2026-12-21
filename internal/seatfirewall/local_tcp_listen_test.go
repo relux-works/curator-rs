@@ -21,7 +21,7 @@ func TestMacOSSeatbeltLocalTCPListenValidation(t *testing.T) {
 		OperatorUID:         501,
 		ProxyPort:           41235,
 		ProxyLoopbackFamily: "ipv4",
-		UnixSocketDirs:      []string{"/opt/haligward/run/agyseat"},
+		UnixSocketDirs:      []string{"/opt/curator/run/agyseat"},
 		AllowLocalTCPListen: true,
 	}
 	plan, err := fw.Plan(pol)

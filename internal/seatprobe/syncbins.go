@@ -17,15 +17,15 @@ import (
 )
 
 const (
-	SharedBinDir      = "/opt/haligward/bin"
-	zshenvBeginMarker = "# >>> haligward-seat PATH >>>"
-	zshenvEndMarker   = "# <<< haligward-seat PATH <<<"
-	managedZshenvLine = `export PATH="/opt/haligward/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"`
+	SharedBinDir      = "/opt/curator/bin"
+	zshenvBeginMarker = "# >>> curator-seat PATH >>>"
+	zshenvEndMarker   = "# <<< curator-seat PATH <<<"
+	managedZshenvLine = `export PATH="/opt/curator/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"`
 )
 
-var corePlatformBinaries = []string{"haligward", "haligward-pantheon", "haligward-sanctuary", "git-cow"}
+var corePlatformBinaries = []string{"curator", "curator-runtime", "curator-host", "git-cow"}
 
-// SyncBinsOptions configures shared binary staging into /opt/haligward/bin
+// SyncBinsOptions configures shared binary staging into /opt/curator/bin
 // (0755, root:wheel) so unprivileged seats share read-only binaries with zero
 // per-seat duplication and zero symlinks pointing into the operator's 0700 home.
 type SyncBinsOptions struct {
@@ -166,7 +166,7 @@ func SyncBins(opts SyncBinsOptions) (SyncBinsReport, error) {
 
 	if opts.Apply && euidFn() != 0 {
 		return SyncBinsReport{}, newSeatError(ErrCodeRootRequired, ErrorKindUsage,
-			"sync-bins --apply requires root (run via sudo haligward-seat sync-bins --apply)", nil)
+			"sync-bins --apply requires root (run via sudo curator-seat sync-bins --apply)", nil)
 	}
 
 	// Validate explicit RequiredBins and ApprovedPlatformDigests before acquiring any lock.
@@ -567,7 +567,7 @@ func syncOneBinaryPlan(plan syncBinPlan, destDir string, sharedDirs []string, op
 
 func ensureSharedBinDir(destDir string, asRoot bool) error {
 	parent := filepath.Dir(destDir)
-	if parent == "/opt/haligward" {
+	if parent == "/opt/curator" {
 		if err := os.MkdirAll(parent, 0o755); err != nil {
 			return err
 		}
@@ -703,7 +703,7 @@ func RenderSyncBinsReport(rep SyncBinsReport) string {
 			mode = "APPLIED FAILED"
 		}
 	}
-	fmt.Fprintf(&b, "Haligward Seat Sync-Bins: %s (dest=%s)\n", mode, rep.DestDir)
+	fmt.Fprintf(&b, "Curator Seat Sync-Bins: %s (dest=%s)\n", mode, rep.DestDir)
 	for _, it := range rep.Items {
 		shortHash := it.SHA256
 		if len(shortHash) > 12 {
@@ -722,8 +722,8 @@ func RenderSyncBinsReport(rep SyncBinsReport) string {
 }
 
 // StageGitCowIfInstalled stages `git-cow` into destDir/git-cow (default
-// /opt/haligward/bin/git-cow, mode 0755) when git-cow is installed on the host
-// and destDir is writable by the caller (e.g. during `sudo haligward-seat init`).
+// /opt/curator/bin/git-cow, mode 0755) when git-cow is installed on the host
+// and destDir is writable by the caller (e.g. during `sudo curator-seat init`).
 // When git-cow is absent or destDir requires root, it returns a descriptive
 // non-fatal SyncBinItem so non-root `init` succeeds cleanly.
 func StageGitCowIfInstalled(destDir, operatorHome string, opLookPath func(string) string) SyncBinItem {
@@ -745,7 +745,7 @@ func StageGitCowIfInstalled(destDir, operatorHome string, opLookPath func(string
 	canWrite := asRoot
 	if !canWrite {
 		if err := os.MkdirAll(dest, 0o755); err == nil {
-			probeTmp := filepath.Join(dest, ".haligward-write-probe")
+			probeTmp := filepath.Join(dest, ".curator-write-probe")
 			if f, ferr := os.OpenFile(probeTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); ferr == nil {
 				_ = f.Close()
 				_ = os.Remove(probeTmp)

@@ -4,8 +4,8 @@ import (
 	"encoding/base64"
 	"sort"
 
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 const gitDerivationSchemaID = "rust-git-projection-v1"

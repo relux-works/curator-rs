@@ -242,7 +242,7 @@ func TestVerifyAndTwoPhaseCustodyTeardown(t *testing.T) {
 	assertSeatErrCode(t, err, ErrCodeSeatRetirementPending, 2)
 
 	// 4. Operator runs ProxyRemove: create operator input + audit.jsonl + plist + policy.json to prove preservation!
-	opProxyDir := filepath.Join(env.opHome, ".haligward", "proxy", env.cfg.Seat)
+	opProxyDir := filepath.Join(env.opHome, ".curator", "proxy", env.cfg.Seat)
 	_ = os.MkdirAll(opProxyDir, 0o700)
 	auditPath := filepath.Join(opProxyDir, "audit.jsonl")
 	inputTokPath := filepath.Join(opProxyDir, "operator-input.tok")
@@ -567,7 +567,7 @@ func TestCrashRecoveryTransitionTable14States(t *testing.T) {
 			Version: SeatConfigSchemaVersion,
 			Seat:    "legacyv1",
 			User:    "hw-legacyv1",
-			Home:    "/opt/haligward/seats/legacyv1",
+			Home:    "/opt/curator/seats/legacyv1",
 			Runtime: &SeatRuntimeConfig{
 				ProxyPort: 18080,
 				Execution: "legacyv1-lead",

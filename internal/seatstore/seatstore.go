@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/launchspec"
+	"github.com/relux-works/curator-rs/internal/launchspec"
 )
 
 // ResolveSanctuaryHome locates the active Sanctuary root directory without
@@ -41,7 +41,7 @@ func ResolveSanctuaryHome(haligwardHome string) string {
 	}
 	if userHome != "" {
 		candidates := []string{
-			filepath.Join(userHome, ".haligward", "sanctuary"),
+			filepath.Join(userHome, ".curator", "host"),
 			filepath.Join(userHome, ".archon", "sanctuary"),
 			filepath.Join(userHome, ".curator", "session-host"),
 		}
@@ -55,7 +55,7 @@ func ResolveSanctuaryHome(haligwardHome string) string {
 	if cleanHome != "" && cleanHome != "." {
 		return filepath.Join(cleanHome, "sanctuary")
 	}
-	return filepath.Join(os.TempDir(), "haligward-sanctuary")
+	return filepath.Join(os.TempDir(), "curator-host")
 }
 
 // SeatDir returns the unified directory for seat (<sanctuaryHome>/sessions/<seat>).

@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/staging"
+	"github.com/relux-works/curator-rs/internal/staging"
 )
 
 // StageProject writes the project helper files below stageRoot and returns the

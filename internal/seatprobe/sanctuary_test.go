@@ -6,17 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func TestSanctuaryStartDryRunLiveAndFailClosed(t *testing.T) {
-	// 1. Dry-run plans zero-root per-seat daemon under /opt/haligward/seats/fleettest
-	// exposing ONLY 0660 host.sock in /opt/haligward/run/fleettest/host.sock.
+	// 1. Dry-run plans zero-root per-seat daemon under /opt/curator/seats/fleettest
+	// exposing ONLY 0660 host.sock in /opt/curator/run/fleettest/host.sock.
 	dryRunner := &fakeRunner{}
 	dryRes, err := seatprobe.SanctuaryStart(context.Background(), seatprobe.SanctuaryStartOptions{
 		Seat:             "fleettest",
 		Supervisor:       "cto",
-		SupervisorSocket: "/opt/haligward/run/cto/host.sock",
+		SupervisorSocket: "/opt/curator/run/cto/host.sock",
 		Fresh:            true,
 		DryRun:           true,
 		Runner:           dryRunner,
@@ -27,24 +27,24 @@ func TestSanctuaryStartDryRunLiveAndFailClosed(t *testing.T) {
 	if len(dryRunner.calls) != 0 {
 		t.Fatalf("dry-run must invoke 0 commands, got %d", len(dryRunner.calls))
 	}
-	if dryRes.User != "hw-fleettest" || dryRes.SeatHome != "/opt/haligward/seats/fleettest" ||
-		dryRes.SanctuaryHome != "/opt/haligward/seats/fleettest/.haligward/sanctuary" ||
-		dryRes.Socket != "/opt/haligward/run/fleettest/host.sock" ||
-		dryRes.SocketGroup != "haligward-ipc" || dryRes.SocketMode != "0660" {
+	if dryRes.User != "hw-fleettest" || dryRes.SeatHome != "/opt/curator/seats/fleettest" ||
+		dryRes.SanctuaryHome != "/opt/curator/seats/fleettest/.curator/host" ||
+		dryRes.Socket != "/opt/curator/run/fleettest/host.sock" ||
+		dryRes.SocketGroup != "curator-ipc" || dryRes.SocketMode != "0660" {
 		t.Fatalf("unexpected dry-run SanctuaryStart fields: %+v", dryRes)
 	}
 	joined := strings.Join(dryRes.LaunchArgv, " ")
 	for _, want := range []string{
 		"hw-fleettest",
-		"CODEX_HOME=/opt/haligward/seats/fleettest/.haligward-seat/codex",
-		"CLAUDE_CONFIG_DIR=/opt/haligward/seats/fleettest/.haligward-seat/claude",
-		"ANTIGRAVITY_APP_DATA_DIR=/opt/haligward/seats/fleettest/.haligward-seat/agy-app-data",
+		"CODEX_HOME=/opt/curator/seats/fleettest/.curator-seat/codex",
+		"CLAUDE_CONFIG_DIR=/opt/curator/seats/fleettest/.curator-seat/claude",
+		"ANTIGRAVITY_APP_DATA_DIR=/opt/curator/seats/fleettest/.curator-seat/agy-app-data",
 		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true",
-		"--socket /opt/haligward/run/fleettest/host.sock",
-		"--socket-group haligward-ipc",
+		"--socket /opt/curator/run/fleettest/host.sock",
+		"--socket-group curator-ipc",
 		"--socket-mode 0660",
 		"--supervisor cto",
-		"--supervisor-socket /opt/haligward/run/cto/host.sock",
+		"--supervisor-socket /opt/curator/run/cto/host.sock",
 		"--fresh",
 	} {
 		if !strings.Contains(joined, want) {
@@ -78,7 +78,7 @@ func TestSanctuaryStartDryRunLiveAndFailClosed(t *testing.T) {
 		DryRun:     false,
 		Runner:     dryRunner,
 		LookupUser: func(name string) seatprobe.UserAccount {
-			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, GID: 20, HomeDir: "/opt/haligward/seats/fleettest"}
+			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, GID: 20, HomeDir: "/opt/curator/seats/fleettest"}
 		},
 	}); err == nil || !strings.Contains(err.Error(), "Seatbelt profile") {
 		t.Fatalf("expected missing Seatbelt profile refusal, got %v", err)
@@ -93,10 +93,10 @@ func TestSanctuaryStartDryRunLiveAndFailClosed(t *testing.T) {
 			}
 			j := strings.Join(spec.Args, " ")
 			if strings.Contains(j, `command -v "$1"`) {
-				return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/haligward/bin/haligward-sanctuary\n"}
+				return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/curator/bin/curator-host\n"}
 			}
-			if strings.Contains(j, "haligward-sanctuary start") {
-				if !strings.Contains(j, "/usr/bin/sandbox-exec -f /opt/haligward/etc/sandbox/fleettest.sb") {
+			if strings.Contains(j, "curator-host start") {
+				if !strings.Contains(j, "/usr/bin/sandbox-exec -f /opt/curator/etc/sandbox/fleettest.sb") {
 					t.Errorf("expected sandbox-exec wrapper in launch argv, got %q", j)
 				}
 				return seatprobe.ExecResult{ExitCode: 0, Stdout: `{"code":"ok","execution":"fleettest","host_pid":42424,"detached":true}` + "\n"}
@@ -115,16 +115,16 @@ func TestSanctuaryStartDryRunLiveAndFailClosed(t *testing.T) {
 		},
 		Runner: liveRunner,
 		LookupUser: func(name string) seatprobe.UserAccount {
-			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, GID: 20, HomeDir: "/opt/haligward/seats/fleettest"}
+			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, GID: 20, HomeDir: "/opt/curator/seats/fleettest"}
 		},
 		ResolveSandboxProfile: func(seat string, _ uint32, _ string) (string, []string, error) {
-			return "/opt/haligward/etc/sandbox/" + seat + ".sb", []string{"HTTPS_PROXY=http://127.0.0.1:41234"}, nil
+			return "/opt/curator/etc/sandbox/" + seat + ".sb", []string{"HTTPS_PROXY=http://127.0.0.1:41234"}, nil
 		},
 	})
 	if err != nil || !liveRes.OK || liveRes.HostPID != 42424 || prewarmed != 1 {
 		t.Fatalf("live SanctuaryStart failed: err=%v res=%+v prewarmed=%d", err, liveRes, prewarmed)
 	}
-	if !strings.Contains(liveRes.Command, "agy --gemini_dir /opt/haligward/seats/fleettest/.haligward-seat/agy") {
+	if !strings.Contains(liveRes.Command, "agy --gemini_dir /opt/curator/seats/fleettest/.curator-seat/agy") {
 		t.Fatalf("expected resolved harness command for agy, got %q", liveRes.Command)
 	}
 }

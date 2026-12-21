@@ -11,10 +11,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/relux-works/haligward/internal/envauthority"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/staging"
+	"github.com/relux-works/curator-rs/internal/envauthority"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/staging"
 )
 
 // Engine owns journals beneath one manager home. It does not acquire locks;

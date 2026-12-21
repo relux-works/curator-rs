@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 func TestProducerFixtureWriterProtectsFiles(t *testing.T) {

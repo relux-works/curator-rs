@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/skillintegrity"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/skillintegrity"
 )
 
 // A newly extracted inspection snapshot has the same private boundary as a

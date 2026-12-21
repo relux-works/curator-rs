@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"testing"
 
-	policyconformance "github.com/relux-works/haligward/internal/artifactpolicy/conformance"
+	policyconformance "github.com/relux-works/curator-rs/internal/artifactpolicy/conformance"
 )
 
 func TestReusableArtifactManifestV1ConformanceCorpus(t *testing.T) {

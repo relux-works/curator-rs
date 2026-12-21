@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/projectmcp"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/projectmcp"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // DecodePlan checks carrier structure, total unique pair ordering, closed

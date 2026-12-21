@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 // evidenceMutationCase is one published capability_evidence_cases vector

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/hookapproval"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/hookapproval"
 )
 
 // hookTrustVector is the subset of conformance/v1/vectors/shell-hook-trust.json

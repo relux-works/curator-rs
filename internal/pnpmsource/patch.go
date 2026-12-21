@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 var unifiedHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)

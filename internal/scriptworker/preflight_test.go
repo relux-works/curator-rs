@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/scriptpolicy"
+	"github.com/relux-works/curator-rs/internal/scriptpolicy"
 )
 
 // errInjectedProbeFailureForTest fails one native-control probe through the

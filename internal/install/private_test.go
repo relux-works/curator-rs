@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildcache"
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // isolateTempDir points every ephemeral allocation of one test at a directory

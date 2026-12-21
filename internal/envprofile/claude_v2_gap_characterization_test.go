@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // These tests pin the Claude behaviors that harnessapi v1 cannot express.

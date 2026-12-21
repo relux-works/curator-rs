@@ -13,15 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/providers"
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/providers"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
 // SanctuaryStartOptions configures launching a zero-root per-seat Sanctuary
 // daemon running as the unprivileged seat UID (Gate 2) exposing ONLY its 0660
-// group-scoped host.sock in /opt/haligward/run/<execution>/host.sock (Gate 3).
+// group-scoped host.sock in /opt/curator/run/<execution>/host.sock (Gate 3).
 type SanctuaryStartOptions struct {
 	User                  string
 	Seat                  string
@@ -70,7 +70,7 @@ type SanctuaryStartResult struct {
 }
 
 // ResolveSeatSanctuarySocket computes the canonical cross-UID host.sock path
-// (/opt/haligward/run/<execution>/host.sock) and execution ID for a seat.
+// (/opt/curator/run/<execution>/host.sock) and execution ID for a seat.
 func ResolveSeatSanctuarySocket(seat, user, execution, runDir, explicitSocket string) (string, string) {
 	execID := strings.TrimSpace(execution)
 	if execID == "" {
@@ -96,9 +96,9 @@ func ResolveSeatSanctuarySocket(seat, user, execution, runDir, explicitSocket st
 	return execID, filepath.Join(filepath.Clean(rdir), execID, "host.sock")
 }
 
-// SanctuaryStart starts (or dry-runs) a detached per-seat haligward-sanctuary
+// SanctuaryStart starts (or dry-runs) a detached per-seat curator-host
 // session under opts.User with strictly private 0700 state inside SeatHome and
-// a 0660 group-scoped host.sock under /opt/haligward/run/<execution>/host.sock.
+// a 0660 group-scoped host.sock under /opt/curator/run/<execution>/host.sock.
 func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryStartResult, error) {
 	normSeat, normUser, normHome := NormalizeSeatIdentity(opts.Seat, opts.User, opts.SeatHome, "")
 	if err := ValidateUserName(normUser); err != nil {
@@ -139,7 +139,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	}
 	sanctuaryHome := strings.TrimSpace(opts.SanctuaryHome)
 	if sanctuaryHome == "" {
-		sanctuaryHome = filepath.Join(normHome, ".haligward", "sanctuary")
+		sanctuaryHome = filepath.Join(normHome, ".curator", "host")
 	} else {
 		sanctuaryHome = filepath.Clean(sanctuaryHome)
 	}
@@ -163,7 +163,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 		if strings.TrimSpace(opts.SeatHome) == "" && acct.HomeDir != "" {
 			normHome = filepath.Clean(acct.HomeDir)
 			if strings.TrimSpace(opts.SanctuaryHome) == "" {
-				sanctuaryHome = filepath.Join(normHome, ".haligward", "sanctuary")
+				sanctuaryHome = filepath.Join(normHome, ".curator", "host")
 				if err := ValidateUnixSocketPathLength("runner.sock", filepath.Join(sanctuaryHome, "sessions", execID, "runner.sock")); err != nil {
 					return SanctuaryStartResult{}, err
 				}
@@ -209,13 +209,13 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	}
 	var tokenLoaders []tokenLoader
 	for _, t := range harnessregistry.DefaultSeatProbeTargets() {
-		hHome := filepath.Join(normHome, ".haligward-seat", t.Name)
+		hHome := filepath.Join(normHome, ".curator-seat", t.Name)
 		if t.HomeEnvVar != "" {
 			isoEnv[t.HomeEnvVar] = hHome
 			extraEnv = append(extraEnv, t.HomeEnvVar+"="+hHome)
 		}
 		if t.AppDataEnvVar != "" {
-			appDir := filepath.Join(normHome, ".haligward-seat", t.Name+"-app-data")
+			appDir := filepath.Join(normHome, ".curator-seat", t.Name+"-app-data")
 			isoEnv[t.AppDataEnvVar] = appDir
 			extraEnv = append(extraEnv, t.AppDataEnvVar+"="+appDir)
 		}
@@ -238,7 +238,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 			if !ok {
 				return SanctuaryStartResult{}, fmt.Errorf("seatprobe: unknown harness %q", opts.Harness)
 			}
-			hHome := filepath.Join(normHome, ".haligward-seat", t.Name)
+			hHome := filepath.Join(normHome, ".curator-seat", t.Name)
 			if t.HomeFlag != "" {
 				interactiveCmd = fmt.Sprintf("%s %s %s", t.Binary, t.HomeFlag, hHome)
 			} else {
@@ -249,7 +249,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 		}
 	}
 
-	sessionHostName := "haligward-sanctuary"
+	sessionHostName := "curator-host"
 	if resolved, rerr := providers.DefaultResolver().Resolve(config.ProviderRoleSessionHost); rerr == nil && resolved.Executable != "" {
 		sessionHostName = filepath.Base(resolved.Executable)
 	}
@@ -314,7 +314,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 			return SanctuaryStartResult{}, werr
 		}
 		if whichRes.ExitCode != 0 || strings.TrimSpace(whichRes.Stdout) == "" {
-			return SanctuaryStartResult{}, fmt.Errorf("seatprobe: %s not found in seat PATH for %s; run: sudo haligward-seat sync-bins --apply", sessionHostName, normUser)
+			return SanctuaryStartResult{}, fmt.Errorf("seatprobe: %s not found in seat PATH for %s; run: sudo curator-seat sync-bins --apply", sessionHostName, normUser)
 		}
 		sanctuaryBin = strings.TrimSpace(whichRes.Stdout)
 
@@ -397,7 +397,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 		IsolatedEnv:   isoEnv,
 	}
 	if opts.DryRun {
-		res.Detail = "planned zero-root per-seat haligward-sanctuary daemon"
+		res.Detail = "planned zero-root per-seat curator-host daemon"
 		return res, nil
 	}
 
@@ -424,27 +424,27 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 }
 
 // FindOperatorSanctuaryBinary locates the configured session_host provider
-// (default haligward-sanctuary; override via HALIGWARD_SESSION_HOST or
+// (default curator-host; override via CURATOR_SESSION_HOST or
 // config.json providers.session_host) for operator-side cross-UID invocations.
 func FindOperatorSanctuaryBinary() (string, error) {
-	// 1. Honor explicit provider override (HALIGWARD_SESSION_HOST or config.json providers.session_host).
+	// 1. Honor explicit provider override (CURATOR_SESSION_HOST or config.json providers.session_host).
 	r := providers.DefaultResolver()
-	if strings.TrimSpace(os.Getenv("HALIGWARD_SESSION_HOST")) != "" || (r.Config != nil && r.Config.Providers[config.ProviderRoleSessionHost].Executable != "") {
+	if strings.TrimSpace(os.Getenv("CURATOR_SESSION_HOST")) != "" || (r.Config != nil && r.Config.Providers[config.ProviderRoleSessionHost].Executable != "") {
 		resolved, err := r.Resolve(config.ProviderRoleSessionHost)
 		if err != nil {
 			return "", fmt.Errorf("seatprobe: %w", err)
 		}
 		return resolved.Executable, nil
 	}
-	// 2. Default lookup: /opt/haligward/bin -> providers.Resolver (PATH -> ~/.local/bin).
-	cand := filepath.Join(SharedBinDir, "haligward-sanctuary")
+	// 2. Default lookup: /opt/curator/bin -> providers.Resolver (PATH -> ~/.local/bin).
+	cand := filepath.Join(SharedBinDir, "curator-host")
 	if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 		return cand, nil
 	}
 	if resolved, err := r.Resolve(config.ProviderRoleSessionHost); err == nil {
 		return resolved.Executable, nil
 	}
-	return "", errors.New("seatprobe: session_host binary (haligward-sanctuary) not found in /opt/haligward/bin, PATH, or ~/.local/bin")
+	return "", errors.New("seatprobe: session_host binary (curator-host) not found in /opt/curator/bin, PATH, or ~/.local/bin")
 }
 
 // SanctuaryControl runs an operator-side cross-UID control command ("status" or
@@ -473,7 +473,7 @@ func SanctuaryControl(ctx context.Context, op, socketPath string, runner Runner,
 		Args:   []string{op, "--socket", socketPath},
 	})
 	if res.ExitCode != 0 {
-		return res, fmt.Errorf("seatprobe: haligward-sanctuary %s --socket %s failed (exit=%d): %s", op, socketPath, res.ExitCode, TruncateExcerpt(res.Stderr+res.Stdout, 240))
+		return res, fmt.Errorf("seatprobe: curator-host %s --socket %s failed (exit=%d): %s", op, socketPath, res.ExitCode, TruncateExcerpt(res.Stderr+res.Stdout, 240))
 	}
 	return res, nil
 }
@@ -515,7 +515,7 @@ func RenderSanctuaryStartResult(r SanctuaryStartResult) string {
 	} else if !r.OK {
 		mode = "FAILED"
 	}
-	fmt.Fprintf(&b, "Haligward Seat Sanctuary (%s): user=%s execution=%s\n", mode, r.User, r.Execution)
+	fmt.Fprintf(&b, "Curator Seat Host (%s): user=%s execution=%s\n", mode, r.User, r.Execution)
 	fmt.Fprintf(&b, "  Seat Home (0700):      %s\n", r.SeatHome)
 	fmt.Fprintf(&b, "  Sanctuary Home (0700): %s\n", r.SanctuaryHome)
 	fmt.Fprintf(&b, "  Shared Socket (%s):  %s (group=%s)\n", r.SocketMode, r.Socket, r.SocketGroup)

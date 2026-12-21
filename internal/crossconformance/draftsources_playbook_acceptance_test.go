@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/snapshot"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/snapshot"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 const (

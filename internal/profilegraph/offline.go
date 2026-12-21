@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/contextresolve"
-	"github.com/relux-works/haligward/internal/envprofile"
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/identity"
-	"github.com/relux-works/haligward/internal/pkgversion"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/contextresolve"
+	"github.com/relux-works/curator-rs/internal/envprofile"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/identity"
+	"github.com/relux-works/curator-rs/internal/pkgversion"
 )
 
 type offlineSource struct{ b *build }

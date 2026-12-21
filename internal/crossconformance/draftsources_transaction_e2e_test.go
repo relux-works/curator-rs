@@ -18,8 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	"github.com/relux-works/haligward/internal/marker"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	"github.com/relux-works/curator-rs/internal/marker"
 )
 
 func TestDraftSourcesCLIInstallRestoresPriorState(t *testing.T) {

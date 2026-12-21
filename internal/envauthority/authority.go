@@ -8,10 +8,10 @@ import (
 	"io/fs"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // RequirePerHome preserves schema acceptance without downgrading node authority

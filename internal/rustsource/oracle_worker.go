@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // rustGitOracleWorkerMode is the sole hidden process mode for the pinned Go

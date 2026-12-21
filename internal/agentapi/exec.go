@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/agentquery"
+	"github.com/relux-works/curator-rs/internal/agentquery"
 )
 
 // ParseFormat maps CLI --format values to agentquery OutputMode.

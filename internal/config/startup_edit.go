@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/startupverification"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/startupverification"
 )
 
 func startupChanged() error {

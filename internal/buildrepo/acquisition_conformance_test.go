@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 const (

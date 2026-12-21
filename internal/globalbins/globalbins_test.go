@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/runtimestore"
-	"github.com/relux-works/haligward/internal/skillspec"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/runtimestore"
+	"github.com/relux-works/curator-rs/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 func TestRefreshPublishesAndRemovesManagedUnixShims(t *testing.T) {

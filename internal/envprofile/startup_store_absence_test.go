@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextlock"
 )
 
 // Each level/mode has an intact no-write control. Whole Git-entry absence

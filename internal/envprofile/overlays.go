@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/contextresolve"
-	"github.com/relux-works/haligward/internal/identity"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/contextresolve"
+	"github.com/relux-works/curator-rs/internal/identity"
 )
 
 // resolveOverlays builds the resolution overlays for profile from the

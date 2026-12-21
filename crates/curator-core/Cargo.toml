@@ -1,0 +1,13 @@
+[package]
+name = "curator-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["debug"]
+debug = []
+
+[lints]
+workspace = true

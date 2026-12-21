@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildrepo"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/gitcred"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/buildrepo"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/gitcred"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 func TestDraftTransportEnabled(t *testing.T) {

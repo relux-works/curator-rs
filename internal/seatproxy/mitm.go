@@ -56,7 +56,7 @@ func (b *Broker) matchRefreshBinding(host, reqPath string) (*SecretBinding, bool
 func (b *Broker) handleConnect(w http.ResponseWriter, r *http.Request) {
 	host, port := splitHostPortDefault(r.Host, "443")
 	if host == "" {
-		http.Error(w, "haligward_proxy_bad_authority", http.StatusBadRequest)
+		http.Error(w, "curator_proxy_bad_authority", http.StatusBadRequest)
 		return
 	}
 	if !b.isMITMHost(host) {
@@ -70,7 +70,7 @@ func (b *Broker) handleConnect(w http.ResponseWriter, r *http.Request) {
 				Decision: string(DecisionDenyPolicy),
 				Status:   http.StatusForbidden,
 			})
-			http.Error(w, "haligward_proxy_host_denied", http.StatusForbidden)
+			http.Error(w, "curator_proxy_host_denied", http.StatusForbidden)
 			return
 		}
 		b.handleConnectPassthrough(w, r, host, port)
@@ -95,7 +95,7 @@ func (b *Broker) handleConnectPassthrough(w http.ResponseWriter, r *http.Request
 			Status:   http.StatusForbidden,
 			Error:    denyReason,
 		})
-		http.Error(w, "haligward_proxy_ssrf_denied", http.StatusForbidden)
+		http.Error(w, "curator_proxy_ssrf_denied", http.StatusForbidden)
 		return
 	}
 	// Dial only addresses from the validated snapshot. A second hostname
@@ -116,14 +116,14 @@ func (b *Broker) handleConnectPassthrough(w http.ResponseWriter, r *http.Request
 			Injected: false,
 			Status:   http.StatusBadGateway,
 		})
-		http.Error(w, "haligward_proxy_dial_failed", http.StatusBadGateway)
+		http.Error(w, "curator_proxy_dial_failed", http.StatusBadGateway)
 		return
 	}
 	defer upstreamConn.Close()
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "haligward_proxy_hijack_unsupported", http.StatusInternalServerError)
+		http.Error(w, "curator_proxy_hijack_unsupported", http.StatusInternalServerError)
 		return
 	}
 	clientConn, bufrw, err := hj.Hijack()
@@ -173,12 +173,12 @@ func (b *Broker) handleConnectPassthrough(w http.ResponseWriter, r *http.Request
 func (b *Broker) handleConnectMITM(w http.ResponseWriter, r *http.Request, host, port string) {
 	leaf, err := b.ca.LeafCert(host)
 	if err != nil {
-		http.Error(w, "haligward_proxy_cert_error", http.StatusInternalServerError)
+		http.Error(w, "curator_proxy_cert_error", http.StatusInternalServerError)
 		return
 	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "haligward_proxy_hijack_unsupported", http.StatusInternalServerError)
+		http.Error(w, "curator_proxy_hijack_unsupported", http.StatusInternalServerError)
 		return
 	}
 	rawConn, bufrw, err := hj.Hijack()
@@ -241,7 +241,7 @@ func (b *Broker) handleMITMRequest(w http.ResponseWriter, r *http.Request, host,
 				Status:   http.StatusForbidden,
 				Error:    reason,
 			})
-			http.Error(w, "haligward_proxy_"+reason, http.StatusForbidden)
+			http.Error(w, "curator_proxy_"+reason, http.StatusForbidden)
 			return
 		}
 		b.handleCapabilityMITMRequest(w, r, capRule, host, authority)
@@ -355,7 +355,7 @@ func (b *Broker) handleMITMRequest(w http.ResponseWriter, r *http.Request, host,
 				Status:   http.StatusBadGateway,
 				Error:    scrubString(err.Error(), b.allRealSecrets()),
 			})
-			http.Error(rw, "haligward_proxy_upstream_error", http.StatusBadGateway)
+			http.Error(rw, "curator_proxy_upstream_error", http.StatusBadGateway)
 		},
 	}
 	rp.ServeHTTP(w, r)
@@ -382,7 +382,7 @@ func (b *Broker) handleCapabilityMITMRequest(w http.ResponseWriter, r *http.Requ
 			Status:   http.StatusBadGateway,
 			Error:    scrubString(err.Error(), b.allRealSecrets()),
 		})
-		http.Error(w, "haligward_proxy_token_source_error", http.StatusBadGateway)
+		http.Error(w, "curator_proxy_token_source_error", http.StatusBadGateway)
 		return
 	}
 	decision := DecisionAllowNoSwap
@@ -455,7 +455,7 @@ func (b *Broker) handleCapabilityMITMRequest(w http.ResponseWriter, r *http.Requ
 				Status:   http.StatusBadGateway,
 				Error:    scrubString(perr.Error(), b.allRealSecrets()),
 			})
-			http.Error(rw, "haligward_proxy_upstream_error", http.StatusBadGateway)
+			http.Error(rw, "curator_proxy_upstream_error", http.StatusBadGateway)
 		},
 	}
 	rp.ServeHTTP(w, r)
@@ -464,7 +464,7 @@ func (b *Broker) handleCapabilityMITMRequest(w http.ResponseWriter, r *http.Requ
 func (b *Broker) handleRefreshIntercept(w http.ResponseWriter, r *http.Request, bind *SecretBinding, host, authority string) {
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxRefreshReqBytes))
 	if err != nil {
-		http.Error(w, "haligward_proxy_read_error", http.StatusBadRequest)
+		http.Error(w, "curator_proxy_read_error", http.StatusBadRequest)
 		return
 	}
 	b.maybeReloadBinding(r.Context(), bind, "mode_b", host, r.URL.Path, false)
@@ -492,7 +492,7 @@ func (b *Broker) handleRefreshIntercept(w http.ResponseWriter, r *http.Request, 
 	}
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), bytes.NewReader(outBody))
 	if err != nil {
-		http.Error(w, "haligward_proxy_request_error", http.StatusInternalServerError)
+		http.Error(w, "curator_proxy_request_error", http.StatusInternalServerError)
 		return
 	}
 	outReq.Header = r.Header.Clone()
@@ -514,14 +514,14 @@ func (b *Broker) handleRefreshIntercept(w http.ResponseWriter, r *http.Request, 
 			Status:   http.StatusBadGateway,
 			Error:    scrubString(err.Error(), b.allRealSecrets()),
 		})
-		http.Error(w, "haligward_proxy_upstream_error", http.StatusBadGateway)
+		http.Error(w, "curator_proxy_upstream_error", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRefreshRespBytes))
 	if err != nil {
-		http.Error(w, "haligward_proxy_upstream_read_error", http.StatusBadGateway)
+		http.Error(w, "curator_proxy_upstream_read_error", http.StatusBadGateway)
 		return
 	}
 

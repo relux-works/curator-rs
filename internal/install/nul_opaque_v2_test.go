@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/manifest"
-	markerpkg "github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	markerpkg "github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // NUL fixture bytes shared with nul_opaque_test.go: the single-record tree

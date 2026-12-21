@@ -8,15 +8,15 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextmaterialize"
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/contextresolve"
-	"github.com/relux-works/haligward/internal/envprofile"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextmaterialize"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/contextresolve"
+	"github.com/relux-works/curator-rs/internal/envprofile"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // Request contains explicit selectors, never a request to discover arbitrary

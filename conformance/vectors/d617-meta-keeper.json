@@ -1,7 +1,7 @@
 {
- "schema": "haligward-conformance-vectors/v1",
+ "schema": "curator-conformance-vectors/v1",
  "suite": "d617-meta-keeper",
- "description": "Multi-member meta-keeper-shaped profile: context-lock v1/v2/v4/v5/v6 read compatibility, .agent-environment markers v1..v4, curator-root-context-v2 header and weight-order rendering, a v7 config.json preserved through Haligward edits, and byte-identical compose_render documents (Go Monolithic oracle) with E2 transitive system-module admission.",
+ "description": "Multi-member meta-keeper-shaped profile: context-lock v1/v2/v4/v5/v6 read compatibility, .agent-environment markers v1..v4, curator-root-context-v2 header and weight-order rendering, a v7 config.json preserved through Curator edits, and byte-identical compose_render documents (Go Monolithic oracle) with E2 transitive system-module admission.",
  "requirements": [
   "CONF-013",
   "d617",
@@ -83,7 +83,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:4f3d6b4f0645c9f8479a97830ce5e980619688d8787467a4ff5cd1b4e2648309\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:4f3d6b4f0645c9f8479a97830ce5e980619688d8787467a4ff5cd1b4e2648309\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v2-meta-keeper-contexts-readable-and-upgradable",
@@ -161,7 +161,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:62ff81cf301976aa566df091c86a0fcf1317df3f8da11ff1f33d975733478221\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:62ff81cf301976aa566df091c86a0fcf1317df3f8da11ff1f33d975733478221\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v4-meta-keeper-contexts-readable-and-upgradable",
@@ -245,7 +245,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v6-meta-keeper-contexts-readable-and-upgradable",
@@ -330,7 +330,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:d22dbc525192fbd77511c4979bc3524933f0609769aae2f73f595aa04a4b35aa\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:d22dbc525192fbd77511c4979bc3524933f0609769aae2f73f595aa04a4b35aa\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v1-meta-keeper-with-skills-upgrade-closes",
@@ -432,7 +432,7 @@
     "verdict": "Close",
     "code": "evidence_unavailable"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:c86ed71edf512f84d3a5cf1cde2a4c373a29f70be507814380c0266267a7acbd\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:c86ed71edf512f84d3a5cf1cde2a4c373a29f70be507814380c0266267a7acbd\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v2-meta-keeper-with-skills-upgrade-closes",
@@ -535,7 +535,7 @@
     "verdict": "Close",
     "code": "evidence_unavailable"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:c5c377031ace4dd5cf14618127a2ffbcb405ad70a1ee307472b30a456de230dd\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:c5c377031ace4dd5cf14618127a2ffbcb405ad70a1ee307472b30a456de230dd\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v4-meta-keeper-with-skills-upgrade-closes",
@@ -644,7 +644,7 @@
     "verdict": "Close",
     "code": "evidence_unavailable"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:d3bcdfbc44500f0e08514e7572ce629446f386d05f02b53c964ba36dafdaab3e\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:d3bcdfbc44500f0e08514e7572ce629446f386d05f02b53c964ba36dafdaab3e\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v4-header-lower-weight-winner-last",
@@ -728,7 +728,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=lower-weight placement=winner-last\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n",
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=lower-weight placement=winner-last\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n",
    "precedence": {
     "winner": "lower-weight",
     "placement": "winner-last"
@@ -816,7 +816,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=higher-weight placement=winner-first\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n",
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=higher-weight placement=winner-first\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n",
    "precedence": {
     "winner": "higher-weight",
     "placement": "winner-first"
@@ -904,7 +904,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=lower-weight placement=winner-first\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n",
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=lower-weight placement=winner-first\nlock: sha256:de2cd328e4da8d2f99b0da3a09ddbc5ce9ee3a6f13684ea54b239871424a97cb\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n",
    "precedence": {
     "winner": "lower-weight",
     "placement": "winner-first"
@@ -992,7 +992,7 @@
    "upgrade": {
     "verdict": "Admit"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=lower-weight placement=winner-last\nlock: sha256:64a1d02ea0aa357473c2bf88f9121279f3816263b28dfa3abfdc4ba21f11bccd\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: relux-meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=lower-weight placement=winner-last\nlock: sha256:64a1d02ea0aa357473c2bf88f9121279f3816263b28dfa3abfdc4ba21f11bccd\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v5-skill-plan-fixture-readable-upgrade-refused",
@@ -1111,7 +1111,7 @@
     "verdict": "Refuse",
     "code": "path_invalid_component"
    },
-   "header": "<!--\ncurator-root-context-v2\nroot: sample-profile 1.0.0 commit 1111111111111111111111111111111111111111\nmember: sample-profile 1.0.0 commit 1111111111111111111111111111111111111111 weight 0\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:3d11420dfdba59a7f12dbb179ca7494c95ec10f23f43b7436d8f70c16f528c0c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
+   "header": "<!--\ncurator-root-context-v2\nroot: sample-profile 1.0.0 commit 1111111111111111111111111111111111111111\nmember: sample-profile 1.0.0 commit 1111111111111111111111111111111111111111 weight 0\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:3d11420dfdba59a7f12dbb179ca7494c95ec10f23f43b7436d8f70c16f528c0c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n"
   },
   {
    "id": "lock-v5-wrong-skill-plan-digest-refused",
@@ -4187,40 +4187,12 @@
    ]
   },
   {
-   "id": "config-tier-curator-only-is-read",
+   "id": "config-tier-archon-only-is-read",
    "refs": [
     "d617"
    ],
    "kind": "agent_script",
    "files": {
-    ".curator/config.json": {
-     "schema_version": 7,
-     "skills_root": "/tmp/example-skills",
-     "projects": {}
-    }
-   },
-   "steps": [
-    {
-     "query": "status() { exists schema_version }",
-     "json": {
-      "/schema_version": 7
-     },
-     "source": ".curator/config.json"
-    }
-   ]
-  },
-  {
-   "id": "config-tier-archon-beats-curator",
-   "refs": [
-    "d617"
-   ],
-   "kind": "agent_script",
-   "files": {
-    ".curator/config.json": {
-     "schema_version": 1,
-     "skills_root": "/tmp/example-skills",
-     "projects": {}
-    },
     ".archon/config.json": {
      "schema_version": 7,
      "skills_root": "/tmp/example-skills",
@@ -4238,23 +4210,51 @@
    ]
   },
   {
-   "id": "config-tier-haligward-beats-archon-and-curator",
+   "id": "config-tier-haligward-beats-archon",
    "refs": [
     "d617"
    ],
    "kind": "agent_script",
    "files": {
-    ".curator/config.json": {
+    ".archon/config.json": {
      "schema_version": 1,
      "skills_root": "/tmp/example-skills",
      "projects": {}
     },
-    ".archon/config.json": {
+    ".haligward/config.json": {
      "schema_version": 7,
+     "skills_root": "/tmp/example-skills",
+     "projects": {}
+    }
+   },
+   "steps": [
+    {
+     "query": "status() { exists schema_version }",
+     "json": {
+      "/schema_version": 7
+     },
+     "source": ".haligward/config.json"
+    }
+   ]
+  },
+  {
+   "id": "config-tier-curator-beats-haligward-and-archon",
+   "refs": [
+    "d617"
+   ],
+   "kind": "agent_script",
+   "files": {
+    ".archon/config.json": {
+     "schema_version": 1,
      "skills_root": "/tmp/example-skills",
      "projects": {}
     },
     ".haligward/config.json": {
+     "schema_version": 7,
+     "skills_root": "/tmp/example-skills",
+     "projects": {}
+    },
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -4266,7 +4266,7 @@
      "json": {
       "/schema_version": 12
      },
-     "source": ".haligward/config.json"
+     "source": ".curator/config.json"
     }
    ]
   },
@@ -4295,12 +4295,12 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".curator/config.json": {
+    ".archon/config.json": {
      "schema_version": 7,
      "skills_root": "/tmp/example-skills",
      "projects": {}
     },
-    ".archon/config.json": {
+    ".haligward/config.json": {
      "schema_version": 7,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -4312,13 +4312,13 @@
      "user": {
       "/environments/overlays_allowed": true
      },
-     "source": ".archon/config.json",
+     "source": ".haligward/config.json",
      "written": true,
      "unchanged": [
-      ".curator/config.json"
+      ".archon/config.json"
      ],
      "absent": [
-      ".haligward/config.json"
+      ".curator/config.json"
      ]
     }
    ]
@@ -4354,7 +4354,7 @@
       ".archon/config.json"
      ],
      "absent": [
-      ".haligward/config.json"
+      ".curator/config.json"
      ]
     }
    ]
@@ -4574,8 +4574,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
-   "expected_sha256": "0885b7c45df9880dba6cd3dbc718abf3b621b63d0f438b9bb643997902f0ef3d",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
+   "expected_sha256": "6948384145c07c3ee0d91630ee53b3674de70fe61071854a971a3ced8e6586db",
    "dropped": [
     [
      "keeper-extras",
@@ -4798,8 +4798,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-extras 0.9.0\n\nExtras for the codex harness only.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\n## Ops alpha\n\n- one\n- two\n\nOps notes for codex_cli.\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
-   "expected_sha256": "8928f6f2d436535c2a91dd83c90166ddcb39ca3c08b45c0bc5240704f931cf41",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-extras 0.9.0\n\nExtras for the codex harness only.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\n## Ops alpha\n\n- one\n- two\n\nOps notes for codex_cli.\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
+   "expected_sha256": "37ba9bf1dae5df2f0d38139feaae9d5a35a6dbeb478b7ae12d3ecddd70ed91c9",
    "dropped": []
   },
   {
@@ -5239,8 +5239,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-extras 0.9.0\n\nExtras for the codex harness only.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\n## Ops alpha\n\n- one\n- two\n\nOps notes for codex_cli.\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
-   "expected_sha256": "8928f6f2d436535c2a91dd83c90166ddcb39ca3c08b45c0bc5240704f931cf41",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-extras 0.9.0\n\nExtras for the codex harness only.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\n## Ops alpha\n\n- one\n- two\n\nOps notes for codex_cli.\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
+   "expected_sha256": "37ba9bf1dae5df2f0d38139feaae9d5a35a6dbeb478b7ae12d3ecddd70ed91c9",
    "dropped": []
   },
   {
@@ -5459,8 +5459,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
-   "expected_sha256": "0885b7c45df9880dba6cd3dbc718abf3b621b63d0f438b9bb643997902f0ef3d",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
+   "expected_sha256": "6948384145c07c3ee0d91630ee53b3674de70fe61071854a971a3ced8e6586db",
    "dropped": [
     [
      "keeper-extras",
@@ -5684,8 +5684,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
-   "expected_sha256": "0885b7c45df9880dba6cd3dbc718abf3b621b63d0f438b9bb643997902f0ef3d",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
+   "expected_sha256": "6948384145c07c3ee0d91630ee53b3674de70fe61071854a971a3ced8e6586db",
    "dropped": []
   },
   {
@@ -5907,8 +5907,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=lower-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n",
-   "expected_sha256": "443fa15126d0ff970813d362620983cb958efdc26e3548c2f5a18682bf99ea7c",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nprecedence: winner=lower-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\nOps notes for claude_code.\n\n## Ops alpha\n\n- one\n- two\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n",
+   "expected_sha256": "1ca295b27d509654b48ceaabadb3cf5864f60f661b2bbb5a05849df14f9e671e",
    "dropped": [
     [
      "keeper-extras",
@@ -7000,8 +7000,8 @@
      }
     }
    },
-   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Haligward environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-extras 0.9.0\n\nExtras for the codex harness only.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\n## Ops alpha\n\n- one\n- two\n\nOps notes for codex_cli.\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
-   "expected_sha256": "8928f6f2d436535c2a91dd83c90166ddcb39ca3c08b45c0bc5240704f931cf41",
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111\nmember: meta-keeper 1.0.0 commit 1111111111111111111111111111111111111111 weight 10\nmember: keeper-security 2.0.0-rc.1 commit 1111111111111111111111111111111111111111 weight 50 overlay\nmember: keeper-extras 0.9.0 commit 1111111111111111111111111111111111111111 weight 60\nmember: keeper-ops 0.4.1 commit 1111111111111111111111111111111111111111 weight 75\nmember: keeper-base 1.2.0 commit 1111111111111111111111111111111111111111 weight 100\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:6b01976b41064922b895b3b77bd13ff1be6d47950b30f189d25861829b5bfc3c\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: meta-keeper 1.0.0\n\n# Meta keeper\n\nRoot guidance for every harness.\n\n---\n\n## Context: keeper-extras 0.9.0\n\nExtras for the codex harness only.\n\n---\n\n## Context: keeper-ops 0.4.1\n\n## Ops zeta\n\nManifest order wins over path order.\n\n## Ops alpha\n\n- one\n- two\n\nOps notes for codex_cli.\n\n---\n\n## Context: keeper-base 1.2.0\n\n# Keeper base\n\nShared baseline.\n\nTools shared by claude_code and codex_cli.\n",
+   "expected_sha256": "37ba9bf1dae5df2f0d38139feaae9d5a35a6dbeb478b7ae12d3ecddd70ed91c9",
    "dropped": []
   },
   {

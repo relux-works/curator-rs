@@ -7,8 +7,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 const ownershipSourceHead = "643e727edd2db21307ca6d8c0332935e33d50ac8"

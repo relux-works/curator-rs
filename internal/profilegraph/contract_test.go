@@ -15,9 +15,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextmaterialize"
-	"github.com/relux-works/haligward/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextmaterialize"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 

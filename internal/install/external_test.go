@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/devsub"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/devsub"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 func TestRevisionSubstitutionDerivesEffectiveObjectFormat(t *testing.T) {

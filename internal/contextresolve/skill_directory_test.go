@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextlock"
 )
 
 // Resolve itself must reject conflicting selectors before acquisition/audit

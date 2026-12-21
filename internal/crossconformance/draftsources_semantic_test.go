@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
 )
 
 // draftSemanticDrivers maps every pinned semantic case id to the row

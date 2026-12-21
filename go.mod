@@ -1,4 +1,4 @@
-module github.com/relux-works/haligward
+module github.com/relux-works/curator-rs
 
 go 1.25.5
 

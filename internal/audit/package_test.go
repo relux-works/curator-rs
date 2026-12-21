@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/capabilities"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/capabilities"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // packageTestCommit is one fixed full object id shared by the package

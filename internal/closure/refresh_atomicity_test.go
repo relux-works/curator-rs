@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // advanceDraftGitTag commits one more file in repo and force-moves tag to

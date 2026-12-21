@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/ciartifact"
+	"github.com/relux-works/curator-rs/internal/ciartifact"
 	"gopkg.in/yaml.v3"
 )
 

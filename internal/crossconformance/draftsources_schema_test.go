@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // Schema-production-entry map. Every index.json entry is driven through

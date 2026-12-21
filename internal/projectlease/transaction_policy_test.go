@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // The forward policy independently rejects a replaced acquisition. A current

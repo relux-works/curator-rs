@@ -17,7 +17,7 @@ type ProxyCheckResult struct {
 }
 
 // PFCheckResult captures legacy macOS PF sub-anchor cleanup state.
-// Per DIR-101, haligward-seat NEVER loads PF user/group rules on macOS (XNU
+// Per DIR-101, curator-seat NEVER loads PF user/group rules on macOS (XNU
 // tcbinfo.ipi_lock AB-BA deadlock); this struct reports purge/absence status.
 type PFCheckResult struct {
 	Anchor    string `json:"anchor"`
@@ -77,7 +77,7 @@ type ProcessIdentity struct {
 	StartUsec uint64 `json:"start_usec"`
 }
 
-// SeatUpOptions configures `haligward-seat up [<seat>|--all]`.
+// SeatUpOptions configures `curator-seat up [<seat>|--all]`.
 type SeatUpOptions struct {
 	Seat                   string
 	All                    bool
@@ -136,7 +136,7 @@ type SeatUpBatchResult struct {
 	Error  string         `json:"error,omitempty"`
 }
 
-// SeatDownOptions configures `haligward-seat down [<seat>|--all]`.
+// SeatDownOptions configures `curator-seat down [<seat>|--all]`.
 type SeatDownOptions struct {
 	Seat         string
 	All          bool
@@ -182,7 +182,7 @@ type SeatDownBatchResult struct {
 	Error  string           `json:"error,omitempty"`
 }
 
-// SeatStatusOptions configures read-only `haligward-seat status [<seat>|--all]`.
+// SeatStatusOptions configures read-only `curator-seat status [<seat>|--all]`.
 type SeatStatusOptions struct {
 	Seat               string
 	All                bool
@@ -229,7 +229,7 @@ type SeatStatusBatchResult struct {
 	Error string             `json:"error,omitempty"`
 }
 
-// RegisterOptions configures `haligward-seat register` (explicit or --discover).
+// RegisterOptions configures `curator-seat register` (explicit or --discover).
 type RegisterOptions struct {
 	Discover     bool
 	SeatsRoot    string

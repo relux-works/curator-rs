@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/verr"
+	"github.com/relux-works/curator-rs/internal/verr"
 )
 
 // Bootstrap writes a minimal schema 1 user configuration. Existing files are

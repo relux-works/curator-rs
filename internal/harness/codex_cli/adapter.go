@@ -1,6 +1,6 @@
 package codex_cli
 
-import "github.com/relux-works/haligward/internal/harnessapi"
+import "github.com/relux-works/curator-rs/internal/harnessapi"
 
 // CodexCLIHarnessID is the canonical Curator harness identifier for Codex CLI.
 const CodexCLIHarnessID harnessapi.ID = "codex_cli"

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/install"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/scopes"
-	"github.com/relux-works/haligward/internal/staging"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/install"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/scopes"
+	"github.com/relux-works/curator-rs/internal/staging"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // sweepScenario is one complete installation shape the fault sweep walks. Each

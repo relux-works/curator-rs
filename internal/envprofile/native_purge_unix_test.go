@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/envmarker"
 )
 
 // A read-only parent on the final native adapter is rejected before the

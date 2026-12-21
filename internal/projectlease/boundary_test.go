@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // The binding is the normative closed CCJ-1 carrier, excluding lifecycle state.

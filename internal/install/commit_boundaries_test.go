@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/staging"
+	"github.com/relux-works/curator-rs/internal/staging"
 )
 
 // boundaryCommitRequest drives the real serialized publisher with caller

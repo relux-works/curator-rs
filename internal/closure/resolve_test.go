@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // writeDraftSkill creates one local package with SKILL.md frontmatter and

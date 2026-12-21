@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/opaquescan"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/opaquescan"
 )
 
 func writeMarkerTestFiles(t *testing.T, root string, files map[string][]byte) {

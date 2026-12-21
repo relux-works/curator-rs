@@ -11,12 +11,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/identity"
-	"github.com/relux-works/haligward/internal/pkgversion"
-	"github.com/relux-works/haligward/internal/projectmcp"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/identity"
+	"github.com/relux-works/curator-rs/internal/pkgversion"
+	"github.com/relux-works/curator-rs/internal/projectmcp"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // Resolved binds a package declaration to exact acquired content and server.

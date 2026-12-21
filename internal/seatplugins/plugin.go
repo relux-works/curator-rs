@@ -1,5 +1,5 @@
 // Package seatplugins implements the pluggable SeatPlugin layer for
-// cmd/haligward-seat (cleanly separable into a standalone plugins module).
+// cmd/curator-seat (cleanly separable into a standalone plugins module).
 //
 // Plugins NEVER copy operator SSH keys into seats. Each git-host plugin
 // generates a dedicated per-seat ED25519 keypair inside <seatHome>/.ssh,
@@ -22,13 +22,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 const (
 	PluginStateSchemaVersion = "seat-plugin-state/v1"
-	PluginStateFilename      = ".haligward-seat-plugins.json"
+	PluginStateFilename      = ".curator-seat-plugins.json"
 )
 
 // SeatPlugin defines the lifecycle contract for a pluggable seat integration.
@@ -85,7 +85,7 @@ func (r Runtime) normalized() Runtime {
 }
 
 func defaultTempPubFile(pubKey []byte) (string, func(), error) {
-	f, err := os.CreateTemp("/tmp", "haligward-seat-pub-*.pub")
+	f, err := os.CreateTemp("/tmp", "curator-seat-pub-*.pub")
 	if err != nil {
 		return "", nil, err
 	}
@@ -216,25 +216,25 @@ type DeployKeyRecord struct {
 }
 
 // PluginEntryState holds durable per-plugin metadata stored in
-// <seatHome>/.haligward-seat-plugins.json (root-owned 0644).
+// <seatHome>/.curator-seat-plugins.json (root-owned 0644).
 type PluginEntryState struct {
 	KeyPath    string            `json:"key_path,omitempty"`
 	DeployKeys []DeployKeyRecord `json:"deploy_keys,omitempty"`
 }
 
-// PluginState is persisted beside .haligward-seat.json inside the seat home.
+// PluginState is persisted beside .curator-seat.json inside the seat home.
 type PluginState struct {
 	Version string                      `json:"version"`
 	User    string                      `json:"user"`
 	Plugins map[string]PluginEntryState `json:"plugins"`
 }
 
-// PluginStatePath returns <seatHome>/.haligward-seat-plugins.json.
+// PluginStatePath returns <seatHome>/.curator-seat-plugins.json.
 func PluginStatePath(seatHome string) string {
 	return filepath.Join(filepath.Clean(seatHome), PluginStateFilename)
 }
 
-// LoadPluginState reads .haligward-seat-plugins.json, returning an initialized
+// LoadPluginState reads .curator-seat-plugins.json, returning an initialized
 // empty state when absent.
 func LoadPluginState(seatHome, seatUser string, readFn func(string) ([]byte, error)) (PluginState, error) {
 	if readFn == nil {
@@ -263,7 +263,7 @@ func LoadPluginState(seatHome, seatUser string, readFn func(string) ([]byte, err
 	return st, nil
 }
 
-// SavePluginState writes .haligward-seat-plugins.json atomically (0644,
+// SavePluginState writes .curator-seat-plugins.json atomically (0644,
 // root:wheel when euid==0 so the unprivileged seat cannot tamper with key IDs).
 func SavePluginState(seatHome string, st PluginState) error {
 	if st.Version == "" {
@@ -289,7 +289,7 @@ func SavePluginState(seatHome string, st PluginState) error {
 }
 
 func sshKeyPath(seatHome, pluginName string) string {
-	return filepath.Join(filepath.Clean(seatHome), ".ssh", fmt.Sprintf("haligward_%s_ed25519", pluginName))
+	return filepath.Join(filepath.Clean(seatHome), ".ssh", fmt.Sprintf("curator_%s_ed25519", pluginName))
 }
 
 func sshConfigPath(seatHome string) string {
@@ -297,7 +297,7 @@ func sshConfigPath(seatHome string) string {
 }
 
 func deployKeyTitle(seatUser, pluginName string) string {
-	return fmt.Sprintf("haligward-seat:%s:%s", seatUser, pluginName)
+	return fmt.Sprintf("curator-seat:%s:%s", seatUser, pluginName)
 }
 
 // UpsertSeatSSHConfig idempotently inserts or updates a dedicated host stanza
@@ -308,8 +308,8 @@ func UpsertSeatSSHConfig(seatHome, pluginName, host, keyPath string) (string, er
 		return "", err
 	}
 	cfgPath := sshConfigPath(seatHome)
-	beginMarker := fmt.Sprintf("# >>> haligward-seat plugin:%s >>>", pluginName)
-	endMarker := fmt.Sprintf("# <<< haligward-seat plugin:%s <<<", pluginName)
+	beginMarker := fmt.Sprintf("# >>> curator-seat plugin:%s >>>", pluginName)
+	endMarker := fmt.Sprintf("# <<< curator-seat plugin:%s <<<", pluginName)
 	block := strings.Join([]string{
 		beginMarker,
 		fmt.Sprintf("Host %s", host),
@@ -399,7 +399,7 @@ func VerifyAll(ctx context.Context, cfg seatprobe.SeatConfig, plugins []SeatPlug
 }
 
 // RevokeAll runs Revoke across every enabled plugin (or any plugin present in
-// persisted .haligward-seat-plugins.json state) before seat teardown.
+// persisted .curator-seat-plugins.json state) before seat teardown.
 func RevokeAll(ctx context.Context, cfg seatprobe.SeatConfig, apply bool, plugins []SeatPlugin) ([]PluginReport, error) {
 	state, _ := LoadPluginState(cfg.Home, cfg.User, nil)
 	var reports []PluginReport

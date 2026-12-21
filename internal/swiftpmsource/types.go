@@ -4,9 +4,9 @@ import (
 	"context"
 	"path"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy"
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 const (

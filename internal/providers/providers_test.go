@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 func writeMockScript(t *testing.T, dir, name, body string) string {
@@ -49,7 +49,7 @@ func TestResolverPrecedenceAndFailClosed(t *testing.T) {
 
 	// 2. Env overrides config
 	r.Getenv = func(k string) string {
-		if k == "HALIGWARD_RUNTIME_PROVIDER" {
+		if k == "CURATOR_RUNTIME_PROVIDER" {
 			return envExe
 		}
 		return ""

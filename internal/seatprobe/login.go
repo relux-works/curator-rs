@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
 // InteractiveExecFunc executes an interactive subprocess with caller-provided
@@ -49,7 +49,7 @@ type LoginOptions struct {
 	ResolveSandboxProfile func(seat string, seatUID uint32, sandboxDir string) (string, []string, error)
 }
 
-// LoginPlan describes the exact isolated command prepared by `haligward-seat login`.
+// LoginPlan describes the exact isolated command prepared by `curator-seat login`.
 type LoginPlan struct {
 	DryRun       bool              `json:"dry_run"`
 	User         string            `json:"user"`
@@ -165,7 +165,7 @@ func RunLogin(ctx context.Context, opts LoginOptions) (LoginPlan, int, error) {
 		termVal = "xterm-256color"
 	}
 
-	isoHome := filepath.Join(seatHome, ".haligward-seat", target.Name)
+	isoHome := filepath.Join(seatHome, ".curator-seat", target.Name)
 	isoEnv := map[string]string{
 		"HOME": seatHome,
 		"TERM": termVal,
@@ -177,7 +177,7 @@ func RunLogin(ctx context.Context, opts LoginOptions) (LoginPlan, int, error) {
 	}
 	appDataDir := ""
 	if target.AppDataEnvVar != "" {
-		appDataDir = filepath.Join(seatHome, ".haligward-seat", target.Name+"-app-data")
+		appDataDir = filepath.Join(seatHome, ".curator-seat", target.Name+"-app-data")
 		isoEnv[target.AppDataEnvVar] = appDataDir
 		extraEnv = append(extraEnv, target.AppDataEnvVar+"="+appDataDir)
 	}
@@ -265,7 +265,7 @@ func RunLogin(ctx context.Context, opts LoginOptions) (LoginPlan, int, error) {
 		}
 		if whichRes.ExitCode != 0 || strings.TrimSpace(whichRes.Stdout) == "" {
 			if opBin := opLookPath(target.Binary); isUnderDir(opBin, operatorHome) {
-				return LoginPlan{}, 1, fmt.Errorf("seatprobe: binary %q is in operator's 0700 home (%s) and inaccessible to %s; run: sudo haligward-seat sync-bins --apply", target.Binary, opBin, opts.User)
+				return LoginPlan{}, 1, fmt.Errorf("seatprobe: binary %q is in operator's 0700 home (%s) and inaccessible to %s; run: sudo curator-seat sync-bins --apply", target.Binary, opBin, opts.User)
 			}
 			return LoginPlan{}, 1, fmt.Errorf("seatprobe: binary %q not found in seat PATH for %s", target.Binary, opts.User)
 		}
@@ -392,7 +392,7 @@ func RenderLoginPlan(p LoginPlan) string {
 	if p.DryRun {
 		mode = "DRY-RUN"
 	}
-	fmt.Fprintf(&b, "Haligward Seat Login (%s): user=%s harness=%s env_id=%s\n", mode, p.User, p.Harness, p.EnvID)
+	fmt.Fprintf(&b, "Curator Seat Login (%s): user=%s harness=%s env_id=%s\n", mode, p.User, p.Harness, p.EnvID)
 	fmt.Fprintf(&b, "  Seat Home:     %s\n", p.SeatHome)
 	fmt.Fprintf(&b, "  Isolated Home: %s\n", p.IsolatedHome)
 	if p.AppDataDir != "" {

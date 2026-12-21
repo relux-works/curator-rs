@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/devsub"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/devsub"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // symlinkSiblingFixture is the review's two-repository shape: the bare

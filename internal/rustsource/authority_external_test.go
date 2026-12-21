@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/rustsource"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/rustsource"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 )
 
 func TestRawCaptureAPIContainsNoAuthorityOrDerivedSeam(t *testing.T) {

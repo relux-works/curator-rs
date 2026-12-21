@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/relux-works/haligward/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/gitops"
 	"io"
 	"os"
 	"os/exec"

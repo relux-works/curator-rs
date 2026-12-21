@@ -1,6 +1,6 @@
 package contextmaterialize
 
-import "github.com/relux-works/haligward/internal/contextlock"
+import "github.com/relux-works/curator-rs/internal/contextlock"
 
 // Part records a renderer-owned part or an exact module occurrence. Slot is
 // the original manifest position, including modules excluded by a selector.

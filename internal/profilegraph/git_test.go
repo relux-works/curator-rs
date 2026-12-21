@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envprofile"
-	"github.com/relux-works/haligward/internal/profilegraph/graphtest"
+	"github.com/relux-works/curator-rs/internal/envprofile"
+	"github.com/relux-works/curator-rs/internal/profilegraph/graphtest"
 )
 
 // Real Git produces both REF_DELTA and OFS_DELTA packs in isolated fixtures.

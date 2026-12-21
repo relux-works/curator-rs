@@ -16,14 +16,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/relux-works/haligward/internal/capabilities"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/pkgversion"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/startupverification"
-	"github.com/relux-works/haligward/internal/stateread"
-	"github.com/relux-works/haligward/internal/whitelist"
+	"github.com/relux-works/curator-rs/internal/capabilities"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/pkgversion"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/startupverification"
+	"github.com/relux-works/curator-rs/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/whitelist"
 )
 
 // File names fixed by the protocol.

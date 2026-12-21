@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 )
 
 type recordingExecutor struct {

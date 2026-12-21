@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // Fixed refusals never reproduce rejected configuration values or store errors.

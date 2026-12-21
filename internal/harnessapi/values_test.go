@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // Constructor and accessor mutations cannot modify a spec; invalid oversized

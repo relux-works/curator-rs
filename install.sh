@@ -2,7 +2,7 @@
 # Curator installer: detects os/arch, downloads the latest release from
 # GitHub, verifies the checksum, and installs the binary.
 #
-#   curl -fsSL https://raw.githubusercontent.com/relux-works/curator/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/relux-works/curator-rs/main/install.sh | sh
 #
 # Environment:
 #   CURATOR_VERSION   install a specific version (default: latest)
@@ -11,8 +11,8 @@
 #                     bypass release attestation, signature, and checksum verification
 set -eu
 
-REPO="relux-works/curator"
-SIGNER_IDENTITY_REGEX='^https://github.com/relux-works/curator/\.github/workflows/release\.yml@refs/tags/v'
+REPO="relux-works/curator-rs"
+SIGNER_IDENTITY_REGEX='^https://github.com/relux-works/curator-rs/\.github/workflows/release\.yml@refs/tags/v'
 SIGNER_WORKFLOW="$REPO/.github/workflows/release.yml"
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 

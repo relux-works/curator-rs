@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/swiftpmsource"
+	"github.com/relux-works/curator-rs/internal/swiftpmsource"
 )
 
 // swiftpmSetting builds a build-setting record in exactly the shape

@@ -17,8 +17,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // MaxRecord bounds protected records; the remaining constants bound source inventories and rendering.

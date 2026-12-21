@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/capabilities"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/capabilities"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // A new v2 pin records schema 2 with hash_version 2; v1 pins keep the

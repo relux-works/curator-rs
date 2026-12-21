@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/projectmcp"
+	"github.com/relux-works/curator-rs/internal/projectmcp"
 )
 
 // Rehashing every carrier digest cannot admit a resolved version outside its

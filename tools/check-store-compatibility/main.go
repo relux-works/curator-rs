@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/relux-works/haligward/internal/storecompatibility"
+	"github.com/relux-works/curator-rs/internal/storecompatibility"
 )
 
 func main() {

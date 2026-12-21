@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 // SelfTestCheck summarizes one hermetic verification invariant.

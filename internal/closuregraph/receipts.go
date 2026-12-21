@@ -3,7 +3,7 @@ package closuregraph
 import (
 	"fmt"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // SourceClosure binds the complete pre-execution chain through C5.

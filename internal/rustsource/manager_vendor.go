@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy"
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/closuregraph"
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 type managerVendorRunner struct {

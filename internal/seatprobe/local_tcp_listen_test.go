@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
 func TestAllowLocalTCPListenConfigValidationAndNormalization(t *testing.T) {
@@ -23,7 +23,7 @@ func TestAllowLocalTCPListenConfigValidationAndNormalization(t *testing.T) {
 		"version": SeatConfigSchemaVersion,
 		"seat":    "tcptest",
 		"user":    "hw-tcptest",
-		"home":    "/opt/haligward/seats/tcptest",
+		"home":    "/opt/curator/seats/tcptest",
 		"group":   DefaultIPCGroup,
 		"hidden":  true,
 	}
@@ -99,7 +99,7 @@ func TestAllowLocalTCPListenConfigValidationAndNormalization(t *testing.T) {
 		Version:             SeatConfigSchemaVersion,
 		Seat:                "tcptest",
 		User:                "hw-tcptest",
-		Home:                "/opt/haligward/seats/tcptest",
+		Home:                "/opt/curator/seats/tcptest",
 		Group:               DefaultIPCGroup,
 		Harnesses:           []string{"codex"},
 		AllowLocalTCPListen: true,
@@ -736,14 +736,14 @@ func TestProgrammaticResolveSeatPolicyRejectsOmittedHarnessesForLocalTCPListen(t
 		CurrentUser:  "operator",
 		OperatorHome: "/Users/operator",
 		LookupUser: func(name string) UserAccount {
-			return UserAccount{Exists: true, Username: name, UID: 599, GID: 20, HomeDir: "/opt/haligward/seats/progdemo"}
+			return UserAccount{Exists: true, Username: name, UID: 599, GID: 20, HomeDir: "/opt/curator/seats/progdemo"}
 		},
 	}
 	cfg := SeatConfig{
 		Version:             SeatConfigSchemaVersionV2,
 		Seat:                "progdemo",
 		User:                "progdemo",
-		Home:                "/opt/haligward/seats/progdemo",
+		Home:                "/opt/curator/seats/progdemo",
 		AllowLocalTCPListen: true,
 		// Harnesses intentionally omitted!
 	}

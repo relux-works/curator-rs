@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 func TestMain(m *testing.M) {

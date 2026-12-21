@@ -3,7 +3,7 @@ package envprofile
 import (
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 func TestClaudeHomeAndNativeSkillRoutingUsesRegistry(t *testing.T) {

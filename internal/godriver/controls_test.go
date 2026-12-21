@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/buildsource"
 )
 
 // syntheticProbes builds this operation's probe set from the normative

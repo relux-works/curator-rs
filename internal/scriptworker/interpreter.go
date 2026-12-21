@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/godriver"
-	"github.com/relux-works/haligward/internal/scriptpolicy"
+	"github.com/relux-works/curator-rs/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/scriptpolicy"
 )
 
 // Closed interpreter identifiers of protocol 1.0. Admitting another

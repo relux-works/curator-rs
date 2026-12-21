@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
 	"golang.org/x/sys/unix"
 )
 

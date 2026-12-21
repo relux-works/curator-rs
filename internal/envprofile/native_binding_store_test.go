@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
 )
 
 // Sidecar set/show/unset preserves the selected config's bytes and inode,

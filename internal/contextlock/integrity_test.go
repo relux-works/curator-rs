@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/skillintegrity"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/skillintegrity"
 )
 
 func integrityFixture(t *testing.T) *Lock {

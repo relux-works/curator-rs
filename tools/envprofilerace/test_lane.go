@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/curatormutations"
+	"github.com/relux-works/curator-rs/internal/curatormutations"
 )
 
 // All ordinary lanes share discovery, partitioning, execution and admission.
@@ -39,9 +39,9 @@ func ordinaryConfig(lane, goos string) (testLane, error) {
 }
 
 var ordinaryPackages = []string{
-	"github.com/relux-works/haligward/internal/envprofile",
-	"github.com/relux-works/haligward/internal/install",
-	"github.com/relux-works/haligward/cmd/curator",
+	"github.com/relux-works/curator-rs/internal/envprofile",
+	"github.com/relux-works/curator-rs/internal/install",
+	"github.com/relux-works/curator-rs/cmd/curator",
 }
 
 func splitOrdinaryPackageTests(packagePath string, names []string) (curatormutations.Inventory, error) {

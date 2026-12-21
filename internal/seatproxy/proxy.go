@@ -19,14 +19,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 // Health response headers identify the running proxy and its readiness receipt.
 const (
-	HealthHeaderInstance        = "X-Haligward-Proxy-Instance"
-	HealthHeaderConfigSHA256    = "X-Haligward-Proxy-Config-SHA256"
-	HealthHeaderArtifactsSHA256 = "X-Haligward-Proxy-Artifacts-SHA256"
+	HealthHeaderInstance        = "X-Curator-Proxy-Instance"
+	HealthHeaderConfigSHA256    = "X-Curator-Proxy-Config-SHA256"
+	HealthHeaderArtifactsSHA256 = "X-Curator-Proxy-Artifacts-SHA256"
 )
 
 type healthIdentity struct {
@@ -410,7 +410,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.handleCapabilityModeA(w, r, rule, rawRest)
 		return
 	}
-	http.Error(w, "haligward_proxy_unknown_route", http.StatusNotFound)
+	http.Error(w, "curator_proxy_unknown_route", http.StatusNotFound)
 }
 
 // matchCapabilityModeA routes on the decoded path and preserves the original
@@ -481,7 +481,7 @@ func (b *Broker) handleCapabilityModeA(w http.ResponseWriter, r *http.Request, r
 	if okCaller, callerReason := checkModeALoopbackCaller(r); !okCaller {
 		ev.Decision, ev.Action, ev.Status, ev.Error = string(DecisionDenyPolicy), "capability_denied", http.StatusForbidden, callerReason
 		b.recordAudit(ev)
-		http.Error(w, "haligward_proxy_"+callerReason, ev.Status)
+		http.Error(w, "curator_proxy_"+callerReason, ev.Status)
 		return
 	}
 	decision, reason := DecisionDenyPolicy, "path_traversal_denied"
@@ -492,13 +492,13 @@ func (b *Broker) handleCapabilityModeA(w http.ResponseWriter, r *http.Request, r
 	if decision == DecisionDenyPolicy || decision == DecisionDenyScope {
 		ev.Action, ev.Status, ev.Error = "capability_denied", http.StatusForbidden, reason
 		b.recordAudit(ev)
-		http.Error(w, "haligward_proxy_"+reason, ev.Status)
+		http.Error(w, "curator_proxy_"+reason, ev.Status)
 		return
 	}
 	if okAuth, authReason := validateModeAAuthHeader(r.Header, rule); !okAuth {
 		ev.Decision, ev.Action, ev.Status, ev.Error = string(DecisionDenyPolicy), "capability_denied", http.StatusForbidden, authReason
 		b.recordAudit(ev)
-		http.Error(w, "haligward_proxy_"+authReason, ev.Status)
+		http.Error(w, "curator_proxy_"+authReason, ev.Status)
 		return
 	}
 	bodyBuf, replayable := bufferReplayableBody(r)
@@ -511,7 +511,7 @@ func (b *Broker) handleCapabilityModeA(w http.ResponseWriter, r *http.Request, r
 		ev.Action, ev.Status, ev.Decision = "capability_token_error", http.StatusBadGateway, string(DecisionDenyPolicy)
 		ev.Error = "token source failed"
 		b.recordAudit(ev)
-		http.Error(w, "haligward_proxy_token_source_error", ev.Status)
+		http.Error(w, "curator_proxy_token_source_error", ev.Status)
 		return
 	}
 	ev.Injected = injected
@@ -569,7 +569,7 @@ func (b *Broker) handleCapabilityModeA(w http.ResponseWriter, r *http.Request, r
 			ev.Action, ev.Status = "upstream_error", http.StatusBadGateway
 			ev.Error = "upstream request failed"
 			b.recordAudit(ev)
-			http.Error(rw, "haligward_proxy_upstream_error", ev.Status)
+			http.Error(rw, "curator_proxy_upstream_error", ev.Status)
 		},
 	}
 	rp.ServeHTTP(w, out)
@@ -610,7 +610,7 @@ func (b *Broker) handleModeA(w http.ResponseWriter, r *http.Request, bind *Secre
 			Status:   http.StatusForbidden,
 			Error:    callerReason,
 		})
-		http.Error(w, "haligward_proxy_"+callerReason, http.StatusForbidden)
+		http.Error(w, "curator_proxy_"+callerReason, http.StatusForbidden)
 		return
 	}
 	bodyBuf, replayable := bufferReplayableBody(r)
@@ -685,7 +685,7 @@ func (b *Broker) handleModeA(w http.ResponseWriter, r *http.Request, bind *Secre
 				Status:   http.StatusBadGateway,
 				Error:    scrubString(err.Error(), b.allRealSecrets()),
 			})
-			http.Error(rw, "haligward_proxy_upstream_error", http.StatusBadGateway)
+			http.Error(rw, "curator_proxy_upstream_error", http.StatusBadGateway)
 		},
 	}
 	rp.ServeHTTP(w, r)

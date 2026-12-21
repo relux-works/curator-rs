@@ -232,12 +232,12 @@ denied("sibling connect", lambda: connect(sibling))
 func TestMacOSSeatbeltMechanicalSBPLRefusals(t *testing.T) {
 	fw := NewMacOSSeatbeltBackend()
 	base := "(version 1)\n(allow default)\n(deny network*)\n(deny system-socket (require-not (socket-domain AF_UNIX)))\n(deny job-creation)\n(deny mach-register)\n(deny appleevent-send)\n(deny mach-lookup)\n" +
-		`(deny file-write* (subpath "/opt/haligward/run"))` + "\n" +
-		`(deny file-read-data (subpath "/opt/haligward/run"))` + "\n" +
-		`(deny file-write* (subpath "/opt/haligward/voxloom"))` + "\n" +
-		`(deny file-read-data (subpath "/opt/haligward/voxloom"))` + "\n" +
-		`(deny file-write* (subpath "/opt/haligward/seats"))` + "\n" +
-		`(deny file-read-data (subpath "/opt/haligward/seats"))` + "\n"
+		`(deny file-write* (subpath "/opt/curator/run"))` + "\n" +
+		`(deny file-read-data (subpath "/opt/curator/run"))` + "\n" +
+		`(deny file-write* (subpath "/opt/curator/voxloom"))` + "\n" +
+		`(deny file-read-data (subpath "/opt/curator/voxloom"))` + "\n" +
+		`(deny file-write* (subpath "/opt/curator/seats"))` + "\n" +
+		`(deny file-read-data (subpath "/opt/curator/seats"))` + "\n"
 	badProfiles := []struct {
 		name      string
 		uid       uint32
@@ -272,7 +272,7 @@ func TestMacOSSeatbeltMechanicalSBPLRefusals(t *testing.T) {
 		{"unbalanced_paren", 503, 41235, false, base + `(allow network-outbound (remote tcp4 "localhost:41235")` + "\n"},
 		{"pf_user_rule_rejected", 503, 41235, false, "block return out quick proto { tcp udp } all user 503\n"},
 		{"missing_cross_seat_file_deny", 503, 41235, false, "(version 1)\n(allow default)\n(deny network*)\n(deny system-socket (require-not (socket-domain AF_UNIX)))\n(deny job-creation)\n(deny mach-register)\n(deny appleevent-send)\n(deny mach-lookup)\n" + `(allow network-outbound (remote tcp4 "localhost:41235"))` + "\n"},
-		{"unbacked_cross_seat_file_write", 503, 41235, false, base + `(allow file-write* (subpath "/opt/haligward/run/other-seat"))` + "\n" + `(allow network-outbound (remote tcp4 "localhost:41235"))` + "\n"},
+		{"unbacked_cross_seat_file_write", 503, 41235, false, base + `(allow file-write* (subpath "/opt/curator/run/other-seat"))` + "\n" + `(allow network-outbound (remote tcp4 "localhost:41235"))` + "\n"},
 	}
 	for _, tc := range badProfiles {
 		t.Run(tc.name, func(t *testing.T) {

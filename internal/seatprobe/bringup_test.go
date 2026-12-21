@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 	"golang.org/x/sys/unix"
 )
 
@@ -117,7 +117,7 @@ func newNativeFixture(t *testing.T) *nativeFixture {
 	f.registry = filepath.Join(f.root, "registry")
 	f.sandbox = filepath.Join(f.root, "sandbox")
 	f.lock = filepath.Join(f.root, "locks")
-	f.session = filepath.Join(f.home, ".haligward", "sanctuary", "sessions", f.seat+"-lead")
+	f.session = filepath.Join(f.home, ".curator", "host", "sessions", f.seat+"-lead")
 	f.workspace = filepath.Join(f.home, "src", f.seat)
 	f.ready = filepath.Join(f.root, "run", f.seat, "proxy-ready.json")
 	f.socket = filepath.Join(f.root, "s", "host.sock")
@@ -125,7 +125,7 @@ func newNativeFixture(t *testing.T) *nativeFixture {
 	for _, p := range []string{f.session, f.workspace, f.bin, filepath.Dir(f.ready), filepath.Dir(f.socket)} {
 		nativeDir(t, p)
 	}
-	for _, b := range []string{"haligward", "haligward-sanctuary"} {
+	for _, b := range []string{"curator", "curator-host"} {
 		nativeWrite(t, filepath.Join(f.bin, b), []byte("mock runner only"), 0755)
 	}
 	nativeJSON(t, MarkerPath(f.home), SeatMarker{Version: SeatMarkerSchemaVersion, User: f.user, Home: f.home})
@@ -352,11 +352,11 @@ func TestNativeRootGate(t *testing.T) {
 	uid := func() int { return MinSeatUID + 1 }
 	ctx := context.Background()
 	u, err := SeatUp(ctx, SeatUpOptions{Seat: "fixture", GetEUID: uid, Runner: nativeNoCommands(t)})
-	if err == nil || u.Error != "seatprobe: up requires root (run via sudo haligward-seat up ...)" {
+	if err == nil || u.Error != "seatprobe: up requires root (run via sudo curator-seat up ...)" {
 		t.Fatal(u, err)
 	}
 	d, err := SeatDown(ctx, SeatDownOptions{Seat: "fixture", GetEUID: uid, Runner: nativeNoCommands(t)})
-	if err == nil || d.Error != "seatprobe: down requires root (run via sudo haligward-seat down ...)" {
+	if err == nil || d.Error != "seatprobe: down requires root (run via sudo curator-seat down ...)" {
 		t.Fatal(d, err)
 	}
 }
@@ -466,7 +466,7 @@ func TestNativeLifecycle(t *testing.T) {
 	legacyRules := "block return out quick proto tcp all user = 64001\n"
 	liveToken := "123456"
 	alive := false
-	anchor := "com.apple/works.relux.haligward-seat-" + f.seat
+	anchor := "com.apple/works.relux.curator-seat-" + f.seat
 	profilePath := filepath.Join(f.sandbox, f.seat+".sb")
 	statusNonroot := false
 	sandboxed := true
@@ -520,11 +520,11 @@ func TestNativeLifecycle(t *testing.T) {
 				return ExecResult{}
 			}
 			sbIdx := slices.Index(s.Args, sandboxExecBinary)
-			if s.Binary == rlimitShellBinary && sbIdx > 0 && len(s.Args) >= sbIdx+5 && s.Args[sbIdx+1] == "-f" && s.Args[sbIdx+2] == profilePath && s.Args[sbIdx+3] == filepath.Join(f.bin, "haligward-sanctuary") && s.Args[sbIdx+4] == "start" {
+			if s.Binary == rlimitShellBinary && sbIdx > 0 && len(s.Args) >= sbIdx+5 && s.Args[sbIdx+1] == "-f" && s.Args[sbIdx+2] == profilePath && s.Args[sbIdx+3] == filepath.Join(f.bin, "curator-host") && s.Args[sbIdx+4] == "start" {
 				if s.Dir != f.workspace {
 					t.Fatal(s)
 				}
-				wantPrefix := []string{"-c", rlimitExecScript, "haligward-seat-rlimit", "128", "2048", "512", taskpolicyBinary, "-c", "utility", niceBinary, "-n", "15"}
+				wantPrefix := []string{"-c", rlimitExecScript, "curator-seat-rlimit", "128", "2048", "512", taskpolicyBinary, "-c", "utility", niceBinary, "-n", "15"}
 				if !slices.Equal(s.Args[:sbIdx], wantPrefix) {
 					t.Fatalf("unexpected resource-limit wrapper prefix: got %v want %v", s.Args[:sbIdx], wantPrefix)
 				}
@@ -543,7 +543,7 @@ func TestNativeLifecycle(t *testing.T) {
 				if !slices.Equal(s.Env, wantEnv) {
 					t.Fatal(s.Env)
 				}
-				wantStart := []string{"start", "--detach", "--home", filepath.Dir(filepath.Dir(f.session)), "--execution", f.seat + "-lead", "--workspace", f.workspace, "--haligward-bin", filepath.Join(f.bin, "haligward"), "--socket", f.socket, "--socket-group", DefaultIPCGroup, "--socket-mode", "0660", "--adapter", "json-fixture", "--plan", filepath.Join(f.session, "plan.json"), "--mode", "headless", "--resume-stopped=true", "--vendor", "openai", "--model", "fixture-model", "--reasoning", "high", "--supervisor", "cto"}
+				wantStart := []string{"start", "--detach", "--home", filepath.Dir(filepath.Dir(f.session)), "--execution", f.seat + "-lead", "--workspace", f.workspace, "--curator-bin", filepath.Join(f.bin, "curator"), "--socket", f.socket, "--socket-group", DefaultIPCGroup, "--socket-mode", "0660", "--adapter", "json-fixture", "--plan", filepath.Join(f.session, "plan.json"), "--mode", "headless", "--resume-stopped=true", "--vendor", "openai", "--model", "fixture-model", "--reasoning", "high", "--supervisor", "cto"}
 				if !slices.Equal(s.Args[sbIdx+4:], wantStart) {
 					t.Fatal(s.Args[sbIdx+4:])
 				}
@@ -559,7 +559,7 @@ func TestNativeLifecycle(t *testing.T) {
 			}
 			t.Fatalf("unexpected sandbox-exec invocation %+v", s)
 		}
-		if s.Binary != filepath.Join(f.bin, "haligward-sanctuary") {
+		if s.Binary != filepath.Join(f.bin, "curator-host") {
 			t.Fatal(s)
 		}
 		if statusNonroot {
@@ -637,9 +637,9 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatal("live runner socket changed", err)
 	}
 	if !slices.Equal(calls, []string{
-		"haligward-sanctuary status --socket " + f.socket,
+		"curator-host status --socket " + f.socket,
 		"pfctl -a " + anchor + " -sr",
-		"haligward-sanctuary status --socket " + f.socket,
+		"curator-host status --socket " + f.socket,
 		"pfctl -a " + anchor + " -sr",
 	}) {
 		t.Fatal(calls)
@@ -714,8 +714,8 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatal(db, err)
 	}
 	if !slices.Equal(calls, []string{
-		"haligward-sanctuary stop --socket " + f.socket,
-		"haligward-sanctuary status --socket " + f.socket,
+		"curator-host stop --socket " + f.socket,
+		"curator-host status --socket " + f.socket,
 		"pfctl -a " + anchor + " -sr",
 	}) {
 		t.Fatal(calls)
@@ -772,13 +772,13 @@ func TestNativeUpPreflightRefusals(t *testing.T) {
 			case "bin-link":
 				nativeLink(t, filepath.Join(f.bin, "link"))
 			case "home-link":
-				nativeLink(t, filepath.Join(f.home, ".haligward", "link"))
+				nativeLink(t, filepath.Join(f.home, ".curator", "link"))
 			case "writable-bin":
 				if err := os.Chmod(f.bin, 0775); err != nil {
 					t.Fatal(err)
 				}
 			case "writable-executable":
-				if err := os.Chmod(filepath.Join(f.bin, "haligward"), 0775); err != nil {
+				if err := os.Chmod(filepath.Join(f.bin, "curator"), 0775); err != nil {
 					t.Fatal(err)
 				}
 			case "unhealthy":
@@ -849,7 +849,7 @@ func TestNativeProxyReadiness(t *testing.T) {
 	if _, p, err := readyAddress([]byte(`{"seat_id":"fixture","listen_addr":"[::1]:1234"}`), "fixture"); err != nil || p != 1234 {
 		t.Fatal(p, err)
 	}
-	// Root-owned setgid 2770 shared run root (matching haligward-seat create) is accepted
+	// Root-owned setgid 2770 shared run root (matching curator-seat create) is accepted
 	// while non-seat parent dir & file remain strictly non-group/world-writable.
 	nativeJSON(t, f.ready, map[string]string{"seat_id": f.seat, "listen_addr": fmt.Sprintf("127.0.0.1:%d", f.port)})
 	runRoot := filepath.Dir(filepath.Dir(f.ready))
@@ -952,7 +952,7 @@ func TestNativeInvalidTokenStopsBeforeMutation(t *testing.T) {
 	name := filepath.Join(f.token, f.seat+".token")
 	nativeLink(t, name)
 	o.Runner = nativeRunner(func(_ context.Context, s ExecSpec) ExecResult {
-		if s.Binary == filepath.Join(f.bin, "haligward-sanctuary") && len(s.Args) > 0 && s.Args[0] == "status" {
+		if s.Binary == filepath.Join(f.bin, "curator-host") && len(s.Args) > 0 && s.Args[0] == "status" {
 			return ExecResult{ExitCode: 1, Stderr: "not running"}
 		}
 		if s.Binary == sandboxExecBinary || isSandboxStartInvocation(s) {
@@ -1068,7 +1068,7 @@ func TestNativeLegacyPFPurgeAndUnsandboxedGuard(t *testing.T) {
 	// Simulate stale persistent legacy token surviving a reboot while PF has rules.
 	nativeWrite(t, tokenFile, []byte("111111\n"), 0600)
 	nativeSocket(t, f.socket)
-	anchor := "com.apple/works.relux.haligward-seat-" + f.seat
+	anchor := "com.apple/works.relux.curator-seat-" + f.seat
 	profilePath := filepath.Join(f.sandbox, f.seat+".sb")
 	legacyRules := "block return out quick proto tcp all user = 64001\n"
 	alive := true
@@ -1217,7 +1217,7 @@ func TestNativeLegacyPFPurgeAndUnsandboxedGuard(t *testing.T) {
 
 	// 6. Cross-seat unix_socket_dir (and symlink redirection) MUST be hard-refused.
 	cfgCross := f.register()
-	cfgCross.Runtime.UnixSocketDirs = []string{"/opt/haligward/run/other-seat"}
+	cfgCross.Runtime.UnixSocketDirs = []string{"/opt/curator/run/other-seat"}
 	if _, err := seatUnixSocketDirs(cfgCross, "", manifestAccess{}); err == nil || !strings.Contains(err.Error(), "another seat") {
 		t.Fatalf("expected cross-seat unix_socket_dir refusal, got %v", err)
 	}
@@ -1588,7 +1588,7 @@ func TestRound3SecurityHardeningRegressions(t *testing.T) {
 				// Missing host_pid in launch output MUST fail closed and trigger rollback.
 				livePIDs = []int{777}
 				return ExecResult{Stdout: `{}`}
-			case spec.Binary == filepath.Join(f.bin, "haligward-sanctuary") && slices.Contains(spec.Args, "status"):
+			case spec.Binary == filepath.Join(f.bin, "curator-host") && slices.Contains(spec.Args, "status"):
 				return ExecResult{ExitCode: 1, Stderr: "not running"}
 			default:
 				return ExecResult{}
@@ -1630,11 +1630,11 @@ func TestRound3SecurityHardeningRegressions(t *testing.T) {
 				alive = true
 				livePIDs = []int{88}
 				return ExecResult{Stdout: `{"host_pid":88}`}
-			case spec.Binary == filepath.Join(f.bin, "haligward-sanctuary") && slices.Contains(spec.Args, "stop"):
+			case spec.Binary == filepath.Join(f.bin, "curator-host") && slices.Contains(spec.Args, "stop"):
 				alive = false
 				_ = os.Remove(f.socket)
 				return ExecResult{}
-			case spec.Binary == filepath.Join(f.bin, "haligward-sanctuary") && slices.Contains(spec.Args, "status"):
+			case spec.Binary == filepath.Join(f.bin, "curator-host") && slices.Contains(spec.Args, "status"):
 				if alive {
 					return ExecResult{Stdout: `{"code":"ok","state":{"runner_pid":88}}`}
 				}
@@ -1703,7 +1703,7 @@ func TestRound3SecurityHardeningRegressions(t *testing.T) {
 	})
 
 	t.Run("round4_hardening_invariants", func(t *testing.T) {
-		// 1. Canonical path overlap outside /opt/haligward/{run,voxloom} MUST fail closed.
+		// 1. Canonical path overlap outside /opt/curator/{run,voxloom} MUST fail closed.
 		f := newNativeFixture(t)
 		o := f.liveOptions()
 		e := newSeatEngine(o.Safety, 0, o.Runner, 0, o.LookupGroups, nil, nil, nil, nil)
@@ -1853,7 +1853,7 @@ func TestRound3SecurityHardeningRegressions(t *testing.T) {
 				// Simulate detached child launched right before launcher timed out / errored.
 				liveNow = []int{919}
 				return ExecResult{ExitCode: 1, TimedOut: true, Stderr: "timeout after detach"}
-			case spec.Binary == filepath.Join(f.bin, "haligward-sanctuary") && slices.Contains(spec.Args, "status"):
+			case spec.Binary == filepath.Join(f.bin, "curator-host") && slices.Contains(spec.Args, "status"):
 				return ExecResult{ExitCode: 1, Stderr: "not running"}
 			default:
 				return ExecResult{}
@@ -1939,7 +1939,7 @@ func TestRound3SecurityHardeningRegressions(t *testing.T) {
 			cancel()
 			adm.Close()
 			// Passing a mismatched registryDir MUST fail closed!
-			if badAdm, err := acquireSeatSandboxLaunchWithLock(f.seat, uint32(f.uid), dirB, "/opt/haligward/etc/seats", 0, f.lock, nil); err == nil {
+			if badAdm, err := acquireSeatSandboxLaunchWithLock(f.seat, uint32(f.uid), dirB, "/opt/curator/etc/seats", 0, f.lock, nil); err == nil {
 				badAdm.Close()
 				t.Fatal("acquireSeatSandboxLaunchWithLock allowed mismatched registryDir")
 			}

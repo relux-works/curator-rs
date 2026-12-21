@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy/conformance"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy/conformance"
 )
 
 func TestManagerSelectedToolchainModeMutationStopsAdapterExecution(t *testing.T) {

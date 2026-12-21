@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/launchspec"
-	"github.com/relux-works/haligward/internal/providers"
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/launchspec"
+	"github.com/relux-works/curator-rs/internal/providers"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func writeMockBin(t *testing.T, dir, name, script string) string {
@@ -116,10 +116,10 @@ printf '{"ok":true,"provider":"figafw","dry_run":true,"op":"%s"}\n' "$1"
 	if err := res.RunJSON(ctx, config.ProviderRoleSessionHost, []string{"status", "--socket", "/tmp/x.sock"}, nil, "", &shOut); err != nil || shOut["provider"] != "figantuary" {
 		t.Fatalf("figantuary session_host failed: %v %+v", err, shOut)
 	}
-	t.Setenv("HALIGWARD_SESSION_HOST", figantuary)
+	t.Setenv("CURATOR_SESSION_HOST", figantuary)
 	foundHost, err := seatprobe.FindOperatorSanctuaryBinary()
 	if err != nil || foundHost != figantuary {
-		t.Fatalf("seatprobe.FindOperatorSanctuaryBinary ignored HALIGWARD_SESSION_HOST: got %q err=%v", foundHost, err)
+		t.Fatalf("seatprobe.FindOperatorSanctuaryBinary ignored CURATOR_SESSION_HOST: got %q err=%v", foundHost, err)
 	}
 
 	// 3. figaseat replaces seat_provider.

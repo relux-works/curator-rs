@@ -14,14 +14,14 @@ import (
 )
 
 const (
-	zeroSecretEnvBegin = "# >>> haligward-seat ZERO-SECRET >>>"
-	zeroSecretEnvEnd   = "# <<< haligward-seat ZERO-SECRET <<<"
+	zeroSecretEnvBegin = "# >>> curator-seat ZERO-SECRET >>>"
+	zeroSecretEnvEnd   = "# <<< curator-seat ZERO-SECRET <<<"
 )
 
 // ZeroSecretOptions configures zero-secret seat provisioning:
 //   - ZERO private keys or real access tokens in seat home,
 //   - ONLY read-only public signing key (*.pub, 0444),
-//   - SSH_AUTH_SOCK=/opt/haligward/run/<seat>/sign.sock,
+//   - SSH_AUTH_SOCK=/opt/curator/run/<seat>/sign.sock,
 //   - .gitconfig with insteadOf https://, http.proxy, http.sslCAInfo, dummy
 //     credential helper (hwproxy_dummy_git), gpg.format=ssh, commit.gpgsign=true,
 //   - dummy env vars (GH_TOKEN=hwproxy_dummy_gh, GITLAB_TOKEN=hwproxy_dummy_gl,
@@ -82,7 +82,7 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 	}
 	gitEmail := strings.TrimSpace(opts.GitUserEmail)
 	if gitEmail == "" {
-		gitEmail = seatUser + "@haligward.local"
+		gitEmail = seatUser + "@curator.local"
 	}
 	pubKey := strings.TrimSpace(opts.SigningPubKey)
 	if pubKey != "" && (strings.Contains(pubKey, "PRIVATE KEY") || !strings.HasPrefix(pubKey, "ssh-")) {
@@ -90,7 +90,7 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 	}
 
 	sshDir := filepath.Join(seatHome, ".ssh")
-	pubPath := filepath.Join(sshDir, "haligward_signing.pub")
+	pubPath := filepath.Join(sshDir, "curator_signing.pub")
 	allowedSignersPath := filepath.Join(sshDir, "allowed_signers")
 	gitCfgPath := filepath.Join(seatHome, ".gitconfig")
 	zshenvPath := filepath.Join(seatHome, ".zshenv")
@@ -206,7 +206,7 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 
 func renderZeroSecretGitConfig(gitName, gitEmail, pubPath, allowedSignersPath, proxyURL, caBundlePath string, gitHosts []string) string {
 	var b strings.Builder
-	b.WriteString("# Managed by haligward-seat (zero-secret mode: zero private keys or real tokens)\n")
+	b.WriteString("# Managed by curator-seat (zero-secret mode: zero private keys or real tokens)\n")
 	b.WriteString("[user]\n")
 	fmt.Fprintf(&b, "\tname = %s\n", gitName)
 	fmt.Fprintf(&b, "\temail = %s\n", gitEmail)

@@ -17,8 +17,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
-	"github.com/relux-works/haligward/internal/seatproxy"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatproxy"
 )
 
 // Closed refusal codes for SPEC-029 (HW-SEAT2-001..010).
@@ -175,7 +175,7 @@ type UnixSocketEndpointSpec struct {
 	EnvVar string `json:"env_var,omitempty"`
 }
 
-// SharedBinSpec declares an approved pinned binary in /opt/haligward/bin.
+// SharedBinSpec declares an approved pinned binary in /opt/curator/bin.
 type SharedBinSpec struct {
 	Name     string `json:"name"`
 	SHA256   string `json:"sha256"`
@@ -256,9 +256,9 @@ var (
 	templateVarRe   = regexp.MustCompile(`\{\{([A-Z][A-Z0-9_]{0,63})\}\}`)
 
 	forbiddenSharedBinaries = map[string]bool{
-		"haligward-seat":     true,
-		"haligward-proxy":    true,
-		"haligward-firewall": true,
+		"curator-seat":     true,
+		"curator-proxy":    true,
+		"curator-firewall": true,
 		"sudo":               true,
 		"su":                 true,
 		"launchctl":          true,
@@ -330,7 +330,7 @@ var (
 	secretValueRe = regexp.MustCompile(`(?i)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|sk-[a-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,}|Bearer\s+[A-Za-z0-9._~+/-]{16,})`)
 
 	allowedCommandBinRoots = []string{
-		"/opt/haligward/bin",
+		"/opt/curator/bin",
 		"/usr/bin",
 		"/opt/homebrew/bin",
 		"/usr/local/bin",
@@ -1443,7 +1443,7 @@ func ValidateSerializedManifestSize(cfg SeatConfig) ([]byte, error) {
 	return raw, nil
 }
 
-// BuildDesiredProxyPolicy compiles the deterministic credential-free haligward-proxy-policy/v1
+// BuildDesiredProxyPolicy compiles the deterministic credential-free curator-proxy-policy/v1
 // JSON bytes and SHA-256 digest from cfg.Proxy.APIs. When cfg.Proxy.APIs is empty, returns nil bytes and "".
 func BuildDesiredProxyPolicy(cfg SeatConfig, opHome string) (*seatproxy.PolicyConfig, []byte, string, error) {
 	if !cfg.IsV2() || cfg.Proxy == nil || len(cfg.Proxy.APIs) == 0 {
@@ -1523,7 +1523,7 @@ func rebaseProxyArtifactPath(val, reservedProxyDir, seatProxyDir string) string 
 }
 
 // ResolveSeatEnvV2 builds the single authoritative non-secret environment map for
-// a v2 seat, rebasing proxy CA and dummy artifact paths to seatProxyDir (<home>/.haligward-proxy).
+// a v2 seat, rebasing proxy CA and dummy artifact paths to seatProxyDir (<home>/.curator-proxy).
 // Validates the complete derived slice BEFORE map collapse so collisions fail closed (R1:27).
 func ResolveSeatEnvV2(pol ResolvedSeatPolicy, seatProxyDir string, readyCapEnv map[string]string, readyProfileEnv map[string]map[string]string) (map[string]string, error) {
 	proxyURL := fmt.Sprintf("http://127.0.0.1:%d", pol.EffectiveProxyPort)

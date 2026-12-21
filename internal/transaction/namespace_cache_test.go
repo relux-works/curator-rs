@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/staging"
+	"github.com/relux-works/curator-rs/internal/staging"
 )
 
 // countingResolver wraps canonicalNamespacePath and records every walk by

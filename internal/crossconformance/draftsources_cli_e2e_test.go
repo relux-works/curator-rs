@@ -17,12 +17,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/runtimestore"
-	"github.com/relux-works/haligward/internal/sourcelock"
-	"github.com/relux-works/haligward/internal/testcli"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/runtimestore"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/testcli"
 )
 
 // writeDraftScriptSkill writes one local draft package with a runnable

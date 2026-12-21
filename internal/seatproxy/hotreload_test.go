@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 func writeCodexAuthAtomic(t *testing.T, path, access, refresh, accountID string) {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 func writeTestFile(t *testing.T, root, rel string, payload []byte) {

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 // These modes are reachable only in this test executable. Children carry no

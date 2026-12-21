@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // v4Base is v3Base moved onto manifest schema 8. Marker v4 is marker v3 with

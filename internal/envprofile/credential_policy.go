@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"sort"
 
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // admitCredentialStore prevents a stored selector from silently becoming native

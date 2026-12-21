@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/devsub"
-	"github.com/relux-works/haligward/internal/gitops"
-	manifestpkg "github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/skillspec"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/devsub"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	manifestpkg "github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // legacyDirectoryGit is the canonical network identity shared by the

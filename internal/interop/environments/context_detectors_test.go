@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/contextaudit"
-	"github.com/relux-works/haligward/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/contextaudit"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
 )
 
 type contextDetectorCase struct {

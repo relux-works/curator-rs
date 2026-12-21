@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/seatplugins"
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatplugins"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 type mockRunner struct {
@@ -36,8 +36,8 @@ func TestGitHubPluginZeroSecretPlanProvisionVerifyRevoke(t *testing.T) {
 		Home:    seatHome,
 		ZeroSecret: &seatprobe.SeatZeroSecretConfig{
 			ProxyURL:      "http://127.0.0.1:41234",
-			CABundlePath:  "/opt/haligward/run/fleettest/ca-bundle.pem",
-			SignSocket:    "/opt/haligward/run/fleettest/sign.sock",
+			CABundlePath:  "/opt/curator/run/fleettest/ca-bundle.pem",
+			SignSocket:    "/opt/curator/run/fleettest/sign.sock",
 			SigningPubKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestSeatPubOnly haligward-test",
 		},
 		Plugins: &seatprobe.SeatPluginsConfig{
@@ -97,7 +97,7 @@ func TestGitHubPluginZeroSecretPlanProvisionVerifyRevoke(t *testing.T) {
 		SudoUser: "realop",
 		GetEUID:  func() int { return 501 },
 		ResolveSandbox: func(seat string, _ uint32, _, _ string) (string, []string, error) {
-			return "/opt/haligward/etc/sandbox/" + seat + ".sb", []string{"HTTPS_PROXY=http://127.0.0.1:41234"}, nil
+			return "/opt/curator/etc/sandbox/" + seat + ".sb", []string{"HTTPS_PROXY=http://127.0.0.1:41234"}, nil
 		},
 	}
 	gh := seatplugins.NewGitHubPlugin(rt)
@@ -158,7 +158,7 @@ func TestGitLabPluginZeroSecretAndLegacyRevoke(t *testing.T) {
 		Runner:  runner,
 		GetEUID: func() int { return 501 },
 		ResolveSandbox: func(seat string, _ uint32, _, _ string) (string, []string, error) {
-			return "/opt/haligward/etc/sandbox/" + seat + ".sb", nil, nil
+			return "/opt/curator/etc/sandbox/" + seat + ".sb", nil, nil
 		},
 	}
 	gl := seatplugins.NewGitLabPlugin(rt)

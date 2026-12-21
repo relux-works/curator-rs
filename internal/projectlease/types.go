@@ -16,9 +16,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // ErrRevoked reports that the manager no longer authorizes a project lease.

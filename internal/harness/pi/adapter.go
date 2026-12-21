@@ -1,6 +1,6 @@
 package pi
 
-import "github.com/relux-works/haligward/internal/harnessapi"
+import "github.com/relux-works/curator-rs/internal/harnessapi"
 
 // PiHarnessID is the canonical Curator harness identifier for Pi CLI.
 const PiHarnessID harnessapi.ID = "pi"

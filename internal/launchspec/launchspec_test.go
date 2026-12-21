@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/launchspec"
+	"github.com/relux-works/curator-rs/internal/launchspec"
 )
 
 func TestResolveResumeContinueAliasParity(t *testing.T) {

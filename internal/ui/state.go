@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // SkillRow is one installed skill in the view.

@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // PinnedCommitTree resolves a full commit ID to its tree ID using only the

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func TestSyncAuthDryRunApplyIdempotencySafetyAndZeroLeak(t *testing.T) {
@@ -79,7 +79,7 @@ func TestSyncAuthDryRunApplyIdempotencySafetyAndZeroLeak(t *testing.T) {
 	if !strings.Contains(dryRep.Harnesses[1].Hint, "claude setup-token") || !strings.Contains(dryRep.Harnesses[1].Hint, "--claude-token-file") {
 		t.Fatalf("expected actionable claude setup-token hint, got %q", dryRep.Harnesses[1].Hint)
 	}
-	if _, statErr := os.Stat(filepath.Join(seatHome, ".haligward-seat")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(seatHome, ".curator-seat")); !os.IsNotExist(statErr) {
 		t.Fatalf("dry-run must not write files into seatHome")
 	}
 
@@ -140,7 +140,7 @@ func TestSyncAuthDryRunApplyIdempotencySafetyAndZeroLeak(t *testing.T) {
 	}
 
 	// Pre-populate an existing claude settings.json key to verify merge preserves existing keys.
-	claudeDir := filepath.Join(seatHome, ".haligward-seat", "claude")
+	claudeDir := filepath.Join(seatHome, ".curator-seat", "claude")
 	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestSyncAuthDryRunApplyIdempotencySafetyAndZeroLeak(t *testing.T) {
 	}
 
 	// Plant a symlink at codex destination to verify --apply replaces symlinks with real 0600 files.
-	codexDir := filepath.Join(seatHome, ".haligward-seat", "codex")
+	codexDir := filepath.Join(seatHome, ".curator-seat", "codex")
 	if err := os.MkdirAll(codexDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -182,13 +182,13 @@ func TestSyncAuthDryRunApplyIdempotencySafetyAndZeroLeak(t *testing.T) {
 
 	// Verify every destination file is a standalone regular 0600 file (zero symlinks!).
 	wantFiles := []string{
-		filepath.Join(seatHome, ".haligward-seat", "codex", "auth.json"),
-		filepath.Join(seatHome, ".haligward-seat", "claude", ".oauth-token"),
-		filepath.Join(seatHome, ".haligward-seat", "claude", "settings.json"),
-		filepath.Join(seatHome, ".haligward-seat", "agy-app-data", "antigravity-oauth-token"),
-		filepath.Join(seatHome, ".haligward-seat", "agy-app-data", "cache", "onboarding.json"),
-		filepath.Join(seatHome, ".haligward-seat", "agy", "antigravity-cli", "antigravity-oauth-token"),
-		filepath.Join(seatHome, ".haligward-seat", "agy", "antigravity-cli", "cache", "onboarding.json"),
+		filepath.Join(seatHome, ".curator-seat", "codex", "auth.json"),
+		filepath.Join(seatHome, ".curator-seat", "claude", ".oauth-token"),
+		filepath.Join(seatHome, ".curator-seat", "claude", "settings.json"),
+		filepath.Join(seatHome, ".curator-seat", "agy-app-data", "antigravity-oauth-token"),
+		filepath.Join(seatHome, ".curator-seat", "agy-app-data", "cache", "onboarding.json"),
+		filepath.Join(seatHome, ".curator-seat", "agy", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(seatHome, ".curator-seat", "agy", "antigravity-cli", "cache", "onboarding.json"),
 	}
 	for _, p := range wantFiles {
 		info, lerr := os.Lstat(p)

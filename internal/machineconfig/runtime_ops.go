@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 type RuntimeGuideHarness struct {

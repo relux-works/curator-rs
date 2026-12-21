@@ -16,8 +16,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 const (

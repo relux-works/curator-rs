@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // Page-boundary diagnostics are closed by registry protocol §9.3.

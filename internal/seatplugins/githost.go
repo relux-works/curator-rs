@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func httpsRepoURL(host, repo string) string {
@@ -97,7 +97,7 @@ func provisionZeroSecretGitHost(ctx context.Context, rt Runtime, cfg seatprobe.S
 				Name:    "git_clone:" + repo,
 				Status:  "planned",
 				Command: []string{"git", "clone", httpsRepoURL(pcfg.Host, repo), repoCloneTarget(cfg.Home, pcfg.CloneDir, repo)},
-				Detail:  fmt.Sprintf("zero-secret HTTPS clone via haligward-proxy (access=%s)", pcfg.Access),
+				Detail:  fmt.Sprintf("zero-secret HTTPS clone via curator-proxy (access=%s)", pcfg.Access),
 			})
 			continue
 		}

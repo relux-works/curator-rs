@@ -8,8 +8,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/gitcred"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/gitcred"
 )
 
 // BuildHTTPSTokenReader reads a token without putting it in argv or config.

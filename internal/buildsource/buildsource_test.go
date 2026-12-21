@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 func writeTestFile(t *testing.T, root, path string, content []byte) {

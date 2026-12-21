@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/capabilities"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/contextlock"
-	"github.com/relux-works/haligward/internal/contextstore"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/capabilities"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // Production entry: EnsureDefaultWithPolicy -> ensureDefault ->

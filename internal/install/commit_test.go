@@ -13,14 +13,14 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	"github.com/relux-works/haligward/internal/buildcache"
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/scopes"
-	"github.com/relux-works/haligward/internal/staging"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	"github.com/relux-works/curator-rs/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/scopes"
+	"github.com/relux-works/curator-rs/internal/staging"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // sharedState is a digest of every class of state one installation commits.

@@ -17,8 +17,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/swiftpminterop"
-	"github.com/relux-works/haligward/internal/swiftpmsource"
+	"github.com/relux-works/curator-rs/internal/swiftpminterop"
+	"github.com/relux-works/curator-rs/internal/swiftpmsource"
 )
 
 // Code is a stable diagnostic code. The build stage shares one vocabulary with

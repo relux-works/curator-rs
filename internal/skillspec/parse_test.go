@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/moduleroots"
-	"github.com/relux-works/haligward/internal/verr"
+	"github.com/relux-works/curator-rs/internal/moduleroots"
+	"github.com/relux-works/curator-rs/internal/verr"
 )
 
 // writeSkill lays out a snapshot directory with a csk-skill.json and any

@@ -11,13 +11,13 @@ import (
 	"sort"
 	"time"
 
-	"github.com/relux-works/haligward/internal/envauthority"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/projectlease"
-	"github.com/relux-works/haligward/internal/skillruntime"
-	"github.com/relux-works/haligward/internal/staging"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/envauthority"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/projectlease"
+	"github.com/relux-works/curator-rs/internal/skillruntime"
+	"github.com/relux-works/curator-rs/internal/staging"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // lockTimeout bounds one wait for the manager-home mutation lock. Tests

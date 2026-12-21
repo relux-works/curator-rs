@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 )
 
 // The opt-in witness drives the production frozen snapshot and worker with a

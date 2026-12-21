@@ -6,16 +6,16 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/relux-works/haligward/internal/contextstore"
-	"github.com/relux-works/haligward/internal/envmarker"
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/opaquescan"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/skillspec"
-	"github.com/relux-works/haligward/internal/stateread"
-	"github.com/relux-works/haligward/internal/transaction"
-	"github.com/relux-works/haligward/internal/whitelist"
+	"github.com/relux-works/curator-rs/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/opaquescan"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/whitelist"
 )
 
 // The publication revision is independent of the audit ruleset: it versions

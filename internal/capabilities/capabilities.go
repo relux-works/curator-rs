@@ -7,7 +7,7 @@ package capabilities
 import (
 	"strings"
 
-	"github.com/relux-works/haligward/internal/verr"
+	"github.com/relux-works/curator-rs/internal/verr"
 )
 
 // Manifest is a parsed capability declaration. Zero-value list fields mean

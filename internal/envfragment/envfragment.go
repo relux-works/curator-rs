@@ -15,9 +15,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // Version is the fragment version emitted by this manager release.

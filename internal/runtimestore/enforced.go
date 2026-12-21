@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // Enforced launcher staging for `script-worker-v1` commands (Protocol Core

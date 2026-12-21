@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 var sha256Identity = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

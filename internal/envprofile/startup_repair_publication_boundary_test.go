@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextlock"
+	"github.com/relux-works/curator-rs/internal/contextlock"
 )
 
 // A safe ordinary-byte repair succeeds at3/4. A structural object planted at

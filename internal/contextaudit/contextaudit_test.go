@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // Production entry points under test: Detect, DetectFiles, InScope, PinKey,

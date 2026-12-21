@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // A repair may seed from a native home only when its physical location is

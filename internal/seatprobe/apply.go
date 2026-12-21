@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
-	"github.com/relux-works/haligward/internal/seatproxy"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatproxy"
 	"golang.org/x/sys/unix"
 )
 
@@ -54,7 +54,7 @@ type SeatOperationRecord struct {
 	UpdatedAt              string           `json:"updated_at"`
 }
 
-// PluginVerifyFunc allows cmd/haligward-seat to inject seatplugins.VerifyAll
+// PluginVerifyFunc allows cmd/curator-seat to inject seatplugins.VerifyAll
 // without introducing a seatprobe <-> seatplugins import cycle (HW-SEAT2-007).
 type PluginVerifyFunc func(ctx context.Context, cfg SeatConfig, adm *SeatSandboxAdmission) error
 
@@ -62,12 +62,12 @@ type PluginVerifyFunc func(ctx context.Context, cfg SeatConfig, adm *SeatSandbox
 // locked password, home, IPC group) for a v2 seat account (injectable for tests).
 type AccountAttrVerifier func(ctx context.Context, cfg SeatConfig, acct UserAccount) error
 
-// ApplyOptions configures root `haligward-seat apply --config <seat.json>`.
+// ApplyOptions configures root `curator-seat apply --config <seat.json>`.
 type ApplyOptions struct {
 	ConfigPath          string
 	Config              *SeatConfig
 	Dirs                EffectiveDirs
-	AllowedRootPrefixes []string // defaults to []string{"/opt/haligward"}
+	AllowedRootPrefixes []string // defaults to []string{"/opt/curator"}
 	DryRun              bool
 	SkipVerify          bool
 	LiveSmoke           bool
@@ -114,7 +114,7 @@ type ApplyReport struct {
 	ErrorCode              string            `json:"error_code,omitempty"`
 }
 
-// RemoveOptions configures root 2-phase `haligward-seat remove --seat <name> --confirm`.
+// RemoveOptions configures root 2-phase `curator-seat remove --seat <name> --confirm`.
 type RemoveOptions struct {
 	Seat           string
 	Confirm        bool
@@ -570,7 +570,7 @@ func reconcileSeatIdentityV2(
 		return UserAccount{}, err
 	}
 
-	// Publish root-owned 0644 .haligward-seat.json marker LAST (skipping rewrite if valid).
+	// Publish root-owned 0644 .curator-seat.json marker LAST (skipping rewrite if valid).
 	if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
 		marker := SeatMarker{
 			Version:   SeatMarkerSchemaVersion,
@@ -675,7 +675,7 @@ func resolveSocketGroupGID(name string, fallbackGID int, lookup func(string) (in
 
 func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, allowedRoots []string) error {
 	if len(allowedRoots) == 0 {
-		allowedRoots = []string{"/opt/haligward"}
+		allowedRoots = []string{"/opt/curator", "/opt/haligward"}
 	}
 	checks := []struct {
 		field, path string
@@ -736,7 +736,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 
 	if !opts.DryRun && euid != 0 {
 		return fail(ApplyReport{}, newSeatError(ErrCodeRootRequired, ErrorKindUsage,
-			"apply requires root (run via sudo haligward-seat apply --config <seat.json>)", nil))
+			"apply requires root (run via sudo curator-seat apply --config <seat.json>)", nil))
 	}
 
 	// Stage 0: Pure zero-mutation preflight (ZERO locks, ZERO disk writes).
@@ -1247,7 +1247,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			OperationID:         opRec.OperationID,
 			MissingDependencies: missingDeps,
 			Detail:              fmt.Sprintf("external Unix socket endpoint(s) missing: %s (effective_allow_local_tcp_listen=%t pending_allow_local_tcp_listen=%t)", strings.Join(missingDeps, ", "), effAllow, pol.Config.AllowLocalTCPListen),
-			Hint:                fmt.Sprintf("start external endpoint service(s) for seat uid=%d, then re-run: sudo haligward-seat apply --config %s", acct.UID, fallback(opts.ConfigPath, "<seat.json>")),
+			Hint:                fmt.Sprintf("start external endpoint service(s) for seat uid=%d, then re-run: sudo curator-seat apply --config %s", acct.UID, fallback(opts.ConfigPath, "<seat.json>")),
 		}
 		return fail(rep, we)
 	}
@@ -1274,7 +1274,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 			SeatUID:     acct.UID,
 			OperationID: opRec.OperationID,
 			Detail:      fmt.Sprintf("%s (effective_allow_local_tcp_listen=%t pending_allow_local_tcp_listen=%t)", perr.Error(), effAllow, pol.Config.AllowLocalTCPListen),
-			Hint:        fmt.Sprintf("run as operator (%s): haligward-seat proxy-apply --config %s", opID.Username, fallback(opts.ConfigPath, "<seat.json>")),
+			Hint:        fmt.Sprintf("run as operator (%s): curator-seat proxy-apply --config %s", opID.Username, fallback(opts.ConfigPath, "<seat.json>")),
 		}
 		return fail(rep, we)
 	}
@@ -1500,7 +1500,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 // RemoveSeatV2 executes strict operation-bound 2-phase teardown (HW-SEAT2-008):
 // Phase A stops runtime + marks pending_retirement + waits (exit 3) for operator
 // proxy-remove retired.json + unreachable /healthz; Phase B unregisters and cleans
-// claims/ops while preserving /opt/haligward/bin and OS user hw-*.
+// claims/ops while preserving /opt/curator/bin and OS user hw-*.
 func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1535,7 +1535,7 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	}
 	if !opts.DryRun && euid != 0 {
 		return fail(RemoveReport{Seat: opts.Seat}, newSeatError(ErrCodeRootRequired, ErrorKindUsage,
-			"remove requires root (run via sudo haligward-seat remove --seat <name> --confirm)", nil))
+			"remove requires root (run via sudo curator-seat remove --seat <name> --confirm)", nil))
 	}
 	if !opts.DryRun && !opts.Confirm {
 		return fail(RemoveReport{Seat: opts.Seat}, newSeatError(ErrCodeConfirmationRequired, ErrorKindUsage,
@@ -1546,14 +1546,14 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	rep := RemoveReport{
 		OK:             true,
 		Seat:           opts.Seat,
-		UserDeleteHint: fmt.Sprintf("sudo haligward-seat delete --seat %s --apply", opts.Seat),
+		UserDeleteHint: fmt.Sprintf("sudo curator-seat delete --seat %s --apply", opts.Seat),
 	}
 	if opts.DryRun {
 		rep.Status = "dry_run"
 		rep.Steps = []LifecycleStep{
 			{Name: "phase_a_stop_runtime", Status: "planned", Detail: "stop Sanctuary, remove .sb, verify zero seat PIDs, mark pending_retirement"},
-			{Name: "operator_proxy_remove", Status: "planned", Detail: fmt.Sprintf("haligward-seat proxy-remove --seat %s --confirm", opts.Seat)},
-			{Name: "phase_b_unregister", Status: "planned", Detail: "verify retired.json + unreachable /healthz, remove manifest, claim, and .ops (preserving /opt/haligward/bin and OS user)"},
+			{Name: "operator_proxy_remove", Status: "planned", Detail: fmt.Sprintf("curator-seat proxy-remove --seat %s --confirm", opts.Seat)},
+			{Name: "phase_b_unregister", Status: "planned", Detail: "verify retired.json + unreachable /healthz, remove manifest, claim, and .ops (preserving /opt/curator/bin and OS user)"},
 		}
 		return rep, nil
 	}
@@ -2070,7 +2070,7 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 				Seat:        opts.Seat,
 				OperationID: opIDStr,
 				Detail:      detail,
-				Hint:        fmt.Sprintf("run as operator: haligward-seat proxy-remove --seat %s --operation-id %s --confirm, then re-run: sudo haligward-seat remove --seat %s --confirm", opts.Seat, opIDStr, opts.Seat),
+				Hint:        fmt.Sprintf("run as operator: curator-seat proxy-remove --seat %s --operation-id %s --confirm, then re-run: sudo curator-seat remove --seat %s --confirm", opts.Seat, opIDStr, opts.Seat),
 			}
 			return fail(rep, we)
 		}
@@ -2086,7 +2086,7 @@ func RemoveSeatV2(ctx context.Context, opts RemoveOptions) (RemoveReport, error)
 	if err := finalizeRetirementLocked(ctx, opts.Seat, dirs, a); err != nil {
 		return fail(rep, err)
 	}
-	rep.Steps = append(rep.Steps, LifecycleStep{Name: "unregister_and_cleanup", Status: "applied", Detail: "manifest, claim, and operation record removed; /opt/haligward/bin and OS user preserved"})
+	rep.Steps = append(rep.Steps, LifecycleStep{Name: "unregister_and_cleanup", Status: "applied", Detail: "manifest, claim, and operation record removed; /opt/curator/bin and OS user preserved"})
 	rep.Status = "removed"
 	return rep, nil
 }

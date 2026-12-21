@@ -7,7 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/relux-works/haligward/internal/envmarker"
+	"github.com/relux-works/curator-rs/internal/envmarker"
 	"os"
 	"path/filepath"
 	"strings"

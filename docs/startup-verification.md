@@ -3,16 +3,16 @@
 This contract covers unsigned configuration. Configuration signatures, admin
 keys and remote grant-service wire formats are outside this interface.
 
-## Haligward administration
+## Curator administration
 
 ```sh
-haligward-configurator get startup_verification --json
-haligward-configurator startup-verification 3 --dry-run
-haligward-configurator startup-verification 3
+curator-configurator get startup_verification --json
+curator-configurator startup-verification 3 --dry-run
+curator-configurator startup-verification 3
 ```
 
 The Rust configuration accepts integer levels 0 through 3. Use
-`haligward profile sync` to refresh an installed profile. Runtime model
+`curator profile sync` to refresh an installed profile. Runtime model
 registration does not change startup policy.
 
 ## Historical policy and file formats
@@ -191,7 +191,7 @@ No new cap or executable-metadata claim is retroactively added to that legacy
 algorithm. Existing version 1 NUL refusals remain mandatory.
 
 A legacy manifestless skill has no recorded synthesized evidence. It is
-unavailable: 1/2 warn, 3/4 refuse. Explicit `haligward profile sync <profile>` can
+unavailable: 1/2 warn, 3/4 refuse. Explicit `curator profile sync <profile>` can
 create lock 6 evidence transactionally. Preserved-pin migration must retain the
 exact original pins; a resolving pin change is an ordinary update. Failure
 preserves the old selection and lock. Startup never silently migrates a profile.
@@ -290,7 +290,7 @@ Dry-run preserves drift. Explicit repair restores verified home bytes at every
 level when source/store checks pass. A warning never marks drifted output current.
 Raising the machine above an explicit profile minimum retains
 `startup_verification_weakening`: edit the selected context manifests' minimum,
-then run `haligward profile sync`.
+then run `curator profile sync`.
 
 Current-lock home drift is checked against its recorded surface receipt,
 independently of a new plan assembled from mismatching source bytes. With both

@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/snapshot"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/snapshot"
 )
 
 // TestDraftSourcesSnapshotVectors drives the 3 pinned snapshot byte

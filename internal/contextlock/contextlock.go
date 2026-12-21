@@ -16,13 +16,13 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/pkgversion"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/skillintegrity"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/pkgversion"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/skillintegrity"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // SchemaVersion is the frozen v1 lock schema retained for reads.

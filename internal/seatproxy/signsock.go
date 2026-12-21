@@ -115,7 +115,7 @@ func ParseEd25519PrivateKeyPEM(pemBytes []byte) (*Ed25519Signer, error) {
 		if !ok {
 			return nil, errors.New("seatproxy: PKCS#8 signing key is not ed25519")
 		}
-		return NewEd25519Signer(edPriv, "haligward-sign")
+		return NewEd25519Signer(edPriv, "curator-sign")
 	default:
 		return nil, fmt.Errorf("seatproxy: unsupported signing key PEM type %q", block.Type)
 	}

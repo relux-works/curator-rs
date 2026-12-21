@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/curatormutations"
+	"github.com/relux-works/curator-rs/internal/curatormutations"
 )
 
 func windowsFixtureInventory() map[string][]string {

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/privatedir"
-	"github.com/relux-works/haligward/internal/projectlease"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/projectlease"
 )
 
 type leaseAuthority struct{ c projectlease.Composition }

@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/identity"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/identity"
 )
 
 // refreshCheckout refreshes an existing legacy checkout (skills root or dev

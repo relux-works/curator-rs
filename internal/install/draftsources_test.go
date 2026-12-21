@@ -15,14 +15,14 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/skillspec"
-	"github.com/relux-works/haligward/internal/snapshot"
-	"github.com/relux-works/haligward/internal/sourcelock"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/snapshot"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 func testGit(t *testing.T, dir string, args ...string) string {

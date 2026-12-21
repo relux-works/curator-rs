@@ -147,6 +147,94 @@ dependencies = [
 ]
 
 [[package]]
+name = "curator-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "curator-core",
+ "curator-shell",
+ "curator-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "curator-configurator"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "curator-core",
+ "curator-shell",
+ "curator-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "curator-conformance"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "curator-core",
+ "curator-shell",
+ "curator-wire",
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "curator-core"
+version = "0.1.0"
+
+[[package]]
+name = "curator-core-tests"
+version = "0.1.0"
+dependencies = [
+ "curator-core",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curator-shell"
+version = "0.1.0"
+dependencies = [
+ "curator-core",
+ "curator-wire",
+ "hex",
+ "nix",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+]
+
+[[package]]
+name = "curator-wire"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "curator-core",
+ "ed25519-dalek",
+ "glob",
+ "hex",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "time",
+]
+
+[[package]]
 name = "curve25519-dalek"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -261,94 +349,6 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
-name = "haligward-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "haligward-core",
- "haligward-shell",
- "haligward-wire",
- "serde_json",
-]
-
-[[package]]
-name = "haligward-configurator"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "haligward-core",
- "haligward-shell",
- "haligward-wire",
- "serde_json",
-]
-
-[[package]]
-name = "haligward-conformance"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "ed25519-dalek",
- "haligward-core",
- "haligward-shell",
- "haligward-wire",
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "haligward-core"
-version = "0.1.0"
-
-[[package]]
-name = "haligward-core-tests"
-version = "0.1.0"
-dependencies = [
- "haligward-core",
- "proptest",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "haligward-shell"
-version = "0.1.0"
-dependencies = [
- "haligward-core",
- "haligward-wire",
- "hex",
- "nix",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "time",
-]
-
-[[package]]
-name = "haligward-wire"
-version = "0.1.0"
-dependencies = [
- "base64",
- "ed25519-dalek",
- "glob",
- "haligward-core",
- "hex",
- "proptest",
- "regex",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "time",
-]
 
 [[package]]
 name = "hashbrown"

@@ -15,16 +15,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/conformancecoverage"
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/identity"
-	markerpkg "github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/pathboundary"
-	"github.com/relux-works/haligward/internal/registry"
-	"github.com/relux-works/haligward/internal/snapshot"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/identity"
+	markerpkg "github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/pathboundary"
+	"github.com/relux-works/curator-rs/internal/registry"
+	"github.com/relux-works/curator-rs/internal/snapshot"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // registryFixture describes how the fake registry stamps and serves its

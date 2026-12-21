@@ -103,8 +103,8 @@ func NewEphemeralCAWithOptions(opts EphemeralCAOptions) (*EphemeralCA, error) {
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:   "Haligward Ephemeral Seat Proxy CA",
-			Organization: []string{"Haligward Local Broker"},
+			CommonName:   "Curator Ephemeral Seat Proxy CA",
+			Organization: []string{"Curator Local Broker"},
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(opts.CATTL),

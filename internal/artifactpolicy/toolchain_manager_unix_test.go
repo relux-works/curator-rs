@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy/conformance"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy/conformance"
 	"golang.org/x/sys/unix"
 )
 

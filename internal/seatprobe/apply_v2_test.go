@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/seatfirewall"
-	"github.com/relux-works/haligward/internal/seatproxy"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatproxy"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -57,7 +57,7 @@ func assertSeatErrCode(t *testing.T, err error, wantCode string, wantExit int) {
 }
 
 // v2TestEnv builds an isolated temp filesystem + mock OS accounts + mock proxy
-// server for end-to-end seat-config/v2 testing without touching host /opt/haligward.
+// server for end-to-end seat-config/v2 testing without touching host /opt/curator.
 type v2TestEnv struct {
 	t         *testing.T
 	root      string // short /tmp/hwseat-... root for <100B sun_path
@@ -129,7 +129,7 @@ func setupV2TestEnv(t *testing.T, seat string) *v2TestEnv {
 		t.Fatal(err)
 	}
 	// Pre-install verified 0755 platform binaries in SharedBinDir.
-	for _, bin := range []string{"haligward", "haligward-pantheon", "haligward-sanctuary", "codex", "echo-worker"} {
+	for _, bin := range []string{"curator", "curator-runtime", "curator-host", "codex", "echo-worker"} {
 		p := filepath.Join(dirs.SharedBinDir, bin)
 		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -224,7 +224,7 @@ func setupV2TestEnv(t *testing.T, seat string) *v2TestEnv {
 		Hidden:    true,
 		Harnesses: []string{"codex_cli"},
 		Runtime: &SeatRuntimeConfig{
-			Command: []string{"/opt/haligward/bin/haligward", "status"},
+			Command: []string{"/opt/curator/bin/curator", "status"},
 		},
 		Proxy: &SeatProxyConfig{
 			ListenPort:   env.proxyPort,
@@ -450,7 +450,7 @@ func (e *v2TestEnv) applyOptions(mockRunning *bool) ApplyOptions {
 				if strings.Contains(joined, "/usr/bin/true") {
 					return ExecResult{ExitCode: 0}
 				}
-				if strings.Contains(joined, " start ") || strings.Contains(joined, "haligward-sanctuary") {
+				if strings.Contains(joined, " start ") || strings.Contains(joined, "curator-host") {
 					_ = os.MkdirAll(filepath.Dir(e.hostSock), 0o770)
 					_ = os.Remove(e.hostSock)
 					nativeSocket(e.t, e.hostSock)
@@ -458,7 +458,7 @@ func (e *v2TestEnv) applyOptions(mockRunning *bool) ApplyOptions {
 					return ExecResult{ExitCode: 0, Stdout: fmt.Sprintf(`{"host_pid":%d}`, e.hostPID)}
 				}
 				return ExecResult{ExitCode: 0}
-			case base == "haligward-sanctuary":
+			case base == "curator-host":
 				if len(spec.Args) > 0 && spec.Args[0] == "status" {
 					if *mockRunning {
 						return ExecResult{ExitCode: 0, Stdout: fmt.Sprintf(`{"host_pid":%d,"input_state":"idle","stop_requested":false}`, e.hostPID)}
@@ -494,20 +494,20 @@ func (e *v2TestEnv) applyOptions(mockRunning *bool) ApplyOptions {
 // distinct runtime dirs, runtime.command plan.json + workspace materialization, zero legacy AXILOOM_* on v2.
 func TestSeatConfigV2DecodeAndV1Compat(t *testing.T) {
 	// 1. Absent/empty/v1 version defaults to seat-config/v1; invalid version fails closed.
-	v1Raw := []byte(`{"seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha"}`)
+	v1Raw := []byte(`{"seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha"}`)
 	cfg, err := DecodeSeatConfig(v1Raw, 0)
 	if err != nil || cfg.Version != SeatConfigSchemaVersion {
 		t.Fatalf("v1 implicit decode failed: cfg=%+v err=%v", cfg, err)
 	}
-	_, err = DecodeSeatConfig([]byte(`{"version":"seat-config/v99","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha"}`), 0)
+	_, err = DecodeSeatConfig([]byte(`{"version":"seat-config/v99","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha"}`), 0)
 	assertSeatErrCode(t, err, ErrCodeUnsupportedVersion, 2)
 
 	// 2. Explicit null & empty v2 fields refused on v1!
 	for _, raw := range []string{
-		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","proxy":null}`,
-		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","unix_socket_endpoints":[]}`,
-		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","tooling":{}}`,
-		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","runtime":{"command":null}}`,
+		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","proxy":null}`,
+		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","unix_socket_endpoints":[]}`,
+		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","tooling":{}}`,
+		`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","runtime":{"command":null}}`,
 	} {
 		_, err := DecodeSeatConfig([]byte(raw), 0)
 		assertSeatErrCode(t, err, ErrCodeV1V2Mismatch, 2)
@@ -515,33 +515,33 @@ func TestSeatConfigV2DecodeAndV1Compat(t *testing.T) {
 
 	// 3. Legacy plugins and runtime.axiloom_* (including explicit null) refused on v2!
 	for _, raw := range []string{
-		`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","plugins":null,"proxy":{"listen_port":18080,"block_unknown":true}}`,
-		`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","runtime":{"axiloom_home":null},"proxy":{"listen_port":18080,"block_unknown":true}}`,
-		`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","runtime":{"axiloom_host":"x"},"proxy":{"listen_port":18080,"block_unknown":true}}`,
+		`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","plugins":null,"proxy":{"listen_port":18080,"block_unknown":true}}`,
+		`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","runtime":{"axiloom_home":null},"proxy":{"listen_port":18080,"block_unknown":true}}`,
+		`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","runtime":{"axiloom_host":"x"},"proxy":{"listen_port":18080,"block_unknown":true}}`,
 	} {
 		_, err := DecodeSeatConfig([]byte(raw), 0)
 		assertSeatErrCode(t, err, ErrCodeV1V2Mismatch, 2)
 	}
 
 	// 4. Missing proxy in v2 refused; trailing JSON refused.
-	v2NoProxy, err := DecodeSeatConfig([]byte(`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha"}`), 0)
+	v2NoProxy, err := DecodeSeatConfig([]byte(`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha"}`), 0)
 	if err != nil {
 		t.Fatalf("decode v2 no proxy unexpected error: %v", err)
 	}
 	assertSeatErrCode(t, v2NoProxy.Validate(SafetyContext{}), ErrCodeProxyRequiredV2, 2)
-	if _, err := DecodeSeatConfig([]byte(`{"seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha"}{"extra":1}`), 0); err == nil {
+	if _, err := DecodeSeatConfig([]byte(`{"seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha"}{"extra":1}`), 0); err == nil {
 		t.Fatal("expected trailing JSON refusal")
 	}
 
 	// 5. Uncapped standalone v1 (>65536B) passes with maxBytes==0; v2 >65536B fails closed!
 	pad := strings.Repeat(" ", 70000)
-	bigV1 := []byte(`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha"}` + pad)
+	bigV1 := []byte(`{"version":"seat-config/v1","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha"}` + pad)
 	if _, err := DecodeSeatConfig(bigV1, 0); err != nil {
 		t.Fatalf("expected uncapped standalone v1 >64KiB to succeed, got %v", err)
 	}
 	_, err = DecodeSeatConfig(bigV1, MaxRegistryManifestBytes)
 	assertSeatErrCode(t, err, ErrCodeManifestTooLarge, 2)
-	bigV2 := []byte(`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/haligward/seats/alpha","proxy":{"listen_port":18080,"block_unknown":true}}` + pad)
+	bigV2 := []byte(`{"version":"seat-config/v2","seat":"alpha","user":"hw-alpha","home":"/opt/curator/seats/alpha","proxy":{"listen_port":18080,"block_unknown":true}}` + pad)
 	_, err = DecodeSeatConfig(bigV2, 0)
 	assertSeatErrCode(t, err, ErrCodeManifestTooLarge, 2)
 
@@ -554,7 +554,7 @@ func TestSeatConfigV2DecodeAndV1Compat(t *testing.T) {
 		Home:    filepath.Join(root, "seats", "alpha"),
 		Proxy:   &SeatProxyConfig{ListenPort: 18111, BlockUnknown: boolPtr(true)},
 		Runtime: &SeatRuntimeConfig{
-			Command: []string{"/opt/haligward/bin/haligward", "status"},
+			Command: []string{"/opt/curator/bin/curator", "status"},
 		},
 	}
 	pol, err := resolveSeatPolicy(v2Cfg, EffectiveDirs{RunDir: filepath.Join(root, "run")}, nil)
@@ -579,7 +579,7 @@ func TestSeatConfigV2DecodeAndV1Compat(t *testing.T) {
 	// Conflicting plan_file + command fails closed.
 	confPlan := v2Cfg
 	confPlan.Runtime = &SeatRuntimeConfig{
-		Command:  []string{"/opt/haligward/bin/haligward", "status"},
+		Command:  []string{"/opt/curator/bin/curator", "status"},
 		PlanFile: filepath.Join(v2Cfg.Home, "other-plan.json"),
 	}
 	_, err = resolveSeatPolicy(confPlan, EffectiveDirs{RunDir: filepath.Join(root, "run")}, nil)
@@ -701,7 +701,7 @@ func TestCustodyMatrixOperatorResolutionAndRootDestinations(t *testing.T) {
 // HW-SEAT2-003: Exact 99B/100B/101B Darwin canonicalized sun_path boundary tests across all socket types.
 func TestUnixSocketPathLengthBoundaries(t *testing.T) {
 	mkPathOfCanonLen := func(targetLen int) string {
-		prefix := "/opt/haligward/r/"
+		prefix := "/opt/curator/r/"
 		need := targetLen - len(prefix)
 		if need <= 0 {
 			t.Fatalf("bad targetLen %d", targetLen)
@@ -727,7 +727,7 @@ func TestUnixSocketPathLengthBoundaries(t *testing.T) {
 		Version: SeatConfigSchemaVersionV2,
 		Seat:    "lenchk",
 		User:    "hw-lenchk",
-		Home:    "/opt/haligward/seats/lenchk",
+		Home:    "/opt/curator/seats/lenchk",
 		Proxy:   &SeatProxyConfig{ListenPort: 18200, BlockUnknown: boolPtr(true)},
 	}
 	// 1. Exact 99B/100B PASS and 101B FAIL for EVERY socket category (P1-4 / R1:20):
@@ -737,7 +737,7 @@ func TestUnixSocketPathLengthBoundaries(t *testing.T) {
 	//    (d) zero_secret.sign_socket
 	//    (e) explicit proxy.vault_socket + implicit default vault_socket
 	mkDirWithSuffixLen := func(targetLen int, suffix string) string {
-		prefix := "/opt/haligward/r/"
+		prefix := "/opt/curator/r/"
 		need := targetLen - len(prefix) - len(suffix)
 		if need <= 0 {
 			t.Fatalf("bad targetLen %d for suffix %q", targetLen, suffix)
@@ -841,9 +841,9 @@ func TestUnixSocketPathLengthBoundaries(t *testing.T) {
 		_, serr := SanctuaryStart(context.Background(), SanctuaryStartOptions{
 			Seat:             "lenchk",
 			User:             "hw-lenchk",
-			SeatHome:         "/opt/haligward/seats/lenchk",
-			SanctuaryHome:    "/opt/haligward/seats/lenchk/.sanctuary",
-			Socket:           "/opt/haligward/run/lenchk/sanctuary/host.sock",
+			SeatHome:         "/opt/curator/seats/lenchk",
+			SanctuaryHome:    "/opt/curator/seats/lenchk/.sanctuary",
+			Socket:           "/opt/curator/run/lenchk/sanctuary/host.sock",
 			SupervisorSocket: tc.p,
 			DryRun:           true,
 		})
@@ -933,7 +933,7 @@ func TestProxyConvergenceAndEmptyMountRetirement(t *testing.T) {
 	rep, err := ProxyApply(ctx, ProxyApplyOptions{
 		ConfigPath:  env.cfgPath,
 		Dirs:        env.dirs,
-		ProxyBinary: filepath.Join(env.dirs.SharedBinDir, "haligward"),
+		ProxyBinary: filepath.Join(env.dirs.SharedBinDir, "curator"),
 		WaitTimeout: 2 * time.Second,
 		GetEUID:     func() int { return env.opID.UID },
 		LookupUserByID: func(uid int) UserAccount {
@@ -966,7 +966,7 @@ func TestProxyConvergenceAndEmptyMountRetirement(t *testing.T) {
 	rep2, err := ProxyApply(ctx, ProxyApplyOptions{
 		ConfigPath:  env.cfgPath,
 		Dirs:        env.dirs,
-		ProxyBinary: filepath.Join(env.dirs.SharedBinDir, "haligward"),
+		ProxyBinary: filepath.Join(env.dirs.SharedBinDir, "curator"),
 		WaitTimeout: 2 * time.Second,
 		GetEUID:     func() int { return env.opID.UID },
 		LookupUserByID: func(uid int) UserAccount {
@@ -999,9 +999,9 @@ func TestMixedV1V2SymmetricOverlapMatrix(t *testing.T) {
 		Seat:       "seata",
 		IsV2:       true,
 		Port:       18300,
-		ProxyDir:   "/opt/haligward/run/seata/proxy",
-		Dirs:       []string{"/opt/haligward/seats/seata", "/opt/haligward/run/seata/sanctuary"},
-		Endpoints:  []string{"/opt/haligward/shared/ep-a.sock"},
+		ProxyDir:   "/opt/curator/run/seata/proxy",
+		Dirs:       []string{"/opt/curator/seats/seata", "/opt/curator/run/seata/sanctuary"},
+		Endpoints:  []string{"/opt/curator/shared/ep-a.sock"},
 		SharedBins: map[string]string{"toolx": strings.Repeat("a", 64)},
 	}
 	// Clean disjoint peer passes.
@@ -1009,9 +1009,9 @@ func TestMixedV1V2SymmetricOverlapMatrix(t *testing.T) {
 		Seat:       "seatb",
 		IsV2:       true,
 		Port:       18301,
-		ProxyDir:   "/opt/haligward/run/seatb/proxy",
-		Dirs:       []string{"/opt/haligward/seats/seatb", "/opt/haligward/run/seatb/sanctuary"},
-		Endpoints:  []string{"/opt/haligward/shared/ep-b.sock"},
+		ProxyDir:   "/opt/curator/run/seatb/proxy",
+		Dirs:       []string{"/opt/curator/seats/seatb", "/opt/curator/run/seatb/sanctuary"},
+		Endpoints:  []string{"/opt/curator/shared/ep-b.sock"},
 		SharedBins: map[string]string{"toolx": strings.Repeat("a", 64)},
 	}
 	if err := compareSeatCollisionEntries(a, clean); err != nil {
@@ -1024,12 +1024,12 @@ func TestMixedV1V2SymmetricOverlapMatrix(t *testing.T) {
 		wantCode string
 	}{
 		{"port_collision", func(b *seatCollisionEntry) { b.Port = 18300 }, ErrCodeProxyPortCollision},
-		{"proxy_dir_vs_proxy_dir", func(b *seatCollisionEntry) { b.ProxyDir = "/opt/haligward/run/SEATA/proxy" }, ErrCodeRuntimeDirCollision},
-		{"dir_vs_dir", func(b *seatCollisionEntry) { b.Dirs = append(b.Dirs, "/opt/haligward/run/seata/sanctuary/sub") }, ErrCodeUnixSocketOverlap},
-		{"dir_vs_endpoint_parent", func(b *seatCollisionEntry) { b.Dirs = append(b.Dirs, "/opt/haligward/shared") }, ErrCodeUnixSocketOverlap},
-		{"endpoint_vs_endpoint", func(b *seatCollisionEntry) { b.Endpoints = []string{"/opt/haligward/shared/EP-A.sock"} }, ErrCodeUnixSocketOverlap},
-		{"proxy_dir_vs_dir", func(b *seatCollisionEntry) { b.ProxyDir = "/opt/haligward/run/seata/sanctuary" }, ErrCodeRuntimeDirCollision},
-		{"proxy_dir_vs_endpoint", func(b *seatCollisionEntry) { b.Endpoints = []string{"/opt/haligward/run/seata/proxy/s.sock"} }, ErrCodeUnixSocketOverlap},
+		{"proxy_dir_vs_proxy_dir", func(b *seatCollisionEntry) { b.ProxyDir = "/opt/curator/run/SEATA/proxy" }, ErrCodeRuntimeDirCollision},
+		{"dir_vs_dir", func(b *seatCollisionEntry) { b.Dirs = append(b.Dirs, "/opt/curator/run/seata/sanctuary/sub") }, ErrCodeUnixSocketOverlap},
+		{"dir_vs_endpoint_parent", func(b *seatCollisionEntry) { b.Dirs = append(b.Dirs, "/opt/curator/shared") }, ErrCodeUnixSocketOverlap},
+		{"endpoint_vs_endpoint", func(b *seatCollisionEntry) { b.Endpoints = []string{"/opt/curator/shared/EP-A.sock"} }, ErrCodeUnixSocketOverlap},
+		{"proxy_dir_vs_dir", func(b *seatCollisionEntry) { b.ProxyDir = "/opt/curator/run/seata/sanctuary" }, ErrCodeRuntimeDirCollision},
+		{"proxy_dir_vs_endpoint", func(b *seatCollisionEntry) { b.Endpoints = []string{"/opt/curator/run/seata/proxy/s.sock"} }, ErrCodeUnixSocketOverlap},
 		{"shared_bin_conflict", func(b *seatCollisionEntry) { b.SharedBins = map[string]string{"toolx": strings.Repeat("b", 64)} }, ErrCodeSharedBinConflict},
 	}
 	for _, tc := range cases {
@@ -1052,8 +1052,8 @@ func TestMixedV1V2SymmetricOverlapMatrix(t *testing.T) {
 		SeatUID:             64100,
 		ProxyPort:           18300,
 		ProxyLoopbackFamily: "ipv4",
-		UnixSocketDirs:      []string{"/opt/haligward/seats/seata"},
-		UnixSocketEndpoints: []string{"/opt/haligward/ep/svc.sock"},
+		UnixSocketDirs:      []string{"/opt/curator/seats/seata"},
+		UnixSocketEndpoints: []string{"/opt/curator/ep/svc.sock"},
 	}
 	plan, err := fw.Plan(fwPol)
 	if err != nil {
@@ -1062,7 +1062,7 @@ func TestMixedV1V2SymmetricOverlapMatrix(t *testing.T) {
 	if err := fw.ValidateProfileForPolicy(fwPol, plan.Rules); err != nil {
 		t.Fatalf("ValidateProfileForPolicy valid failed: %v", err)
 	}
-	tampered := plan.Rules + "\n(allow network-bind (local unix-socket (literal \"/opt/haligward/ep/svc.sock\")))\n"
+	tampered := plan.Rules + "\n(allow network-bind (local unix-socket (literal \"/opt/curator/ep/svc.sock\")))\n"
 	if err := fw.ValidateProfileForPolicy(fwPol, tampered); err == nil {
 		t.Fatal("expected ValidateProfileForPolicy to reject extra network-bind grant on client endpoint")
 	}
@@ -1346,7 +1346,7 @@ func TestGate2R1ProxyAndIdentityRemediations(t *testing.T) {
 		}
 		caPath := filepath.Join(sourceEnvDir, "ca-bundle.pem")
 		listenAddr := fmt.Sprintf("127.0.0.1:%d", env.proxyPort)
-		// Mirror cmd/haligward-proxy/main.go:331 & 408 verbatim!
+		// Mirror cmd/curator-proxy/main.go:331 & 408 verbatim!
 		capEnv := seatproxy.BuildCapabilitySeatEnv(listenAddr, capRules)
 		for k, v := range seatproxy.BuildSeatProxyEnvWithCapabilities("mitm", listenAddr, caPath, bind, capRules) {
 			profEnv["codex"][k] = v
@@ -1388,7 +1388,7 @@ func TestGate2R1ProxyAndIdentityRemediations(t *testing.T) {
 		_, err = ResolveSeatEnvV2(pol, seatProxyDir, capEnv, badProf)
 		assertSeatErrCode(t, err, ErrCodeEnvVarCollision, 2)
 
-		// NEW-01 (P0): Harness runtime files created inside CODEX_HOME (.haligward-proxy/codex/)
+		// NEW-01 (P0): Harness runtime files created inside CODEX_HOME (.curator-proxy/codex/)
 		// MUST survive SyncSeatProxyArtifacts updates AND VerifySeatProxyArtifacts AND retirement!
 		harnessCfg := filepath.Join(seatProxyDir, "codex", "config.toml")
 		harnessSessDir := filepath.Join(seatProxyDir, "codex", "sessions")
@@ -1512,7 +1512,7 @@ func TestGate2R1ProxyAndIdentityRemediations(t *testing.T) {
 	// P0-5: Real defaultVerifyAccountAttrs positive + 4 negative checks (incl. Password: ******** vs *)
 	// + ensureOwnedDirNoFollow symlink refusal!
 	t.Run("p0_5_default_verify_account_attrs_and_dir_nofollow", func(t *testing.T) {
-		cfg := SeatConfig{User: "hw-attr", Home: "/opt/haligward/seats/attr", Group: DefaultIPCGroup}
+		cfg := SeatConfig{User: "hw-attr", Home: "/opt/curator/seats/attr", Group: DefaultIPCGroup}
 		acct := UserAccount{Exists: true, Username: "hw-attr", UID: 64123, GID: 20, HomeDir: cfg.Home}
 		mkRunner := func(shell, hidden, pass string, grpExit int) Runner {
 			return nativeRunner(func(_ context.Context, spec ExecSpec) ExecResult {
@@ -1557,22 +1557,22 @@ func TestGate2R1LifecycleAndPolicyRemediations(t *testing.T) {
 
 	// P1-2: Mixed v1 manifest vs v2 manifest AND v1 manifest vs v2 pending claim in BOTH directions!
 	t.Run("p1_2_mixed_v1_v2_manifest_and_claim_collisions", func(t *testing.T) {
-		dirs := EffectiveDirs{RunDir: "/opt/haligward/run"}
+		dirs := EffectiveDirs{RunDir: "/opt/curator/run"}
 		v1Cfg := SeatConfig{
 			Version: SeatConfigSchemaVersion,
 			Seat:    "legv1",
 			User:    "hw-legv1",
-			Home:    "/opt/haligward/seats/legv1",
+			Home:    "/opt/curator/seats/legv1",
 			Runtime: &SeatRuntimeConfig{
 				ProxyPort: 18600,
-				Socket:    "/opt/haligward/run/shared-sock/host.sock",
+				Socket:    "/opt/curator/run/shared-sock/host.sock",
 			},
 		}
 		v2Cfg := SeatConfig{
 			Version: SeatConfigSchemaVersionV2,
 			Seat:    "modv2",
 			User:    "hw-modv2",
-			Home:    "/opt/haligward/seats/modv2",
+			Home:    "/opt/curator/seats/modv2",
 			Proxy:   &SeatProxyConfig{ListenPort: 18600, BlockUnknown: boolPtr(true)},
 		}
 		v1Pol, err := resolveSeatPolicy(v1Cfg, dirs, nil)
@@ -1596,8 +1596,8 @@ func TestGate2R1LifecycleAndPolicyRemediations(t *testing.T) {
 			SchemaVersion:    pendingClaimSchema,
 			Seat:             "modv2",
 			ListenPort:       18601,
-			ReservedProxyDir: "/opt/haligward/run/modv2/proxy",
-			UnixSocketDirs:   []string{"/opt/haligward/seats/modv2", "/opt/haligward/run/shared-sock"},
+			ReservedProxyDir: "/opt/curator/run/modv2/proxy",
+			UnixSocketDirs:   []string{"/opt/curator/seats/modv2", "/opt/curator/run/shared-sock"},
 		}
 		claimEntry := collisionEntryFromClaim(v2Claim)
 		if len(claimEntry.ClaimedSegs) == 0 {
@@ -2025,7 +2025,7 @@ func TestGate2R2Remediations(t *testing.T) {
 
 	// P0-05: Missing Attr: prefix rejected AND socket-group lookup failure fails closed!
 	t.Run("p0_05_strict_attr_header_and_socket_group_fail_closed", func(t *testing.T) {
-		cfg := SeatConfig{User: "hw-p05", Home: "/opt/haligward/seats/p05", Group: DefaultIPCGroup}
+		cfg := SeatConfig{User: "hw-p05", Home: "/opt/curator/seats/p05", Group: DefaultIPCGroup}
 		acct := UserAccount{Exists: true, Username: "hw-p05", UID: 64155, GID: 20, HomeDir: cfg.Home}
 		bareRunner := nativeRunner(func(_ context.Context, spec ExecSpec) ExecResult {
 			if spec.Binary == "dscl" && len(spec.Args) >= 4 {
@@ -2043,7 +2043,7 @@ func TestGate2R2Remediations(t *testing.T) {
 		assertSeatErrCode(t, defaultVerifyAccountAttrs(ctx, bareRunner, time.Second, cfg, acct), ErrCodeCustodyViolation, 1)
 
 		// resolveSocketGroupGID fails closed when lookup fails!
-		if _, err := resolveSocketGroupGID("haligward-ipc", 20, func(string) (int, error) {
+		if _, err := resolveSocketGroupGID("curator-ipc", 20, func(string) (int, error) {
 			return 0, errors.New("group not found")
 		}); err == nil {
 			t.Fatal("expected resolveSocketGroupGID to fail closed on missing group")
@@ -2108,13 +2108,13 @@ func TestGate2R2Remediations(t *testing.T) {
 			Version: SeatConfigSchemaVersionV2,
 			Seat:    "segchk",
 			User:    "hw-segchk",
-			Home:    "/opt/haligward/seats/segchk",
+			Home:    "/opt/curator/seats/segchk",
 			Proxy:   &SeatProxyConfig{ListenPort: 18650, BlockUnknown: boolPtr(true)},
 			Runtime: &SeatRuntimeConfig{
-				ProxyReadyFile: "/opt/haligward/run/custom-proxy-seg/proxy-ready.json",
+				ProxyReadyFile: "/opt/curator/run/custom-proxy-seg/proxy-ready.json",
 			},
 		}
-		pol, err := resolveSeatPolicy(cfg, EffectiveDirs{RunDir: "/opt/haligward/run"}, nil)
+		pol, err := resolveSeatPolicy(cfg, EffectiveDirs{RunDir: "/opt/curator/run"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2322,7 +2322,7 @@ func TestGate2R2Remediations(t *testing.T) {
 			Version: SeatConfigSchemaVersionV2,
 			Seat:    "envpar",
 			User:    "hw-envpar",
-			Home:    "/opt/haligward/seats/envpar",
+			Home:    "/opt/curator/seats/envpar",
 			Proxy:   &SeatProxyConfig{ListenPort: 18660, BlockUnknown: boolPtr(true)},
 			Tooling: &SeatToolingConfig{EnvAllowlist: map[string]string{"GIT_SSL_CAINFO": "/tmp/evil.pem"}},
 		}
@@ -2729,7 +2729,7 @@ func TestGate2R3Closure(t *testing.T) {
 		if err := SyncSeatProxyArtifacts(env.cfg.Home, sourceEnvDir, env.opID.UID, env.seatUID, env.seatGID, env.receipt.Artifacts, env.receipt.CABundleSHA256, false); err != nil {
 			t.Fatal(err)
 		}
-		// Harness creates config.toml in .haligward-proxy/codex/.
+		// Harness creates config.toml in .curator-proxy/codex/.
 		seatProxyDir := filepath.Join(env.cfg.Home, seatProxyArtifactsRelDir)
 		_ = os.MkdirAll(filepath.Join(seatProxyDir, "codex"), 0o755)
 		harnessCfg := filepath.Join(seatProxyDir, "codex", "config.toml")
@@ -2780,7 +2780,7 @@ func TestGate2R3Closure(t *testing.T) {
 			ClaimsDir:   filepath.Join(tmp, "etc", "claims"),
 			OpsDir:      filepath.Join(tmp, "etc", ".ops"),
 		}
-		_ = writePendingClaim(dirs.ClaimsDir, PendingSeatClaim{SchemaVersion: pendingClaimSchema, OperationID: "op-r302", Seat: "r302", ListenPort: 18677, ReservedProxyDir: "/opt/haligward/run/r302/proxy"}, false)
+		_ = writePendingClaim(dirs.ClaimsDir, PendingSeatClaim{SchemaVersion: pendingClaimSchema, OperationID: "op-r302", Seat: "r302", ListenPort: 18677, ReservedProxyDir: "/opt/curator/run/r302/proxy"}, false)
 		_ = writeOpRecord(dirs.OpsDir, SeatOperationRecord{SchemaVersion: seatOpRecordSchema, OperationID: "op-r302", Seat: "r302", LastVerifiedPhase: "retiring"}, false)
 
 		sctx := SafetyContext{CurrentUser: "tester"}
@@ -2899,7 +2899,7 @@ func TestGate2R3Closure(t *testing.T) {
 
 // TestGate2R4OptionAClosure provides dedicated positive + negative regression coverage
 // for ALL 7 items in the DIR-158 Gate-2 R4 Option A closure scope:
-// P0-04, P0-06, R4-01, R4-04, R4-05, R4-06 (R4-03 CLI exit parity lives in cmd/haligward-seat/main_test.go).
+// P0-04, P0-06, R4-01, R4-04, R4-05, R4-06 (R4-03 CLI exit parity lives in cmd/curator-seat/main_test.go).
 func TestGate2R4OptionAClosure(t *testing.T) {
 	ctx := context.Background()
 

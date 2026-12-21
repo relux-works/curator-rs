@@ -4,7 +4,7 @@ package ciworkflow
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"

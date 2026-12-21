@@ -9,14 +9,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/scopes"
-	"github.com/relux-works/haligward/internal/sourcelock"
-	"github.com/relux-works/haligward/internal/staging"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/scopes"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/staging"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // This suite proves the draft publication contract at the production entry

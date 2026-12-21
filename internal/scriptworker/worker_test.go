@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/godriver"
 )
 
 // rawWorker drives a real hidden-mode script worker process over the session

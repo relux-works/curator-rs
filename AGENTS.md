@@ -10,9 +10,9 @@ This repository is public. Everything committed here, including research notes a
 
 ## Authoritative Implementation & Legacy Go Policy
 
-- **Rust (`crates/` + `lean/`) is the authoritative production implementation** for `haligward`.
-- Legacy Go packages in this repository are **frozen/retired**: do **NOT** maintain 1:1 Go parity or run legacy Go test suites on new features or bugfixes unless explicitly ordered.
-- Sibling runtime provider repositories (e.g., `haligward-pantheon`) remain active Go and are governed by their own repositories.
+- **Rust (`crates/` + `lean/`) is the authoritative production implementation** for `curator` (`curator-rs`).
+- Active Go OS-seat/proxy/firewall binaries (`cmd/curator-seat`, `cmd/curator-proxy`, `cmd/curator-firewall`, `internal/seat*`) remain supported here; legacy Go CLI packages are frozen/retired (`relux-works/curator-go`).
+- Sibling runtime provider repositories (e.g., `curator-runtime-go`) remain active Go and are governed by their own repositories.
 
 ## Verification, Acceptance & Build Offload
 

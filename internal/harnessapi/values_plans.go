@@ -3,7 +3,7 @@ package harnessapi
 import (
 	"fmt"
 
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // SkillDiscovery describes native discovery and projection for an explicit scope.

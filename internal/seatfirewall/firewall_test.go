@@ -35,7 +35,7 @@ func TestMacOSPFSubAnchorIsDirectChildOfComApple(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SubAnchorForSeat(%q) failed: %v", seat, err)
 			}
-			want := "com.apple/works.relux.haligward-seat-" + seat
+			want := "com.apple/works.relux.curator-seat-" + seat
 			if anchor != want || strings.Count(anchor, "/") != 1 {
 				t.Fatalf("anchor=%q want=%q", anchor, want)
 			}
@@ -58,7 +58,7 @@ func TestMacOSPFSubAnchorIsDirectChildOfComApple(t *testing.T) {
 
 func TestMacOSSeatbeltBackendPlanAndValidation(t *testing.T) {
 	var fw SeatFirewall = NewMacOSSeatbeltBackend()
-	sockDir := "/opt/haligward/run/fleettest"
+	sockDir := "/opt/curator/run/fleettest"
 	plan, err := fw.Plan(Policy{
 		SeatName:          "fleettest",
 		SeatUID:           503,
@@ -74,7 +74,7 @@ func TestMacOSSeatbeltBackendPlanAndValidation(t *testing.T) {
 	if !plan.DryRun || plan.Backend != MacOSSeatbeltBackendName {
 		t.Fatalf("unexpected plan metadata: %+v", plan)
 	}
-	if plan.Anchor != "/opt/haligward/etc/sandbox/fleettest.sb" {
+	if plan.Anchor != "/opt/curator/etc/sandbox/fleettest.sb" {
 		t.Fatalf("Anchor=%q", plan.Anchor)
 	}
 	for _, want := range []string{
@@ -96,8 +96,8 @@ func TestMacOSSeatbeltBackendPlanAndValidation(t *testing.T) {
 			t.Fatalf("missing %q in profile:\n%s", want, plan.Rules)
 		}
 	}
-	if plan.TeardownCommand != "sudo haligward-seat down fleettest" {
-		t.Fatalf("teardown should delegate to guarded haligward-seat down: %q", plan.TeardownCommand)
+	if plan.TeardownCommand != "sudo curator-seat down fleettest" {
+		t.Fatalf("teardown should delegate to guarded curator-seat down: %q", plan.TeardownCommand)
 	}
 	if strings.Contains(plan.TeardownCommand, "pfctl -F all") || strings.Contains(plan.TeardownCommand, "pfctl -d") {
 		t.Fatalf("forbidden global PF mutation in teardown: %q", plan.TeardownCommand)
@@ -175,13 +175,13 @@ func TestMacOSSeatbeltBackendUnixSocketOnlyAndRefusals(t *testing.T) {
 		{"var_folders_sub", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/private/var/folders/aa/bb/T"}}},
 		{"var_db_sub", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/private/var/db/sub"}}},
 		{"sys_vol_data", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/System/Volumes/Data/private/var/run"}}},
-		{"shared_run_root", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/haligward/run"}}},
+		{"shared_run_root", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/curator/run"}}},
 		{"shared_run_case", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/Opt/Haligward/Run"}}},
-		{"cross_seat_run", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/haligward/run/s2"}}},
-		{"cross_seat_prefix_run", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/haligward/run/s1-other"}}},
-		{"cross_seat_home", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/haligward/seats/s2"}}},
-		{"cross_seat_voxloom", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/haligward/voxloom/s2-lead"}}},
-		{"sbpl_quote_inject", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{`/opt/haligward/run/s1")) (allow network*) (subpath "/x`}}},
+		{"cross_seat_run", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/curator/run/s2"}}},
+		{"cross_seat_prefix_run", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/curator/run/s1-other"}}},
+		{"cross_seat_home", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/curator/seats/s2"}}},
+		{"cross_seat_voxloom", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"/opt/curator/voxloom/s2-lead"}}},
+		{"sbpl_quote_inject", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{`/opt/curator/run/s1")) (allow network*) (subpath "/x`}}},
 		{"relative_unix_dir", Policy{SeatName: "s1", SeatUID: 503, ProxyPort: 8080, UnixSocketDirs: []string{"relative/path"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,7 +194,7 @@ func TestMacOSSeatbeltBackendUnixSocketOnlyAndRefusals(t *testing.T) {
 	if _, err := SandboxProfilePath("relative/sandbox", "s1"); err == nil {
 		t.Fatal("SandboxProfilePath accepted relative directory")
 	}
-	if _, err := SandboxProfilePath("/opt/haligward/../tmp", "s1"); err == nil {
+	if _, err := SandboxProfilePath("/opt/curator/../tmp", "s1"); err == nil {
 		t.Fatal("SandboxProfilePath accepted non-clean directory")
 	}
 

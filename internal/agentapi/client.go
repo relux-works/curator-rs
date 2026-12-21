@@ -9,11 +9,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/agentquery"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/envprofile"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/machineconfig"
+	"github.com/relux-works/curator-rs/internal/agentquery"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/envprofile"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/machineconfig"
 )
 
 // ClientOptions configures the everyday haligward Agent-Facing API schema.

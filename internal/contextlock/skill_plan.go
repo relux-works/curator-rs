@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/identity"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/identity"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // SkillPlan is the closed profile-skill-plan v1 portable carrier (PSP01–05).

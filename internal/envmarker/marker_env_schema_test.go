@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
 )
 
 // schemaIndexEntry is one row of the published schema-cases index.

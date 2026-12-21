@@ -5,7 +5,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/projectadapter"
+	"github.com/relux-works/curator-rs/internal/projectadapter"
 )
 
 func TestClaudeRetainedProjectContextSourceProvenanceAndProtectedControls(t *testing.T) {

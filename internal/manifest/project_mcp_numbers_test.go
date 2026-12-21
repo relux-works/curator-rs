@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/projectmcp"
+	"github.com/relux-works/curator-rs/internal/projectmcp"
 )
 
 // Schema-3 dispatch precedes float conversion regardless of member order.

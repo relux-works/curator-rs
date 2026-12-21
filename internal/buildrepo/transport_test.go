@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/gitcred"
+	"github.com/relux-works/curator-rs/internal/gitcred"
 )
 
 // TestSemanticFallbackGateDecidesAllPublishedCases drives the §2 fallback

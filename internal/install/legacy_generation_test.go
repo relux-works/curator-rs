@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/sourcelock"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // Neither an absent history nor a self-minted manifest/lock proves that the

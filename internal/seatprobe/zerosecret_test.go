@@ -25,8 +25,8 @@ func TestProvisionZeroSecretAndScanClean(t *testing.T) {
 		SeatUser:      "hw-fleettest",
 		SeatHome:      seatHome,
 		ProxyURL:      "http://127.0.0.1:41234",
-		CABundlePath:  "/opt/haligward/run/fleettest/ca-bundle.pem",
-		SignSocket:    "/opt/haligward/run/fleettest/sign.sock",
+		CABundlePath:  "/opt/curator/run/fleettest/ca-bundle.pem",
+		SignSocket:    "/opt/curator/run/fleettest/sign.sock",
 		SigningPubKey: pubLine,
 		GitHosts:      []string{"github.com", "gitlab.example.test"},
 		Apply:         true,
@@ -55,7 +55,7 @@ func TestProvisionZeroSecretAndScanClean(t *testing.T) {
 		"gpgsign = true",
 		"signingkey = " + rep.PubKeyPath,
 		"proxy = http://127.0.0.1:41234",
-		"sslCAInfo = /opt/haligward/run/fleettest/ca-bundle.pem",
+		"sslCAInfo = /opt/curator/run/fleettest/ca-bundle.pem",
 		"password=hwproxy_dummy_git",
 		`[url "https://github.com/"]`,
 		"insteadOf = git@github.com:",
@@ -71,7 +71,7 @@ func TestProvisionZeroSecretAndScanClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`SSH_AUTH_SOCK="/opt/haligward/run/fleettest/sign.sock"`,
+		`SSH_AUTH_SOCK="/opt/curator/run/fleettest/sign.sock"`,
 		`GH_TOKEN="hwproxy_dummy_gh"`,
 		`GITLAB_TOKEN="hwproxy_dummy_gl"`,
 		`AXILOOM_TOKEN="hwproxy_dummy_axiloom"`,

@@ -15,8 +15,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/buildsource"
 )
 
 const (

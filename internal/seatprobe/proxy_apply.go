@@ -18,19 +18,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/seatproxy"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/seatproxy"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	proxyLaunchLabelPrefix   = "works.relux.haligward-proxy."
+	proxyLaunchLabelPrefix   = "works.relux.curator-proxy."
 	proxyRetiredSchema       = "seat-proxy-retired/v1"
 	maxProxyReadyFileBytes   = 256 << 10
 	maxProxyRetiredFileBytes = 16 << 10
 )
 
-// ProxyProfileSummary mirrors cmd/haligward-proxy's per-profile ready metadata.
+// ProxyProfileSummary mirrors cmd/curator-proxy's per-profile ready metadata.
 type ProxyProfileSummary struct {
 	Loaded      bool              `json:"loaded"`
 	ModeAURL    string            `json:"mode_a_url,omitempty"`
@@ -38,7 +38,7 @@ type ProxyProfileSummary struct {
 	SeatEnv     map[string]string `json:"seat_env,omitempty"`
 }
 
-// ProxyReadyReceipt mirrors cmd/haligward-proxy's non-secret runSummary JSON.
+// ProxyReadyReceipt mirrors cmd/curator-proxy's non-secret runSummary JSON.
 type ProxyReadyReceipt struct {
 	SeatID                string                         `json:"seat_id,omitempty"`
 	ListenAddr            string                         `json:"listen_addr"`
@@ -95,7 +95,7 @@ type ProxyRetiredReceipt struct {
 	PlistRemoved  bool   `json:"plist_removed"`
 }
 
-// ProxyApplyOptions configures non-root operator `haligward-seat proxy-apply`.
+// ProxyApplyOptions configures non-root operator `curator-seat proxy-apply`.
 type ProxyApplyOptions struct {
 	ConfigPath     string
 	Config         *SeatConfig
@@ -128,7 +128,7 @@ type ProxyApplyReport struct {
 	Error                 string           `json:"error,omitempty"`
 }
 
-// ProxyRemoveOptions configures non-root operator `haligward-seat proxy-remove`.
+// ProxyRemoveOptions configures non-root operator `curator-seat proxy-remove`.
 type ProxyRemoveOptions struct {
 	Seat           string
 	OperationID    string
@@ -199,15 +199,15 @@ func DefaultProxyHealthProbe(ctx context.Context, port uint16) (ProxyHealthProbe
 		Reachable:       true,
 		StatusCode:      resp.StatusCode,
 		Body:            body,
-		InstanceID:      strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderInstance)),
-		ConfigSHA256:    strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderConfigSHA256)),
-		ArtifactsSHA256: strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderArtifactsSHA256)),
+		InstanceID:      fallback(strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderInstance)), strings.TrimSpace(resp.Header.Get("X-Haligward-Proxy-Instance"))),
+		ConfigSHA256:    fallback(strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderConfigSHA256)), strings.TrimSpace(resp.Header.Get("X-Haligward-Proxy-Config-SHA256"))),
+		ArtifactsSHA256: fallback(strings.TrimSpace(resp.Header.Get(seatproxy.HealthHeaderArtifactsSHA256)), strings.TrimSpace(resp.Header.Get("X-Haligward-Proxy-Artifacts-SHA256"))),
 	}
 	return probe, nil
 }
 
 // ExpectedProxyHarnesses maps configured seat harnesses into sorted canonical
-// haligward-proxy profile names.
+// curator-proxy profile names.
 func ExpectedProxyHarnesses(harnesses []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -602,16 +602,16 @@ func ProxyApply(ctx context.Context, opts ProxyApplyOptions) (ProxyApplyReport, 
 
 	proxyBin := strings.TrimSpace(opts.ProxyBinary)
 	if proxyBin == "" {
-		cand := filepath.Join(opID.HomeDir, ".local", "bin", "haligward-proxy")
+		cand := filepath.Join(opID.HomeDir, ".local", "bin", "curator-proxy")
 		if _, serr := os.Stat(cand); serr == nil {
 			proxyBin = cand
 		} else {
-			proxyBin = filepath.Join(dirs.SharedBinDir, "haligward-proxy")
+			proxyBin = filepath.Join(dirs.SharedBinDir, "curator-proxy")
 		}
 	}
 	label := proxyLaunchLabelPrefix + cfg.Seat
 	plistPath := filepath.Join(opID.HomeDir, "Library", "LaunchAgents", label+".plist")
-	opProxyDir := filepath.Join(opID.HomeDir, ".haligward", "proxy", cfg.Seat)
+	opProxyDir := filepath.Join(opID.HomeDir, ".curator", "proxy", cfg.Seat)
 	policyPath := filepath.Join(opProxyDir, "policy.json")
 	auditLog := filepath.Join(opProxyDir, "audit.jsonl")
 	stdoutLog := filepath.Join(opProxyDir, "proxy.stdout.log")
@@ -648,7 +648,7 @@ func ProxyApply(ctx context.Context, opts ProxyApplyOptions) (ProxyApplyReport, 
 	// Ensure operator-writable proxy runtime dir exists (created by Stage-1 root apply).
 	if info, serr := os.Stat(readyDir); serr != nil || !info.IsDir() {
 		err := newSeatError(ErrCodeProxyNotConverged, ErrorKindUsage,
-			fmt.Sprintf("proxy runtime dir %s does not exist yet; run Stage-1 `sudo haligward-seat apply --config <seat.json>` first", readyDir), serr)
+			fmt.Sprintf("proxy runtime dir %s does not exist yet; run Stage-1 `sudo curator-seat apply --config <seat.json>` first", readyDir), serr)
 		rep.OK = false
 		rep.Status = "error"
 		rep.Error = err.Error()
@@ -891,7 +891,7 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 
 	label := proxyLaunchLabelPrefix + opts.Seat
 	plistPath := filepath.Join(opID.HomeDir, "Library", "LaunchAgents", label+".plist")
-	opProxyDir := filepath.Join(opID.HomeDir, ".haligward", "proxy", opts.Seat)
+	opProxyDir := filepath.Join(opID.HomeDir, ".curator", "proxy", opts.Seat)
 	policyPath := filepath.Join(opProxyDir, "policy.json")
 	readyPath := filepath.Join(proxyRunDir, "proxy-ready.json")
 	if customReadyPath != "" {

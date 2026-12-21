@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 func code(err error) string {

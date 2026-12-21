@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 const GitLabPluginName = "gitlab"
@@ -14,7 +14,7 @@ const GitLabPluginName = "gitlab"
 // GitLabPlugin provisions zero-secret GitLab HTTPS proxy configuration +
 // host-side sign.sock commit signing (ZERO Deploy Keys, ZERO SSH private keys,
 // ZERO real tokens inside seat homes). Revoke also cleans up any legacy Gate-4
-// deploy keys persisted in .haligward-seat-plugins.json.
+// deploy keys persisted in .curator-seat-plugins.json.
 type GitLabPlugin struct {
 	rt Runtime
 }

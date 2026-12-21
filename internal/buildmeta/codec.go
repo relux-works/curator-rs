@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // CanonicalBytes returns the exact CCJ-1 logical input bytes used to derive the

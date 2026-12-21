@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // TestMain keeps every git this package's tests run off the operator's

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // CaptureGraph is selection-neutral: it intentionally contains no requested

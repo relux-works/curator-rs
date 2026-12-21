@@ -4,9 +4,9 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/identifiers"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )

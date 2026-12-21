@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 // promptCandidates is the material every prompt test is offered: a live agent

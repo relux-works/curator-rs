@@ -1,9 +1,9 @@
 package harnessregistry
 
 import (
-	"github.com/relux-works/haligward/internal/harness/antigravity"
-	"github.com/relux-works/haligward/internal/harness/kimi_code"
-	"github.com/relux-works/haligward/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harness/antigravity"
+	"github.com/relux-works/curator-rs/internal/harness/kimi_code"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
 )
 
 // ManagedHomeSpecs returns the pure adapter-owned managed-home specifications

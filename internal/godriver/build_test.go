@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 )
 
 func wantBuildArgv(artifact string) []string {

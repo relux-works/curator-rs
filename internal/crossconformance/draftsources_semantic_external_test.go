@@ -13,12 +13,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildrepo"
-	"github.com/relux-works/haligward/internal/install"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/protocoljson"
-	"github.com/relux-works/haligward/internal/stateread"
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/buildrepo"
+	"github.com/relux-works/curator-rs/internal/install"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // External-evidence semantic rows (§11): each recorded field of an

@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	devsubpkg "github.com/relux-works/haligward/internal/devsub"
-	manifestpkg "github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/scopes"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	devsubpkg "github.com/relux-works/curator-rs/internal/devsub"
+	manifestpkg "github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/scopes"
 )
 
 // A one-way mutation of a declaration document is not the whole race. Every

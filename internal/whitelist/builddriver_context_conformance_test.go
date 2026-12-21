@@ -8,7 +8,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 // TestBuildRootExcludedFromAgentContextVector is the executable assertion for

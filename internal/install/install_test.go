@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/hookapproval"
-	manifestpkg "github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/runtimestore"
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/hookapproval"
+	manifestpkg "github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/runtimestore"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 type env struct {

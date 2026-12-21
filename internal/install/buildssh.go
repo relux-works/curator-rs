@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/buildrepo"
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/buildrepo"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 // The run-wide operator SSH selection an install accepts from the environment.

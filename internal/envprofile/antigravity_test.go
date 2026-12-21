@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextpkg"
-	"github.com/relux-works/haligward/internal/envfragment"
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/contextpkg"
+	"github.com/relux-works/curator-rs/internal/envfragment"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 func TestAntigravityManagedHomeLifecycle(t *testing.T) {

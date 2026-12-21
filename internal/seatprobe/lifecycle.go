@@ -23,7 +23,7 @@ type LifecycleStep struct {
 	Detail  string   `json:"detail,omitempty"`
 }
 
-// ProvisionOptions configures `haligward-seat create` (alias `provision`).
+// ProvisionOptions configures `curator-seat create` (alias `provision`).
 type ProvisionOptions struct {
 	Config             SeatConfig
 	Apply              bool
@@ -60,7 +60,7 @@ type ProvisionReport struct {
 }
 
 // Provision dry-runs (default) or idempotently applies unprivileged macOS seat
-// user creation, 0700 shifted home, root-owned .haligward-seat.json marker,
+// user creation, 0700 shifted home, root-owned .curator-seat.json marker,
 // IPC group membership, and automatic post-provision CheckIsolation.
 func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, error) {
 	if ctx == nil {
@@ -239,14 +239,14 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 
 	// --apply requires root privileges.
 	if euidFn() != 0 {
-		err := errors.New("seatprobe: create --apply requires root (run via sudo haligward-seat create ... --apply)")
+		err := errors.New("seatprobe: create --apply requires root (run via sudo curator-seat create ... --apply)")
 		rep.OK = false
 		rep.Error = err.Error()
 		return rep, err
 	}
 
 	// Safety guard: refuse to hijack an existing home directory belonging to a
-	// non-seat account (no valid matching .haligward-seat.json marker).
+	// non-seat account (no valid matching .curator-seat.json marker).
 	if acct.Exists {
 		if _, statErr := os.Stat(cfg.Home); statErr == nil {
 			if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
@@ -400,7 +400,7 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		return rep, err
 	}
 
-	// 5. Write Haligward seat marker (.haligward-seat.json, 0644, root-owned).
+	// 5. Write Curator seat marker (.curator-seat.json, 0644, root-owned).
 	marker := SeatMarker{
 		Version:   SeatMarkerSchemaVersion,
 		User:      cfg.User,
@@ -429,7 +429,7 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		}
 	}
 
-	// 6b. Stage shared binaries into /opt/haligward/bin (idempotent SHA-256 skip).
+	// 6b. Stage shared binaries into /opt/curator/bin (idempotent SHA-256 skip).
 	if !opts.SkipSyncBins {
 		syncRep, serr := SyncBins(SyncBinsOptions{
 			Harnesses:        cfg.Harnesses,
@@ -486,7 +486,7 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 	return rep, nil
 }
 
-// DestroyOptions configures `haligward-seat destroy`.
+// DestroyOptions configures `curator-seat destroy`.
 type DestroyOptions struct {
 	Config      SeatConfig
 	Apply       bool
@@ -512,7 +512,7 @@ type DestroyReport struct {
 	Error         string          `json:"error,omitempty"`
 }
 
-// Destroy dry-runs (default) or cleanly removes a Haligward-provisioned seat
+// Destroy dry-runs (default) or cleanly removes a Curator-provisioned seat
 // user and home directory ONLY after strict safety and marker guards pass.
 func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 	if ctx == nil {
@@ -578,7 +578,7 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 		return rep, nil
 	}
 
-	// HARD-REFUSE destroy --apply unless the Haligward seat marker is valid!
+	// HARD-REFUSE destroy --apply unless the Curator seat marker is valid!
 	if markerErr != nil {
 		rep.OK = false
 		rep.Error = markerErr.Error()
@@ -590,7 +590,7 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 		euidFn = os.Geteuid
 	}
 	if euidFn() != 0 {
-		err := errors.New("seatprobe: delete --apply requires root (run via sudo haligward-seat delete ... --apply)")
+		err := errors.New("seatprobe: delete --apply requires root (run via sudo curator-seat delete ... --apply)")
 		rep.OK = false
 		rep.Error = err.Error()
 		return rep, err
@@ -671,13 +671,13 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 
 func ensureRootOwnedDir(dir string, mode os.FileMode) error {
 	clean := filepath.Clean(dir)
-	if filepath.Dir(clean) == "/opt/haligward" {
-		if err := os.MkdirAll("/opt/haligward", 0o755); err != nil {
+	if filepath.Dir(clean) == "/opt/curator" {
+		if err := os.MkdirAll("/opt/curator", 0o755); err != nil {
 			return err
 		}
-		_ = os.Chmod("/opt/haligward", 0o755)
+		_ = os.Chmod("/opt/curator", 0o755)
 		if os.Geteuid() == 0 {
-			_ = os.Chown("/opt/haligward", 0, 0)
+			_ = os.Chown("/opt/curator", 0, 0)
 		}
 	}
 	if err := os.MkdirAll(clean, mode); err != nil {
@@ -743,7 +743,7 @@ func RenderProvisionReport(rep ProvisionReport) string {
 			mode = "APPLIED FAILED"
 		}
 	}
-	fmt.Fprintf(&b, "Haligward Seat Create: %s (user=%s home=%s group=%s)\n", mode, rep.User, rep.Home, rep.Group)
+	fmt.Fprintf(&b, "Curator Seat Create: %s (user=%s home=%s group=%s)\n", mode, rep.User, rep.Home, rep.Group)
 	for _, s := range rep.Steps {
 		if len(s.Command) > 0 {
 			fmt.Fprintf(&b, "  [%s] %s: %s\n", strings.ToUpper(s.Status), s.Name, strings.Join(s.Command, " "))
@@ -776,7 +776,7 @@ func RenderDestroyReport(rep DestroyReport) string {
 			mode = "DELETE REFUSED/FAILED"
 		}
 	}
-	fmt.Fprintf(&b, "Haligward Seat Delete: %s (user=%s home=%s marker_present=%v)\n", mode, rep.User, rep.Home, rep.MarkerPresent)
+	fmt.Fprintf(&b, "Curator Seat Delete: %s (user=%s home=%s marker_present=%v)\n", mode, rep.User, rep.Home, rep.MarkerPresent)
 	if !rep.MarkerPresent && rep.MarkerError != "" {
 		fmt.Fprintf(&b, "  [GUARD] %s (delete --apply will HARD-REFUSE until a valid marker exists)\n", rep.MarkerError)
 	}

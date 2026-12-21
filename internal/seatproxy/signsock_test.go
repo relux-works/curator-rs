@@ -181,7 +181,7 @@ func TestSignSockRealSSHKeygenAndGitCommitSWithZeroPrivateKeysInSeat(t *testing.
 	// Host-only directory holds the real private signing key (NEVER inside seatDir!).
 	hostDir := t.TempDir()
 	keyPath := filepath.Join(hostDir, "host_git_signing_ed25519")
-	kg := exec.Command("ssh-keygen", "-t", "ed25519", "-N", "", "-C", "seat-test@haligward.local", "-f", keyPath)
+	kg := exec.Command("ssh-keygen", "-t", "ed25519", "-N", "", "-C", "seat-test@curator.local", "-f", keyPath)
 	if out, err := kg.CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen generate failed: %v\n%s", err, string(out))
 	}
@@ -218,7 +218,7 @@ func TestSignSockRealSSHKeygenAndGitCommitSWithZeroPrivateKeysInSeat(t *testing.
 		t.Fatal(err)
 	}
 	allowedSigners := filepath.Join(seatDir, "allowed_signers")
-	if err := os.WriteFile(allowedSigners, []byte("seat-test@haligward.local "+signer.AuthorizedKeyLine()+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(allowedSigners, []byte("seat-test@curator.local "+signer.AuthorizedKeyLine()+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -238,7 +238,7 @@ func TestSignSockRealSSHKeygenAndGitCommitSWithZeroPrivateKeysInSeat(t *testing.
 	if out, err := signCmd.CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen -Y sign -n git failed: %v\n%s", err, string(out))
 	}
-	verCmd := exec.Command("ssh-keygen", "-Y", "verify", "-f", allowedSigners, "-I", "seat-test@haligward.local", "-n", "git", "-s", msgFile+".sig")
+	verCmd := exec.Command("ssh-keygen", "-Y", "verify", "-f", allowedSigners, "-I", "seat-test@curator.local", "-n", "git", "-s", msgFile+".sig")
 	verCmd.Stdin = strings.NewReader("signed-over-sign-sock\n")
 	if out, err := verCmd.CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen -Y verify failed: %v\n%s", err, string(out))
@@ -269,7 +269,7 @@ func TestSignSockRealSSHKeygenAndGitCommitSWithZeroPrivateKeysInSeat(t *testing.
 	}
 	runGit("init", "-b", "main")
 	runGit("config", "user.name", "Haligward Test Seat")
-	runGit("config", "user.email", "seat-test@haligward.local")
+	runGit("config", "user.email", "seat-test@curator.local")
 	runGit("config", "gpg.format", "ssh")
 	runGit("config", "user.signingkey", pubPath)
 	runGit("config", "commit.gpgsign", "true")

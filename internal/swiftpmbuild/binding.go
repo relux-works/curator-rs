@@ -4,10 +4,10 @@ import (
 	"context"
 	"sort"
 
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/closuregraph"
-	"github.com/relux-works/haligward/internal/swiftpminterop"
-	"github.com/relux-works/haligward/internal/swiftpmsource"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/swiftpminterop"
+	"github.com/relux-works/curator-rs/internal/swiftpmsource"
 )
 
 // bindingIndex is the resolved projection of one accepted C4 binding overlay.

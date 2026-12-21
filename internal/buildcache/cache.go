@@ -15,8 +15,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/closureexec"
 )
 
 const (

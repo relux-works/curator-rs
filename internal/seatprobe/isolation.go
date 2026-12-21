@@ -34,7 +34,7 @@ func wrapIsolationShell(shCmd string, args ...string) (string, []string) {
 const (
 	ExecModeSudo   = "sudo"
 	ExecModeAsUser = "asuser"
-	safeSeatPATH   = "/opt/haligward/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	safeSeatPATH   = "/opt/curator/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	// neutralSeatExecDir is a world-traversable starting working directory for
 	// seat sudo/launchctl subprocesses so /bin/sh never prints
 	// "shell-init: error retrieving current directory: getcwd: Permission denied"

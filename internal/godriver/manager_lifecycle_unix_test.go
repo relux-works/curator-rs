@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/processcontext"
+	"github.com/relux-works/curator-rs/internal/processcontext"
 	"golang.org/x/sys/unix"
 )
 

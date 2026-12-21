@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/opaquescan"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/opaquescan"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 func writeFrozenTestFiles(t *testing.T, root string, files map[string][]byte) {

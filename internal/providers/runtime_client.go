@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/capabilitydrift"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/launchspec"
+	"github.com/relux-works/curator-rs/internal/capabilitydrift"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/launchspec"
 )
 
 // LaunchCompileRequest is the closed JSON stdin payload for

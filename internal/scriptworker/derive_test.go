@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/godriver"
-	"github.com/relux-works/haligward/internal/scriptpolicy"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/scriptpolicy"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 func runDerivedSession(t *testing.T, fixture *launchFixture) (Result, stubReport) {

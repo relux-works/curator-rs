@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
-// VerifySeatOptions configures extended `haligward-seat verify [--live-smoke]`.
+// VerifySeatOptions configures extended `curator-seat verify [--live-smoke]`.
 type VerifySeatOptions struct {
 	Seat               string
 	ConfigPath         string

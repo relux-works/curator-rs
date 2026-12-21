@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 type graphBuild struct {

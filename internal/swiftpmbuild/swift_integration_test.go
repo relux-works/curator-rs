@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/swiftpminterop"
+	"github.com/relux-works/curator-rs/internal/swiftpminterop"
 )
 
 // One real tool vector keeps the planned command honest. The adapter tests own

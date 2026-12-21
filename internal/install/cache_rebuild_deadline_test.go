@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/buildcache"
 )
 
 // cacheRebuildWatchdog bounds the production install entry below. The

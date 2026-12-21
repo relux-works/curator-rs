@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 const (
@@ -360,7 +360,7 @@ func (b *Broker) warnNonSecret(format string, args ...any) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_, _ = fmt.Fprintf(b.cfg.WarningSink, "[haligward-proxy] WARN: "+format+"\n", args...)
+	_, _ = fmt.Fprintf(b.cfg.WarningSink, "[curator-proxy] WARN: "+format+"\n", args...)
 }
 
 // bufferReplayableBody snapshots small known-length request bodies (<= 1 MiB)

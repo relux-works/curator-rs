@@ -5,7 +5,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/relux-works/haligward/internal/harnessboundary"
+	"github.com/relux-works/curator-rs/internal/harnessboundary"
 )
 
 func main() {

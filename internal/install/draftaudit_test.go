@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/hashing"
 )
 
 // strictLocalProject resolves one local draft package and returns the

@@ -3,7 +3,7 @@
 package snapshot
 
 import (
-	"github.com/relux-works/haligward/internal/staging"
+	"github.com/relux-works/curator-rs/internal/staging"
 )
 
 // captureFileToken pins the physical identity of one admitted file at

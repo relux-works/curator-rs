@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 func releaseForRepair(t *testing.T, f fixture) {

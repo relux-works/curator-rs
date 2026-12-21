@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 var topKeys = map[string]bool{

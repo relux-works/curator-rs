@@ -49,7 +49,7 @@ if [ "$CONTROL" = unserved ]; then
   grep -v /internal/install "$2/plan-served.txt" >remaining.txt
   mv remaining.txt "$2/plan-served.txt"
 fi
-echo github.com/relux-works/haligward/other >>"$2/plan-served.txt"
+echo github.com/relux-works/curator-rs/other >>"$2/plan-served.txt"
 for plan in deferred excluded assert; do : >"$2/plan-$plan.txt"; done
 `)
 			write("fake-go", `#!/usr/bin/env bash
@@ -70,7 +70,7 @@ test)
   for p in $(cat packages.txt); do
     for arg in "$@"; do [ "$arg" != "$p" ] || exit 33; done
   done
-  printf '%s\n' '{"Action":"pass","Package":"github.com/relux-works/haligward/other","Test":"TestOther"}' '{"Action":"pass","Package":"github.com/relux-works/haligward/other","Elapsed":1}'
+  printf '%s\n' '{"Action":"pass","Package":"github.com/relux-works/curator-rs/other","Test":"TestOther"}' '{"Action":"pass","Package":"github.com/relux-works/curator-rs/other","Elapsed":1}'
   ;;
 *) exit 42 ;;
 esac

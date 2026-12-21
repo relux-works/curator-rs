@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/protocoljson"
+	"github.com/relux-works/curator-rs/internal/protocoljson"
 )
 
 // MetadataView distinguishes the selection-neutral and exact active derivations.

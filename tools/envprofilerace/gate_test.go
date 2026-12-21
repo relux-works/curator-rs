@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/curatormutations"
+	"github.com/relux-works/curator-rs/internal/curatormutations"
 )
 
 // The real shell entry point must consume the verified union, avoid rerunning
@@ -49,7 +49,7 @@ func TestGateUsesVerifiedShardUnion(t *testing.T) {
 			write(".github/ci/suite-plan.sh", `#!/usr/bin/env bash
 set -eu
 mkdir -p "$2"
-printf '%s\n' github.com/relux-works/haligward/internal/envprofile github.com/relux-works/haligward/other >"$2/plan-served.txt"
+printf '%s\n' github.com/relux-works/curator-rs/internal/envprofile github.com/relux-works/curator-rs/other >"$2/plan-served.txt"
 for plan in deferred excluded assert; do : >"$2/plan-$plan.txt"; done
 `)
 			var stream strings.Builder
@@ -96,12 +96,12 @@ run)
   ;;
 test)
   for arg in "$@"; do
-    if [ "$arg" = github.com/relux-works/haligward/internal/envprofile ]; then
+    if [ "$arg" = github.com/relux-works/curator-rs/internal/envprofile ]; then
       echo 'envprofile must not run again after a verified union' >&2
       exit 33
     fi
   done
-  printf '%s\n' '{"Action":"pass","Package":"github.com/relux-works/haligward/other","Test":"TestOther"}' '{"Action":"pass","Package":"github.com/relux-works/haligward/other","Elapsed":1}'
+  printf '%s\n' '{"Action":"pass","Package":"github.com/relux-works/curator-rs/other","Test":"TestOther"}' '{"Action":"pass","Package":"github.com/relux-works/curator-rs/other","Elapsed":1}'
   ;;
 *) exit 42 ;;
 esac

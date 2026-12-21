@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 )
 
 // ShortTempDir keeps Windows Git cache fixtures inside the qualified metadata

@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/buildcache"
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/buildcache"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/identifiers"
 )
 
 // TargetKind distinguishes copied script runtimes from immutable compiled

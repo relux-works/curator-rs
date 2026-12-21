@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/hookapproval"
+	"github.com/relux-works/curator-rs/internal/hookapproval"
 )
 
 var hookFilenames = map[string]string{

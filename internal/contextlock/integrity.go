@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/relux-works/haligward/internal/skillintegrity"
-	"github.com/relux-works/haligward/internal/startupverification"
+	"github.com/relux-works/curator-rs/internal/skillintegrity"
+	"github.com/relux-works/curator-rs/internal/startupverification"
 )
 
 // SkillIntegritySchemaVersion extends lock4 without adopting lock5 skill plans.

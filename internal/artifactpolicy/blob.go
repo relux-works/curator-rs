@@ -1,7 +1,7 @@
 package artifactpolicy
 
 import (
-	"github.com/relux-works/haligward/internal/privatedir"
+	"github.com/relux-works/curator-rs/internal/privatedir"
 
 	"context"
 	"crypto/sha256"

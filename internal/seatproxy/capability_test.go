@@ -347,7 +347,7 @@ func TestPolicyConfigLoadsCapabilityRulesFrom0600Files(t *testing.T) {
 	}
 	polPath := filepath.Join(dir, "policy.json")
 	polJSON := `{
-  "version": "haligward-proxy-policy/v1",
+  "version": "curator-proxy-policy/v1",
   "seat_id": "hw-demo",
   "github": {
     "repos": ["org-alpha/repo-one"],
@@ -381,7 +381,7 @@ func TestGitLabScopedTokenSourceCreateAndRevoke(t *testing.T) {
 	src, err := NewGitLabScopedTokenSource(GitLabScopedTokenConfig{
 		Host:      "gitlab.example.test",
 		Repo:      "group-a/proj-1",
-		TokenName: "haligward-seat-alpha",
+		TokenName: "curator-seat-alpha",
 		Scope:     "read_repository,read_api",
 		Role:      "reporter",
 		Run: func(ctx context.Context, binary string, args ...string) (string, string, error) {

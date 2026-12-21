@@ -43,7 +43,7 @@ var (
 // $3=max_file_size_mb, $4..=target argv) are lowered on soft first then hard
 // (after SysProcAttr.Credential has already dropped privileges to the seat UID)
 // so limits are irreversible and inherited across exec into taskpolicy, nice,
-// sandbox-exec, haligward-sanctuary, and all seat descendants.
+// sandbox-exec, curator-host, and all seat descendants.
 //
 // macOS /bin/sh (GNU bash 3.2) interprets `ulimit -f` in 1024-byte blocks even
 // in sh mode, while dash/zsh use POSIX 512-byte blocks; inspecting BASH_VERSION
@@ -51,7 +51,7 @@ var (
 const rlimitExecScript = `if [ -n "${BASH_VERSION:-}" ]; then f=$(($3 * 1024)); else f=$(($3 * 2048)); fi; ulimit -S -u "$1" && ulimit -H -u "$1" && ulimit -S -n "$2" && ulimit -H -n "$2" && ulimit -S -f "$f" && ulimit -H -f "$f" && shift 3 && exec "$@"`
 
 // SeatResourcePolicy declares optional per-seat kernel resource limits stored
-// in `/opt/haligward/etc/seats/<seat>.json`. Pointer fields distinguish
+// in `/opt/curator/etc/seats/<seat>.json`. Pointer fields distinguish
 // omitted keys (which inherit safe macOS defaults) from explicit zero or
 // out-of-range values (which fail closed during validation).
 type SeatResourcePolicy struct {
@@ -133,7 +133,7 @@ func ValidateResourcePolicy(p *SeatResourcePolicy) (ResolvedResourcePolicy, erro
 	return resolved, nil
 }
 
-// Summary formats a concise human-readable line for `haligward-seat up --dry-run`.
+// Summary formats a concise human-readable line for `curator-seat up --dry-run`.
 func (rp ResolvedResourcePolicy) Summary() string {
 	return fmt.Sprintf(
 		"qos=%s nice=%d max_procs=%d max_open_files=%d max_file_size_mb=%d",
@@ -165,7 +165,7 @@ func checkResourcePolicyBinaries(rp ResolvedResourcePolicy) error {
 func wrapWithResourcePolicy(spec ExecSpec, rp ResolvedResourcePolicy) ExecSpec {
 	args := make([]string, 0, len(spec.Args)+12)
 	args = append(args,
-		"-c", rlimitExecScript, "haligward-seat-rlimit",
+		"-c", rlimitExecScript, "curator-seat-rlimit",
 		strconv.Itoa(rp.MaxProcs),
 		strconv.Itoa(rp.MaxOpenFiles),
 		strconv.Itoa(rp.MaxFileSizeMB),

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 // SyncAuthOptions configures experimental operator-to-seat auth file syncing
@@ -111,7 +111,7 @@ func SyncAuth(opts SyncAuthOptions) (SyncAuthReport, error) {
 
 	if opts.Apply {
 		if euidFn() != 0 {
-			return SyncAuthReport{}, errors.New("seatprobe: sync-auth --apply requires root (run via sudo haligward-seat sync-auth ... --apply)")
+			return SyncAuthReport{}, errors.New("seatprobe: sync-auth --apply requires root (run via sudo curator-seat sync-auth ... --apply)")
 		}
 		if !acct.Exists {
 			return SyncAuthReport{}, seatUserNotFoundError(opts.User, opts.ConfigPath)
@@ -161,10 +161,10 @@ func syncAuthForTarget(
 		Name:  t.Name,
 		EnvID: t.EnvID,
 	}
-	isoHome := filepath.Join(seatHome, ".haligward-seat", t.Name)
+	isoHome := filepath.Join(seatHome, ".curator-seat", t.Name)
 	appDataDir := ""
 	if t.AppDataEnvVar != "" {
-		appDataDir = filepath.Join(seatHome, ".haligward-seat", t.Name+"-app-data")
+		appDataDir = filepath.Join(seatHome, ".curator-seat", t.Name+"-app-data")
 	}
 
 	// Token-based sync path (explicit 0600 file or env var; zero Keychain access).
@@ -223,7 +223,7 @@ func syncAuthForTarget(
 		res.Detail = firstErr
 	case anyMissingRequired:
 		res.Status = "missing_source"
-		res.Detail = "operator credential file absent; authenticate in operator session first or run haligward-seat login"
+		res.Detail = "operator credential file absent; authenticate in operator session first or run curator-seat login"
 	case anySynced:
 		res.Status = "synced"
 		res.Detail = "copied standalone 0600 seat-owned auth file(s)"
@@ -587,7 +587,7 @@ func RenderSyncAuthReport(rep SyncAuthReport) string {
 			mode = "APPLIED FAILED"
 		}
 	}
-	fmt.Fprintf(&b, "Haligward Seat Sync-Auth (EXPERIMENTAL): %s (user=%s seat_home=%s)\n", mode, rep.User, rep.SeatHome)
+	fmt.Fprintf(&b, "Curator Seat Sync-Auth (EXPERIMENTAL): %s (user=%s seat_home=%s)\n", mode, rep.User, rep.SeatHome)
 	for _, h := range rep.Harnesses {
 		fmt.Fprintf(&b, "  [%s] %s: %s\n", strings.ToUpper(h.Status), h.Name, h.Detail)
 		for _, f := range h.Files {

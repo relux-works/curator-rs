@@ -1,14 +1,14 @@
-# Haligward CLI reference
+# Curator CLI reference
 
-Use `haligward --help` for the installed command set and
-`haligward-configurator q 'schema()'` for machine operations.
+Use `curator --help` for the installed command set and
+`curator-configurator q 'schema()'` for machine operations.
 
 ## Runtime models
 
 ```sh
-haligward q 'runtimes()'
-haligward-configurator runtime add-model <harness> <id> [--tiers LIST] [--efforts LIST | --reasoning LIST] [--recommended WORD] [--context-window N] [--vendor NAME] [--notes TEXT] [--dry-run] [--json | --format compact|json]
-haligward-configurator runtime remove-model <harness> <id> [--vendor NAME] --confirm [--dry-run] [--json | --format compact|json]
+curator q 'runtimes()'
+curator-configurator runtime add-model <harness> <id> [--tiers LIST] [--efforts LIST | --reasoning LIST] [--recommended WORD] [--context-window N] [--vendor NAME] [--notes TEXT] [--dry-run] [--json | --format compact|json]
+curator-configurator runtime remove-model <harness> <id> [--vendor NAME] --confirm [--dry-run] [--json | --format compact|json]
 ```
 
 Lists use commas without empty entries. For a new Codex or Claude model,
@@ -21,14 +21,14 @@ A value such as `--notes "--dry-run"` is literal. Supply a separate
 The same operations accept typed arrays through the query API.
 
 ```sh
-haligward-configurator m 'add_runtime_model(codex,example-model,tiers=[fast],efforts=[low,high],recommended=high) { catalog_toml }' --dry-run
-haligward-configurator m 'remove_runtime_model(codex,example-model)' --confirm
+curator-configurator m 'add_runtime_model(codex,example-model,tiers=[fast],efforts=[low,high],recommended=high) { catalog_toml }' --dry-run
+curator-configurator m 'remove_runtime_model(codex,example-model)' --confirm
 ```
 
 Only previews expose `catalog_toml`. Removing a model requires confirmation
 even in a preview. Keep runtime provider and security posture changes in
 separate batches. See [catalog validation and recovery](environment-config.md#model-catalog).
-For a saved seat, `haligward run codex --seat example --reasoning none`
+For a saved seat, `curator run codex --seat example --reasoning none`
 clears the saved effort for the launch.
 
 ## Historical command reference
@@ -38,13 +38,13 @@ formats. Refer to installed help for Rust command and flag availability.
 
 ## Shared flags
 
-Haligward flags use consistent names and behavior across command groups.
+Curator flags use consistent names and behavior across command groups.
 
 For every built-in command (including nested verbs), `-h` or `--help` anywhere
 before `--` prints dedicated command help and exits 0 without modifying files or
-loading machine configuration. `haligward help <command>` prints the same help.
-For example, `haligward init -h` and `haligward help env config set` are read-only.
-Arguments after `--` are operands; `haligward run codex -- -h` forwards the literal
+loading machine configuration. `curator help <command>` prints the same help.
+For example, `curator init -h` and `curator help env config set` are read-only.
+Arguments after `--` are operands; `curator run codex -- -h` forwards the literal
 `-h` to the run provider.
 
 - `--all`: operate on all configured projects.
@@ -61,10 +61,10 @@ Arguments after `--` are operands; `haligward run codex -- -h` forwards the lite
 
 ## Environment profiles
 
-### haligward profile update
+### curator profile update
 
 ```bash
-haligward profile update [<name>|--all] [--revision <ref>|--tag <tag>|--range <range>] [--takeover] [--confirm-system-delta]
+curator profile update [<name>|--all] [--revision <ref>|--tag <tag>|--range <range>] [--takeover] [--confirm-system-delta]
 ```
 
 Without a requirement flag, re-resolve the declared requirements of the named
@@ -103,14 +103,14 @@ stored requirement and homes unchanged, even if the flag uses another form.
 
 <a id="bootstrap"></a>
 
-### haligward bootstrap
+### curator bootstrap
 
-`haligward bootstrap` creates machine configuration and default directories.
+`curator bootstrap` creates machine configuration and default directories.
 
 Synopsis:
 
 ```bash
-haligward bootstrap [flags]
+curator bootstrap [flags]
 ```
 
 Flags:
@@ -125,37 +125,37 @@ Flags:
 Run bootstrap to create missing machine configuration:
 
 ```bash
-haligward bootstrap --if-missing --non-interactive --skills-root "$HOME/skills"
+curator bootstrap --if-missing --non-interactive --skills-root "$HOME/skills"
 ```
 
-The command initializes `$HOME/.haligward/config.json` without overwriting existing files. `--non-interactive` requires `--skills-root`; without it bootstrap exits 2 (`bootstrap requires --skills-root`).
+The command initializes `$HOME/.curator/config.json` without overwriting existing files. `--non-interactive` requires `--skills-root`; without it bootstrap exits 2 (`bootstrap requires --skills-root`).
 
-### haligward init
+### curator init
 
-`haligward init` initializes project declarative files in the specified directory.
+`curator init` initializes project declarative files in the specified directory.
 
 Synopsis:
 
 ```bash
-haligward init [path]
+curator init [path]
 ```
 
 Run init in the current directory:
 
 ```bash
-haligward init .
+curator init .
 ```
 
 The command creates `Skillfile.json` and appends managed entries to `.gitignore`.
 
-### haligward add
+### curator add
 
-`haligward add` adds or replaces a skill declaration, then installs the skill package.
+`curator add` adds or replaces a skill declaration, then installs the skill package.
 
 Synopsis:
 
 ```bash
-haligward add <name> [options]
+curator add <name> [options]
 ```
 
 Flags:
@@ -170,19 +170,19 @@ Flags:
 Add a skill package from a git clone URL:
 
 ```bash
-haligward add helper --git https://github.com/example/helper.git --tag v1.0.0
+curator add helper --git https://github.com/example/helper.git --tag v1.0.0
 ```
 
 The command updates `Skillfile.json` and installs the skill package into `.agents/skills/`.
 
-### haligward remove
+### curator remove
 
-`haligward remove` removes a skill declaration from the project.
+`curator remove` removes a skill declaration from the project.
 
 Synopsis:
 
 ```bash
-haligward remove <name> [path]
+curator remove <name> [path]
 ```
 
 Flags:
@@ -192,14 +192,14 @@ Flags:
 Remove a declared skill:
 
 ```bash
-haligward remove helper
+curator remove helper
 ```
 
 The command updates `Skillfile.json` and removes the installed skill directory.
 
-### haligward install
+### curator install
 
-`haligward install` applies `Skillfile.json` and materializes project dependencies.
+`curator install` applies `Skillfile.json` and materializes project dependencies.
 
 A non-git product folder containing nested repositories is also a supported
 project root. Install materializes its declared skills and prints a notice that
@@ -212,7 +212,7 @@ source bindings live under the manager home's `source-bindings/` directory.
 Synopsis:
 
 ```bash
-haligward install [path] [flags]
+curator install [path] [flags]
 ```
 
 Flags:
@@ -230,7 +230,7 @@ Flags:
 Run install in dry-run mode:
 
 ```bash
-haligward install --dry-run
+curator install --dry-run
 ```
 
 The command prints planned installation steps without modifying disk files.
@@ -240,32 +240,32 @@ repairs drifted bytes from the lock without touching the lock itself;
 see [Skillfile schema 2 project sources](#skillfile-schema-2-project-sources).
 Run `install -h` for the workflow summary.
 
-### haligward update
+### curator update
 
-`haligward update` fetches all source repositories under `skills_root`.
+`curator update` fetches all source repositories under `skills_root`.
 
 Synopsis:
 
 ```bash
-haligward update
+curator update
 ```
 
 Run update across source repositories:
 
 ```bash
-haligward update
+curator update
 ```
 
 The command refreshes git repositories stored in the manager source root.
 
-### haligward upgrade
+### curator upgrade
 
-`haligward upgrade` fetches the selected dependency closure and installs updated skill packages.
+`curator upgrade` fetches the selected dependency closure and installs updated skill packages.
 
 Synopsis:
 
 ```bash
-haligward upgrade [path] [flags]
+curator upgrade [path] [flags]
 ```
 
 Flags:
@@ -283,13 +283,13 @@ Flags:
 Upgrade project dependencies:
 
 ```bash
-haligward upgrade .
+curator upgrade .
 ```
 
 For schema-2 projects, upgrade consumes the committed lock without resolving
 tags or branches again. It re-materializes missing snapshots from their
 declared source at the locked revision and leaves the lock unchanged. Use
-`haligward project refresh` to explicitly resolve refs and replace the lock.
+`curator project refresh` to explicitly resolve refs and replace the lock.
 
 #### Refreshing existing source checkouts
 
@@ -356,18 +356,18 @@ Refusals, each made before anything is fetched unless noted:
   the origin to it. A redirected clone is removed; the refs a redirected
   fetch already wrote stay in the checkout, and the resolution stops.
 
-`haligward update` and `haligward global update` are not closure fetches: they
+`curator update` and `curator global update` are not closure fetches: they
 still refresh every repository under the source root through its stored
 remotes.
 
-### haligward status
+### curator status
 
-`haligward status` displays manifest, installed, and compiled command states.
+`curator status` displays manifest, installed, and compiled command states.
 
 Synopsis:
 
 ```bash
-haligward status [path] [flags]
+curator status [path] [flags]
 ```
 
 Flags:
@@ -380,7 +380,7 @@ Flags:
 Check project status in JSON format:
 
 ```bash
-haligward status --json
+curator status --json
 ```
 
 The command prints status diagnostics for declared skills and compiled commands.
@@ -390,12 +390,12 @@ frozen lock only — it never rescans collections, advances branches, or
 replaces a local snapshot; see [Skillfile schema 2 project sources](#skillfile-schema-2-project-sources).
 Run `status -h` for the workflow summary.
 
-`haligward status` also reports the shell-hook trust posture (Manager profile
+`curator status` also reports the shell-hook trust posture (Manager profile
 §8.6): one `shell-hook-trust:` row per known project env file — every
 recorded path plus the `.agents/env.sh` / `.agents/env.ps1` of the reported
 projects — with its trust state (`approved`, `shell_hook_env_unapproved`, or
 `shell_hook_env_changed`), the absolute path, and, for recorded files, the
-recorded `approved_by` value. Untrusted rows name the `haligward hook approve`
+recorded `approved_by` value. Untrusted rows name the `curator hook approve`
 command that records the current bytes. A recorded file whose bytes are
 missing or unreadable keeps its row with an explicit `file is missing` /
 `file is unreadable` qualifier (no digest comparison is claimed), and
@@ -404,14 +404,14 @@ unapproved file whose bytes read is a warning row and never fails the
 check. The `--json` document carries the same rows under `shell_hook_trust`
 (with the `file` qualifier where it applies) and any approval-state warnings
 (malformed lines, unreadable state) under `shell_hook_trust_warnings`.
-`haligward env status` reports the same posture rows with the same `--check`
+`curator env status` reports the same posture rows with the same `--check`
 semantics.
 For the profile × environment home rows, only profiles that are current in
 some reported scope decide the `--check` exit code; rows of other installed
 profiles (for example `home unprovisioned` on a profile never used) are
 printed as informational.
 
-Both `haligward status` and `haligward env status` also report one registry page
+Both `curator status` and `curator env status` also report one registry page
 boundary row per enabled registry with pinned keys. Each row names the
 registry URL, the persisted high-water version and `log_size` when present,
 and whether the stored page-boundary posture is verified. The rows appear
@@ -420,7 +420,7 @@ First use with no high-water is informational and passes `--check`. An
 unreadable or missing-after-use rollback state is reported as unavailable and
 fails `--check`; status reads do not create or repair that state.
 
-`haligward status --attest` validates the signed `boundary` on every fetched
+`curator status --attest` validates the signed `boundary` on every fetched
 records page before using its records. A rejected page leaves that registry
 unknown for the attestation and prints the `registry_page_boundary_*`
 diagnostic with the registry URL in the result detail. The read-only command
@@ -443,20 +443,20 @@ or whose link target cannot be read is reported as
 leaves the entry untouched. A proven absent or replaced passthrough entry
 remains `environment_passthrough_detached`.
 
-### haligward list
+### curator list
 
-`haligward list` lists configured projects and declared skills.
+`curator list` lists configured projects and declared skills.
 
 Synopsis:
 
 ```bash
-haligward list
+curator list
 ```
 
 List configured projects and declared skills:
 
 ```bash
-haligward list
+curator list
 ```
 
 The command displays project skills and their configured source revisions across all configured projects.
@@ -471,14 +471,14 @@ and per-item admission. See [project admission](project-admission.md) for exact
 commands, request grammar, preview output, platform bounds and unsupported
 surfaces. These controls perform no composition or provider launch.
 
-### haligward project add
+### curator project add
 
-`haligward project add` registers a new project alias and path in the machine configuration and initializes `Skillfile.json` and `.gitignore`.
+`curator project add` registers a new project alias and path in the machine configuration and initializes `Skillfile.json` and `.gitignore`.
 
 Synopsis:
 
 ```bash
-haligward project add <alias> <path> [flags]
+curator project add <alias> <path> [flags]
 ```
 
 Flags:
@@ -488,25 +488,25 @@ Flags:
 Add a new project mapping:
 
 ```bash
-haligward project add myproject ./myproject --agents codex_cli
+curator project add myproject ./myproject --agents codex_cli
 ```
 
 The command registers the project mapping and creates the initial project manifest and `.gitignore` file.
 
-### haligward project resolve
+### curator project resolve
 
-`haligward project resolve` resolves transitive dependencies for a project closure.
+`curator project resolve` resolves transitive dependencies for a project closure.
 
 Synopsis:
 
 ```bash
-haligward project resolve [path]
+curator project resolve [path]
 ```
 
 Resolve project dependencies:
 
 ```bash
-haligward project resolve .
+curator project resolve .
 ```
 
 Schema-2 projects use the committed `Skillfile.lock.json` described below.
@@ -522,13 +522,13 @@ bindings transactionally after every gate succeeds.
 Commit `Skillfile.lock.json` with `Skillfile.json`, like
 `package-lock.json`. The lock contains portable package identities; the
 machine-local source bindings stay outside the project.
-`haligward project resolve -h` prints the workflow. Schema 1 keeps its
+`curator project resolve -h` prints the workflow. Schema 1 keeps its
 exact meaning; no on-disk migration is implicit. The bare word `help` is
 never a help flag: it resolves as a project alias or path.
 
-### haligward project refresh
+### curator project refresh
 
-`haligward project refresh` re-runs the explicit attempt for a project
+`curator project refresh` re-runs the explicit attempt for a project
 closure: refs are resolved anew, local bytes and collection membership
 are re-frozen, and the lock plus machine bindings are replaced
 atomically only after every gate succeeds. Failure preserves prior
@@ -538,19 +538,19 @@ resolve`.
 Synopsis:
 
 ```bash
-haligward project refresh [path]
+curator project refresh [path]
 ```
 
 Refresh a schema-2 lock after editing sources or after upstream refs moved:
 
 ```bash
-haligward project refresh .
-haligward install .
+curator project refresh .
+curator install .
 ```
 
-Refresh alone changes nothing live: run `haligward install` afterwards to
+Refresh alone changes nothing live: run `curator install` afterwards to
 materialize the refreshed lock. Launch and status never refresh on
-their own. Run `haligward project refresh -h` for the workflow.
+their own. Run `curator project refresh -h` for the workflow.
 
 ## Skillfile schema 2 project sources
 
@@ -568,11 +568,11 @@ continue only when package identity and `content_sha256` match the lock, do
 not resolve a tag or branch again, and leave the lock bytes unchanged.
 
 ```bash
-haligward project resolve .   # freeze declared sources into Skillfile.lock.json
-haligward install .           # materialize the locked snapshot (repairs drift)
-haligward status .            # compare installed state against the lock (--check, --json)
-haligward project refresh .   # re-resolve refs, bytes, and membership explicitly
-haligward install .           # install the refreshed lock (refresh alone changes nothing live)
+curator project resolve .   # freeze declared sources into Skillfile.lock.json
+curator install .           # materialize the locked snapshot (repairs drift)
+curator status .            # compare installed state against the lock (--check, --json)
+curator project refresh .   # re-resolve refs, bytes, and membership explicitly
+curator install .           # install the refreshed lock (refresh alone changes nothing live)
 ```
 
 Launch and status never rescan collections, advance branches, or
@@ -720,7 +720,7 @@ every other ambient name — `GIT_SSH`/`GIT_SSH_COMMAND`,
 `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH`, every other `GIT_*` override, and
 the proxy environment — is dropped by construction and cannot redirect
 or hijack the clone, so this source acquisition path does not honour proxy
-environment. SSH runs a Haligward command with an empty ssh config
+environment. SSH runs a Curator command with an empty ssh config
 (`-F` an empty file, `BatchMode`, `StrictHostKeyChecking=yes`,
 `ProxyCommand=none`, `ProxyJump=none`, forwarding disabled, host-key
 validation never disabled): host aliases, `ProxyCommand`, `IdentityFile`
@@ -745,14 +745,14 @@ requires explicit refresh. Normal nested packages need no list.
 
 ## Skill package validation
 
-### haligward skill check
+### curator skill check
 
-`haligward skill check` validates a skill package directory against schema specifications.
+`curator skill check` validates a skill package directory against schema specifications.
 
 Synopsis:
 
 ```bash
-haligward skill check <dir> [flags]
+curator skill check <dir> [flags]
 ```
 
 Flags:
@@ -763,7 +763,7 @@ Flags:
 Validate a local skill package directory:
 
 ```bash
-haligward skill check ./my-skill --json
+curator skill check ./my-skill --json
 ```
 
 The command verifies manifest schema conformance and prints validation errors.
@@ -772,31 +772,31 @@ The command verifies manifest schema conformance and prints validation errors.
 
 Global commands manage machine-wide skill installations shared across projects.
 
-### haligward global init
+### curator global init
 
 Synopsis:
 
 ```bash
-haligward global init
+curator global init
 ```
 
-Prerequisite: `haligward bootstrap --skills-root <dir>` (see [haligward bootstrap](#bootstrap)). Every `global`, `profile`, and `env` subcommand needs the global config that bootstrap writes; on a clean home they exit 1 with `global config not found: <path>` followed by the hint to run bootstrap first. Group-level help (`haligward global --help`, `haligward profile --help`, `haligward env --help`, or `<group> help`) works without config. Subcommand flag help (for example `haligward env resolve --help`) requires config and retains its flag usage and exit code 2.
+Prerequisite: `curator bootstrap --skills-root <dir>` (see [curator bootstrap](#bootstrap)). Every `global`, `profile`, and `env` subcommand needs the global config that bootstrap writes; on a clean home they exit 1 with `global config not found: <path>` followed by the hint to run bootstrap first. Group-level help (`curator global --help`, `curator profile --help`, `curator env --help`, or `<group> help`) works without config. Subcommand flag help (for example `curator env resolve --help`) requires config and retains its flag usage and exit code 2.
 
 Initialize the global Skillfile after bootstrap:
 
 ```bash
-haligward bootstrap --skills-root "$HOME/skills"
-haligward global init
+curator bootstrap --skills-root "$HOME/skills"
+curator global init
 ```
 
-The command creates the global Skillfile under the Haligward home directory.
+The command creates the global Skillfile under the Curator home directory.
 
-### haligward global add
+### curator global add
 
 Synopsis:
 
 ```bash
-haligward global add <name> [options]
+curator global add <name> [options]
 ```
 
 Options:
@@ -810,49 +810,49 @@ Options:
 Add a global skill declaration:
 
 ```bash
-haligward global add helper --git https://github.com/example/helper.git
+curator global add helper --git https://github.com/example/helper.git
 ```
 
 The command records the declaration in global configuration and installs the skill.
 
-### haligward global remove
+### curator global remove
 
 Synopsis:
 
 ```bash
-haligward global remove <name>
+curator global remove <name>
 ```
 
 Remove a global skill declaration:
 
 ```bash
-haligward global remove helper
+curator global remove helper
 ```
 
 The command removes the global skill declaration and deletes installed files.
 
-### haligward global list
+### curator global list
 
 Synopsis:
 
 ```bash
-haligward global list
+curator global list
 ```
 
 List installed global skills:
 
 ```bash
-haligward global list
+curator global list
 ```
 
 The command prints declared global skills and their installed revisions.
 
-### haligward global status
+### curator global status
 
 Synopsis:
 
 ```bash
-haligward global status [flags]
+curator global status [flags]
 ```
 
 Flags:
@@ -863,17 +863,17 @@ Flags:
 Check global scope status:
 
 ```bash
-haligward global status --check
+curator global status --check
 ```
 
 The command validates global skill installations and exits non-zero on drift.
 
-### haligward global install
+### curator global install
 
 Synopsis:
 
 ```bash
-haligward global install [flags]
+curator global install [flags]
 ```
 
 Flags:
@@ -890,58 +890,58 @@ Flags:
 Install global skills:
 
 ```bash
-haligward global install
+curator global install
 ```
 
 The command materializes global skills into the machine home store.
 
-### haligward global adopt
+### curator global adopt
 
 Synopsis:
 
 ```bash
-haligward global adopt <command> [--dry-run]
+curator global adopt <command> [--dry-run]
 ```
 
-Take an existing user-bin forwarding shim under Haligward management when it is
+Take an existing user-bin forwarding shim under Curator management when it is
 a regular file whose bytes exactly match the canonical shim for an installed
 global command. A successful adoption copies the original with its mode and
-modification time preserved into the Haligward backups directory, then records
+modification time preserved into the Curator backups directory, then records
 the command in `.curator-managed.json`. The source entry is never rewritten.
 Symlinks, special files, missing commands, and different bytes are refused.
 
 Preview and adopt a command:
 
 ```bash
-haligward global adopt task-board --dry-run
-haligward global adopt task-board
+curator global adopt task-board --dry-run
+curator global adopt task-board
 ```
 
 `--dry-run` performs the same checks without creating a backup or changing the
 ownership marker.
 
-### haligward global update
+### curator global update
 
 Synopsis:
 
 ```bash
-haligward global update
+curator global update
 ```
 
 Update global source repositories:
 
 ```bash
-haligward global update
+curator global update
 ```
 
 The command fetches latest remote state for global skill repositories.
 
-### haligward global upgrade
+### curator global upgrade
 
 Synopsis:
 
 ```bash
-haligward global upgrade [flags]
+curator global upgrade [flags]
 ```
 
 Flags:
@@ -958,7 +958,7 @@ Flags:
 Upgrade global skill packages:
 
 ```bash
-haligward global upgrade
+curator global upgrade
 ```
 
 The command resolves updated revisions for global skills and installs them.
@@ -967,12 +967,12 @@ The command resolves updated revisions for global skills and installs them.
 
 Hybrid commands manage machine-stored skills activated per project.
 
-### haligward hybrid add
+### curator hybrid add
 
 Synopsis:
 
 ```bash
-haligward hybrid add <name> [options]
+curator hybrid add <name> [options]
 ```
 
 Options:
@@ -987,69 +987,69 @@ Options:
 Add a hybrid skill declaration:
 
 ```bash
-haligward hybrid add helper --git https://github.com/example/helper.git --target project-a
+curator hybrid add helper --git https://github.com/example/helper.git --target project-a
 ```
 
 The command stores the skill package in machine storage for selective activation.
 
-### haligward hybrid remove
+### curator hybrid remove
 
 Synopsis:
 
 ```bash
-haligward hybrid remove <name>
+curator hybrid remove <name>
 ```
 
 Remove a hybrid skill declaration:
 
 ```bash
-haligward hybrid remove helper
+curator hybrid remove helper
 ```
 
 The command removes the hybrid skill from machine storage.
 
-### haligward hybrid list
+### curator hybrid list
 
 Synopsis:
 
 ```bash
-haligward hybrid list
+curator hybrid list
 ```
 
 List hybrid skills:
 
 ```bash
-haligward hybrid list
+curator hybrid list
 ```
 
 The command displays stored hybrid skills and activation targets.
 
-### haligward hybrid status
+### curator hybrid status
 
 Synopsis:
 
 ```bash
-haligward hybrid status
+curator hybrid status
 ```
 
 Check hybrid state status:
 
 ```bash
-haligward hybrid status
+curator hybrid status
 ```
 
 The command reports status (`installed`, `content-drift`, or `not-installed`) for declared hybrid skills across project targets.
 
 ## Audit and security
 
-### haligward audit
+### curator audit
 
-`haligward audit` runs security audits, pins trust, or publishes signed audit records.
+`curator audit` runs security audits, pins trust, or publishes signed audit records.
 
 Synopsis:
 
 ```bash
-haligward audit [target] [flags]
+curator audit [target] [flags]
 ```
 
 Flags:
@@ -1066,7 +1066,7 @@ Flags:
 Run audit check on current project:
 
 ```bash
-haligward audit --all --json
+curator audit --all --json
 ```
 
 The command evaluates security policies and fails if unvetted code is detected.
@@ -1085,32 +1085,32 @@ no warning fires. See
 
 ## Maintenance and shell integration
 
-### haligward gc
+### curator gc
 
-`haligward gc` sweeps unreferenced runtime store entries and compiled build cache artifacts.
+`curator gc` sweeps unreferenced runtime store entries and compiled build cache artifacts.
 
 Synopsis:
 
 ```bash
-haligward gc
+curator gc
 ```
 
 Run garbage collection pass:
 
 ```bash
-haligward gc
+curator gc
 ```
 
 The command acquires the manager home lock and removes unreferenced artifacts older than 24 hours.
 
-### haligward shell-init
+### curator shell-init
 
-`haligward shell-init` prints or installs shell integration hooks.
+`curator shell-init` prints or installs shell integration hooks.
 
 Synopsis:
 
 ```bash
-haligward shell-init [shell] [flags]
+curator shell-init [shell] [flags]
 ```
 
 Flags:
@@ -1121,14 +1121,14 @@ Flags:
 Print zsh integration hook:
 
 ```bash
-haligward shell-init zsh --install
+curator shell-init zsh --install
 ```
 
 The command outputs shell code for environment auto-switching.
 
-### haligward hook approve
+### curator hook approve
 
-`haligward hook approve <path>` records the digest of a project env file's
+`curator hook approve <path>` records the digest of a project env file's
 current bytes as `approved_by: operator` (the direnv-allow equivalent,
 Manager profile §8.3), so the shell hook sources it without warning.
 Re-run it after the file changes: the old record never authorizes the new
@@ -1139,42 +1139,42 @@ with distinct exit text for the two.
 Synopsis:
 
 ```bash
-haligward hook approve <path>
+curator hook approve <path>
 ```
 
 Approve the env file a hook warning names:
 
 ```bash
-haligward hook approve ~/projects/app/.agents/env.sh
+curator hook approve ~/projects/app/.agents/env.sh
 ```
 
-### haligward hook approvals
+### curator hook approvals
 
-`haligward hook approvals` lists every approval record read-only: one
+`curator hook approvals` lists every approval record read-only: one
 tab-separated path, sha256, approved_by, approved_at row per record, sorted
 by path. It never mutates state; a malformed record is reported and skipped.
 
 Synopsis:
 
 ```bash
-haligward hook approvals
+curator hook approvals
 ```
 
-### haligward hook revoke
+### curator hook revoke
 
-`haligward hook revoke <path>` removes the approval record for the path. On a
+`curator hook revoke <path>` removes the approval record for the path. On a
 path with no record it leaves state unchanged and reports that there was
 nothing to revoke (exit 0).
 
 Synopsis:
 
 ```bash
-haligward hook revoke <path>
+curator hook revoke <path>
 ```
 
-### haligward env migrate
+### curator env migrate
 
-`haligward env migrate` runs the explicit credential migration step (Spec
+`curator env migrate` runs the explicit credential migration step (Spec
 environments §7.4/§10.1, manager §12.4): a mode change or a native-root
 correction that leaves a recorded credential link behind is never applied
 by `env resolve --repair` — repair re-links an absent path and refuses
@@ -1187,7 +1187,7 @@ and never copies, moves, or rewrites credential bytes.
 Synopsis:
 
 ```bash
-haligward env migrate --inspect|--plan|--apply [--profile <name>] [--env <env-id>] [--expect <plan-hash>]
+curator env migrate --inspect|--plan|--apply [--profile <name>] [--env <env-id>] [--expect <plan-hash>]
 ```
 
 - `--inspect` prints the read-only inventory per profile and environment:
@@ -1215,8 +1215,8 @@ haligward env migrate --inspect|--plan|--apply [--profile <name>] [--env <env-id
 Migrate one Pi home, printing the plan before applying it:
 
 ```bash
-haligward env migrate --plan --env pi
-haligward env migrate --apply --expect <plan-hash> --env pi
+curator env migrate --plan --env pi
+curator env migrate --apply --expect <plan-hash> --env pi
 ```
 
 Conflicts that need the operator — an isolated→shared account choice, a
@@ -1225,9 +1225,9 @@ regular file at a link path, two live Pi credentials — refuse with
 resolve them and re-run. The v1 marker still records path and strategy
 only.
 
-### haligward env unmanage
+### curator env unmanage
 
-`haligward env unmanage` returns marker-recorded in-place surfaces to native
+`curator env unmanage` returns marker-recorded in-place surfaces to native
 ownership (Spec environments §8.3, §8.4.1, and §9.2). By default it visits
 every registered environment; `--env` limits the operation to one. It
 removes only surfaces recorded by each environment marker, clears the
@@ -1236,7 +1236,7 @@ recorded current profile for the selected scope, and removes the marker.
 Synopsis:
 
 ```bash
-haligward env unmanage [--restore-backups] [--env <env-id>] [--target <target-id>]
+curator env unmanage [--restore-backups] [--env <env-id>] [--target <target-id>]
 ```
 
 With `--restore-backups`, the newest readable takeover generation is copied
@@ -1252,35 +1252,35 @@ resolution and surface-write path are implemented.
 Unmanage one environment and restore its newest takeover generation:
 
 ```bash
-haligward env unmanage --restore-backups --env claude_code
+curator env unmanage --restore-backups --env claude_code
 ```
 
-### haligward ui
+### curator ui
 
-`haligward ui` opens an interactive terminal view over installed environment state.
+`curator ui` opens an interactive terminal view over installed environment state.
 
 Synopsis:
 
 ```bash
-haligward ui
+curator ui
 ```
 
 Launch terminal interface:
 
 ```bash
-haligward ui
+curator ui
 ```
 
 The command displays interactive status dashboards for project skills.
 
 ## Profile graph contract
 
-### haligward profile graph
+### curator profile graph
 
 The command accepts these selectors:
 
 ```text
-haligward profile graph <profile> [--json] [--source <dir>] [--env <id>]
+curator profile graph <profile> [--json] [--source <dir>] [--env <id>]
 ```
 
 This read-only, offline command emits the machine contract
@@ -1339,7 +1339,7 @@ selectors, not instructions for a consumer to search the filesystem.
 | `profile-package`, `context-package` | Nested profile or required context snapshot; one shared dependency can have several incoming edges |
 | `instruction-module`, `section`, `quote-block` | Manifest module occurrence and Markdown source spans; sections retain heading level/text |
 | `skill`, `skill-listing`, `skill-body`, `skill-reference` | Dependency, decoded listing payload, body and referenced resource measured separately |
-| `project-instruction` | Only a project instruction file explicitly admitted by Haligward's selected scope |
+| `project-instruction` | Only a project instruction file explicitly admitted by Curator's selected scope |
 | `emitted-document`, `generated` | Environment output and renderer-owned header, marker, separator or wrapper bytes |
 
 Edges are directed: `root`, `overlay`, `requires-profile`, `requires-context`,
@@ -1422,11 +1422,11 @@ shallower level, or module end. Child sections overlap ancestors. Quote-block
 nodes cover contiguous Markdown blockquote spans including their markers;
 they do not assert that a quotation is an operative instruction. Semantic quote,
 duplicate, conflict, token and trimming analysis belongs to consumers. Consumers
-can read admitted text and Markdown; they need not parse Haligward manifests,
+can read admitted text and Markdown; they need not parse Curator manifests,
 locks or composition headers to reconstruct ownership or costs.
 
 Load classes `always`, `on-demand` and `listed-only` describe only a known
-Haligward rendering rule for that environment. Every such claim cites
+Curator rendering rule for that environment. Every such claim cites
 `basis: rendering-rule`; otherwise use `UNKNOWN`. State is separate:
 `emitted`, `available`, `conditional`, `excluded` or `UNKNOWN`. Conditional
 claims carry the known selector/trigger; an excluded module has no emission
@@ -1435,16 +1435,16 @@ explicit declared subsequent read, never proof of runtime injection. There
 are no observed prompt counts or runtime loading claims in this contract.
 
 Skills carry origin `lock`, `managed-inventory`, `runtime-discovered` or
-`UNKNOWN`. Runtime-discovered means a safely admitted Haligward-owned inventory
+`UNKNOWN`. Runtime-discovered means a safely admitted Curator-owned inventory
 projection, never session scraping or unrestricted home discovery. A listing's
 canonical content is decoded name, LF, decoded description, LF; raw YAML is
 not that payload. Listing bytes are not charged as emitted instructions unless
-Haligward actually emits them. `materialization: listed-only` means only a
-listing is represented; `loaded` means that part is embedded in a Haligward
+Curator actually emits them. `materialization: listed-only` means only a
+listing is represented; `loaded` means that part is embedded in a Curator
 document, not that a model has read it. Unknown exposure stays `UNKNOWN`.
 Bodies/references need not be opened to report their declared presence. Binary
 references cannot have text lines. No body bytes inflate listing cost.
-Project files are entries already selected by admitted Haligward project scope
+Project files are entries already selected by admitted Curator project scope
 metadata. With no such selection, the graph has no project-instruction nodes.
 The retained contract example explicitly admits one project input. Arbitrary
 parent chains,
@@ -1461,7 +1461,7 @@ Fields in this transcript must contain no NUL, CR or LF. Duplicate input keys
 refuse. Include lock bytes and admitted source/composition/environment
 projections, not unrelated configuration. File hashes preserve original bytes;
 projection serialization is UTF-8 JSON with sorted keys, no whitespace and no
-trailing LF. `generator.version` is the actual Haligward build version, independent
+trailing LF. `generator.version` is the actual Curator build version, independent
 of schema version; the example uses an explicitly synthetic version.
 JSON Schema enforces shape. Hashes, reference integrity, identity tuples,
 acyclic dependencies, load evidence and exact accounting are additional
@@ -1532,7 +1532,7 @@ must avoid secret-bearing paths or values.
 | Half-open byte unions; additive leaf coverage separate from inclusive projections | Exact module cost with overlapping sections and quotations | 2026-11-09 |
 | Generator owns headers, separators and wrappers; source metrics stay separate | Reconcile concatenation and transformation without hidden overhead | 2026-11-09 |
 | Physical LF lines with unterminated tail; binary/unread/null distinct | Avoid character offsets and fabricated text measurements | 2026-11-09 |
-| `UNKNOWN` means Haligward has no applicable rendering evidence | Inventory and emission cannot prove actual model injection | 2026-11-09 |
+| `UNKNOWN` means Curator has no applicable rendering evidence | Inventory and emission cannot prove actual model injection | 2026-11-09 |
 | Separate load class, conditional/excluded state and skill materialization/origin | Keep selection, listing, embedded content and runtime extras distinct | 2026-11-09 |
 | Structured Markdown spans, no semantic quote verdict or token estimates | Publish composition truth while keeping analysis in consumers | 2026-11-09 |
 | Locked installed inputs versus offline source preview; detect installed drift | Never attribute current source bytes to an older installed lock | 2026-11-09 |
@@ -1566,10 +1566,10 @@ The `env config` knob table adds this machine-owned profile setting:
 | `claude_settings_mode.<profile>` | `native`, `read-only` | `native` | Managed `claude_code` homes on Unix; not system-lockable |
 
 ```sh
-haligward env config set claude_settings_mode.example read-only
-haligward env resolve claude_code --profile example --repair
-haligward env config show claude_settings_mode.example
-haligward env config unset claude_settings_mode.example
+curator env config set claude_settings_mode.example read-only
+curator env resolve claude_code --profile example --repair
+curator env config show claude_settings_mode.example
+curator env config unset claude_settings_mode.example
 ```
 
 `read-only` creates missing `settings.json` as `{}` and publishes it, and any
@@ -1582,11 +1582,11 @@ preserves existing files. Invalid values report
 See the [environments contract](environment-config.md#read-only-claude-settings-admission-contract-a)
 for platform limits, refusal diagnostics, ownership and atomic update rules.
 
-### haligward env config show
+### curator env config show
 
 ```bash
-haligward env config show
-haligward env config show permissions
+curator env config show
+curator env config show permissions
 ```
 
 Both forms print JSON, including for interactive use; there is no separate
@@ -1617,26 +1617,26 @@ exit 1 and report the posture as unreadable; they never imply an unlocked
 policy. Reading posture neither provisions a runtime home nor needs an
 adapter for the caller's runtime.
 
-### haligward config show
+### curator config show
 
 Synopsis:
 
 ```bash
-haligward config show
+curator config show
 ```
 
 Display active configuration:
 
 ```bash
-haligward config show
+curator config show
 ```
 
 The command prints current JSON configuration parameters.
 
-### haligward config launcher
+### curator config launcher
 
 ```bash
-haligward config launcher
+curator config launcher
 ```
 
 Export the effective selected machine configuration's launcher metadata as one
@@ -1653,13 +1653,13 @@ and `claude_auth` references; see [machine configuration](environment-config.md)
 The output contains references, never credential material. Do not use it as an
 authentication or proxy qualification result.
 
-### haligward config claude-auth
+### curator config claude-auth
 
 ```bash
-haligward config claude-auth plan --keychain-service SERVICE --keychain-account ACCOUNT --out CANDIDATE
-haligward config claude-auth plan --file /absolute/token-file --out CANDIDATE
-haligward config claude-auth apply --keychain-service SERVICE --keychain-account ACCOUNT --expect-source-sha256 SOURCE --expect-result-sha256 RESULT --expect-policy-sha256 POLICY
-haligward config claude-auth restore --backup BACKUP --expect-current-sha256 CURRENT
+curator config claude-auth plan --keychain-service SERVICE --keychain-account ACCOUNT --out CANDIDATE
+curator config claude-auth plan --file /absolute/token-file --out CANDIDATE
+curator config claude-auth apply --keychain-service SERVICE --keychain-account ACCOUNT --expect-source-sha256 SOURCE --expect-result-sha256 RESULT --expect-policy-sha256 POLICY
+curator config claude-auth restore --backup BACKUP --expect-current-sha256 CURRENT
 ```
 
 Use the same store flags for plan and apply. Exactly one file reference or a
@@ -1716,16 +1716,16 @@ rename is the reported crash-durability boundary; it does not close that
 concurrency gap. Configuration editing alone neither installs a launcher
 nor demonstrates a successful authenticated runtime launch.
 
-### haligward config build-ssh
+### curator config build-ssh
 
-`haligward config build-ssh` configures SSH credentials for external build repositories.
+`curator config build-ssh` configures SSH credentials for external build repositories.
 
 Synopsis:
 
 ```bash
-haligward config build-ssh add <scope> [--agent [SOCKET]] [--identity PATH] [--known-hosts PATH]
-haligward config build-ssh list
-haligward config build-ssh remove <scope>
+curator config build-ssh add <scope> [--agent [SOCKET]] [--identity PATH] [--known-hosts PATH]
+curator config build-ssh list
+curator config build-ssh remove <scope>
 ```
 
 Flags:
@@ -1737,22 +1737,22 @@ Flags:
 Add SSH credentials for a repository scope:
 
 ```bash
-haligward config build-ssh add git.example.com/portals --identity ~/.ssh/id_ed25519
+curator config build-ssh add git.example.com/portals --identity ~/.ssh/id_ed25519
 ```
 
 The command binds specified SSH identity files to the matching host scope.
 
-### haligward config build-https
+### curator config build-https
 
-`haligward config build-https` configures HTTPS credential resolution for external build repositories.
+`curator config build-https` configures HTTPS credential resolution for external build repositories.
 
 Synopsis:
 
 ```bash
-haligward config build-https add <scope> (--git-credentials | --keyring | --token-env NAME) [--username NAME]
-haligward config build-https login <scope> [--username NAME]
-haligward config build-https list
-haligward config build-https remove <scope>
+curator config build-https add <scope> (--git-credentials | --keyring | --token-env NAME) [--username NAME]
+curator config build-https login <scope> [--username NAME]
+curator config build-https list
+curator config build-https remove <scope>
 ```
 
 Flags:
@@ -1765,7 +1765,7 @@ Flags:
 Add HTTPS token source for a repository scope:
 
 ```bash
-haligward config build-https add git.example.com/portals --token-env GITHUB_TOKEN
+curator config build-https add git.example.com/portals --token-env GITHUB_TOKEN
 ```
 
 The command binds the environment token source to the repository host scope.
@@ -1775,13 +1775,13 @@ The command binds the environment token source to the repository host scope.
 Synopsis:
 
 ```bash
-haligward --version
+curator --version
 ```
 
 Print version information:
 
 ```bash
-haligward --version
+curator --version
 ```
 
-The command prints Haligward version string and build details.
+The command prints Curator version string and build details.

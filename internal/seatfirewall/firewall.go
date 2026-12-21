@@ -17,12 +17,12 @@ import (
 const (
 	// MacOSAnchorPrefix is the direct-child macOS PF anchor prefix under
 	// Apple's built-in com.apple/* hierarchy. Every seat gets its own isolated
-	// direct child sub-anchor: com.apple/works.relux.haligward-seat-<seat>.
+	// direct child sub-anchor: com.apple/works.relux.curator-seat-<seat>.
 	//
 	// macOS /etc/pf.conf evaluates `anchor "com.apple/*"`, which matches ONLY
 	// 1-level direct children (`com.apple/<name>`) and silently skips 2-level
 	// grandchildren (`com.apple/<parent>/<child>`).
-	MacOSAnchorPrefix = "com.apple/works.relux.haligward-seat"
+	MacOSAnchorPrefix = "com.apple/works.relux.curator-seat"
 
 	// MaxMacOSPFAnchorChildLen is PF_ANCHOR_NAME_SIZE - 1 on macOS/OpenBSD
 	// (63 bytes for the child anchor segment under "com.apple/").
@@ -43,7 +43,7 @@ type Policy struct {
 	SeatName string `json:"seat_name"`
 	// Execution optionally names the exact authorized execution ID for this seat
 	// (e.g. "<seat>-lead") so standalone Plan enforces exact execution ownership
-	// under /opt/haligward/{run,voxloom} without accepting arbitrary <seat>-* prefixes.
+	// under /opt/curator/{run,voxloom} without accepting arbitrary <seat>-* prefixes.
 	Execution string `json:"execution,omitempty"`
 	SeatUID   uint32 `json:"seat_uid"`
 
@@ -52,7 +52,7 @@ type Policy struct {
 	OperatorUID uint32 `json:"operator_uid,omitempty"`
 	SudoUID     uint32 `json:"sudo_uid,omitempty"`
 
-	// ProxyPort is the loopback TCP port of haligward-proxy permitted for this
+	// ProxyPort is the loopback TCP port of curator-proxy permitted for this
 	// seat on lo0. When UnixSocketOnly is true, ProxyPort may be 0 and ALL
 	// outbound TCP/UDP egress (including loopback TCP) is blocked while
 	// AF_UNIX domain sockets remain accessible via filesystem/peercred ACLs.
@@ -72,7 +72,7 @@ type Policy struct {
 
 	// UnixSocketDirs lists canonical absolute directories where the seat may
 	// bind/accept/connect AF_UNIX sockets (Seatbelt SBPL backend). Broad roots
-	// such as /, /tmp, /var/run, /opt/haligward/run are hard-refused.
+	// such as /, /tmp, /var/run, /opt/curator/run are hard-refused.
 	UnixSocketDirs []string `json:"unix_socket_dirs,omitempty"`
 
 	// UnixSocketEndpoints grants client-only access to exact AF_UNIX paths.
@@ -144,7 +144,7 @@ func ValidatePolicy(p Policy) error {
 }
 
 // SubAnchorForSeat returns the isolated per-seat macOS PF direct child
-// sub-anchor path (`com.apple/works.relux.haligward-seat-<seat>`).
+// sub-anchor path (`com.apple/works.relux.curator-seat-<seat>`).
 //
 // macOS /etc/pf.conf evaluates `anchor "com.apple/*"`, which matches only
 // 1-level direct children (`com.apple/<name>`), never 2-level grandchildren.

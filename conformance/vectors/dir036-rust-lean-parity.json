@@ -1,5 +1,5 @@
 {
- "schema": "haligward-conformance-vectors/v1",
+ "schema": "curator-conformance-vectors/v1",
  "suite": "dir036-rust-lean-parity",
  "description": "Language-neutral positive and negative vectors for the Rust+Lean 4 core: CCJ-1, EmittedOrder, same-repo single-commit closure, inert skills, the closed 4-harness catalog and native SSHSIG Ed25519 with crypto-agile closure.",
  "requirements": [

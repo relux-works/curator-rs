@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 	"golang.org/x/sys/unix"
 )
 
@@ -305,7 +305,7 @@ func lockRegistryDir(ctx context.Context, registryDir string, a manifestAccess, 
 	d, st, err := openPrivateDir(dirPath, a)
 	if errors.Is(err, os.ErrNotExist) && create {
 		parent := filepath.Dir(dirPath)
-		system := isUnderDir(dirPath, "/opt/haligward")
+		system := isUnderDir(dirPath, "/opt/curator") || isUnderDir(dirPath, "/opt/haligward")
 		p, perr := openDirChain(parent, !system || a.euid == 0, 0o755, a.trusts)
 		if perr != nil {
 			return nil, fmt.Errorf("opening registry parent %s: %w", parent, perr)
@@ -728,7 +728,7 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 	cfg := pol.Config
 	if cfg.IsV2() && a.euid != 0 {
 		return "", "", newSeatError(ErrCodeV2RequiresRoot, ErrorKindUsage,
-			"registering a seat-config/v2 manifest requires root (use sudo haligward-seat apply)", nil)
+			"registering a seat-config/v2 manifest requires root (use sudo curator-seat apply)", nil)
 	}
 	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
 	owner := a.euid

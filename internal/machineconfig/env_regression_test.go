@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 func TestSourceSignerAtomicAddresses(t *testing.T) {

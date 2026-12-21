@@ -8,17 +8,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy"
-	policyconformance "github.com/relux-works/haligward/internal/artifactpolicy/conformance"
-	"github.com/relux-works/haligward/internal/closuregraph"
-	"github.com/relux-works/haligward/internal/crossconformance"
-	"github.com/relux-works/haligward/internal/nodesource"
-	"github.com/relux-works/haligward/internal/npmsource"
-	"github.com/relux-works/haligward/internal/pnpmsource"
-	"github.com/relux-works/haligward/internal/rustsource"
-	"github.com/relux-works/haligward/internal/swiftpmsource"
-	"github.com/relux-works/haligward/internal/yarnclassicsource"
-	"github.com/relux-works/haligward/internal/yarnmodernsource"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy"
+	policyconformance "github.com/relux-works/curator-rs/internal/artifactpolicy/conformance"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/crossconformance"
+	"github.com/relux-works/curator-rs/internal/nodesource"
+	"github.com/relux-works/curator-rs/internal/npmsource"
+	"github.com/relux-works/curator-rs/internal/pnpmsource"
+	"github.com/relux-works/curator-rs/internal/rustsource"
+	"github.com/relux-works/curator-rs/internal/swiftpmsource"
+	"github.com/relux-works/curator-rs/internal/yarnclassicsource"
+	"github.com/relux-works/curator-rs/internal/yarnmodernsource"
 )
 
 // pathProfiles binds every delivered path to the exact adapter and profile

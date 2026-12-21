@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/marker"
+	"github.com/relux-works/curator-rs/internal/marker"
 )
 
 type ownershipCase struct {

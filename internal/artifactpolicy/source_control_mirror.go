@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/closureexec"
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 const sourceControlMirrorTransform = "source-control-mirror-v1"

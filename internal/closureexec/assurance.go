@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/relux-works/haligward/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
 )
 
 // AssuranceMode is the closed execution assurance selection.

@@ -1,6 +1,6 @@
 package muse
 
-import "github.com/relux-works/haligward/internal/harnessapi"
+import "github.com/relux-works/curator-rs/internal/harnessapi"
 
 // MuseHarnessID is the canonical Curator harness identifier for Muse CLI.
 const MuseHarnessID harnessapi.ID = "muse"

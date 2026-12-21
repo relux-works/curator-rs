@@ -1,10 +1,10 @@
-// Package providers implements Haligward's config-driven 5-role pluggable
+// Package providers implements Curator's config-driven 5-role pluggable
 // provider registry (SPEC-007):
-//   - runtime_provider  (default: haligward-pantheon)
-//   - session_host      (default: haligward-sanctuary)
-//   - seat_provider     (default: haligward-seat)
-//   - capability_proxy  (default: haligward-proxy)
-//   - egress_firewall   (default: haligward-firewall)
+//   - runtime_provider  (default: curator-runtime)
+//   - session_host      (default: curator-host)
+//   - seat_provider     (default: curator-seat)
+//   - capability_proxy  (default: curator-proxy)
+//   - egress_firewall   (default: curator-firewall)
 //
 // Resolution strictly follows:
 //
@@ -28,7 +28,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 const (
@@ -172,7 +172,7 @@ func (r *Resolver) resolveExecutablePath(exe string) (string, error) {
 		if self, err := os.Executable(); err == nil && self != "" {
 			fallbackDirs = append(fallbackDirs, filepath.Dir(self))
 		}
-		fallbackDirs = append(fallbackDirs, "/opt/haligward/bin")
+		fallbackDirs = append(fallbackDirs, "/opt/curator/bin")
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			fallbackDirs = append(fallbackDirs, filepath.Join(home, ".local", "bin"))
 		}

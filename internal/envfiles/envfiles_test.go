@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/hookapproval"
+	"github.com/relux-works/curator-rs/internal/hookapproval"
 )
 
 // assertManagerRecorded proves a manager write left an approved_by manager

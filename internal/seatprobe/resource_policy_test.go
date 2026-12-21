@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
 func intPtr(v int) *int { return &v }
@@ -115,7 +115,7 @@ func TestValidateResourcePolicyNegativeRefusals(t *testing.T) {
 	// Unknown JSON fields inside resource_policy must also be rejected by LoadSeatConfig.
 	dir := t.TempDir()
 	badPath := filepath.Join(dir, "bad-seat.json")
-	raw := `{"version":"seat-config/v1","seat":"worker-a","user":"hw-worker-a","home":"/opt/haligward/seats/worker-a","resource_policy":{"qos":"utility","bogus_knob":1}}`
+	raw := `{"version":"seat-config/v1","seat":"worker-a","user":"hw-worker-a","home":"/opt/curator/seats/worker-a","resource_policy":{"qos":"utility","bogus_knob":1}}`
 	if err := os.WriteFile(badPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestValidateResourcePolicyNegativeRefusals(t *testing.T) {
 
 	// Invalid range inside SeatConfig.Validate fails closed.
 	cfgPath := filepath.Join(dir, "bad-range.json")
-	rawRange := `{"version":"seat-config/v1","seat":"worker-a","user":"hw-worker-a","home":"/opt/haligward/seats/worker-a","resource_policy":{"max_procs":16}}`
+	rawRange := `{"version":"seat-config/v1","seat":"worker-a","user":"hw-worker-a","home":"/opt/curator/seats/worker-a","resource_policy":{"max_procs":16}}`
 	if err := os.WriteFile(cfgPath, []byte(rawRange), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -146,18 +146,18 @@ func TestValidateResourcePolicyNegativeRefusals(t *testing.T) {
 func TestWrapWithResourcePolicyArgvAndDryRunRender(t *testing.T) {
 	base := ExecSpec{
 		Binary: sandboxExecBinary,
-		Args:   []string{"-f", "/opt/haligward/etc/sandbox/seat-a.sb", "/opt/haligward/bin/haligward-sanctuary", "start"},
-		Dir:    "/opt/haligward/seats/seat-a/work",
-		Env:    []string{"HOME=/opt/haligward/seats/seat-a"},
+		Args:   []string{"-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start"},
+		Dir:    "/opt/curator/seats/seat-a/work",
+		Env:    []string{"HOME=/opt/curator/seats/seat-a"},
 	}
 
 	// 1. Default utility mode: sh -> taskpolicy -c utility -> nice -n 15 -> sandbox-exec.
 	wrappedDef := wrapWithResourcePolicy(base, DefaultResourcePolicy())
 	wantDef := []string{
-		"-c", rlimitExecScript, "haligward-seat-rlimit", "128", "2048", "512",
+		"-c", rlimitExecScript, "curator-seat-rlimit", "128", "2048", "512",
 		taskpolicyBinary, "-c", "utility",
 		niceBinary, "-n", "15",
-		sandboxExecBinary, "-f", "/opt/haligward/etc/sandbox/seat-a.sb", "/opt/haligward/bin/haligward-sanctuary", "start",
+		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start",
 	}
 	if wrappedDef.Binary != rlimitShellBinary || !slices.Equal(wrappedDef.Args, wantDef) {
 		t.Fatalf("utility wrapper mismatch:\ngot:  %s %v\nwant: %s %v", wrappedDef.Binary, wrappedDef.Args, rlimitShellBinary, wantDef)
@@ -167,10 +167,10 @@ func TestWrapWithResourcePolicyArgvAndDryRunRender(t *testing.T) {
 	bgPol := ResolvedResourcePolicy{QoS: ResourceQoSBackground, Nice: 18, MaxProcs: 64, MaxOpenFiles: 1024, MaxFileSizeMB: 256}
 	wrappedBG := wrapWithResourcePolicy(base, bgPol)
 	wantBG := []string{
-		"-c", rlimitExecScript, "haligward-seat-rlimit", "64", "1024", "256",
+		"-c", rlimitExecScript, "curator-seat-rlimit", "64", "1024", "256",
 		taskpolicyBinary, "-b",
 		niceBinary, "-n", "18",
-		sandboxExecBinary, "-f", "/opt/haligward/etc/sandbox/seat-a.sb", "/opt/haligward/bin/haligward-sanctuary", "start",
+		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start",
 	}
 	if !slices.Equal(wrappedBG.Args, wantBG) {
 		t.Fatalf("background wrapper mismatch:\ngot:  %v\nwant: %v", wrappedBG.Args, wantBG)
@@ -180,8 +180,8 @@ func TestWrapWithResourcePolicyArgvAndDryRunRender(t *testing.T) {
 	optOut := ResolvedResourcePolicy{QoS: ResourceQoSDefault, Nice: 0, MaxProcs: 256, MaxOpenFiles: 4096, MaxFileSizeMB: 1024}
 	wrappedOpt := wrapWithResourcePolicy(base, optOut)
 	wantOpt := []string{
-		"-c", rlimitExecScript, "haligward-seat-rlimit", "256", "4096", "1024",
-		sandboxExecBinary, "-f", "/opt/haligward/etc/sandbox/seat-a.sb", "/opt/haligward/bin/haligward-sanctuary", "start",
+		"-c", rlimitExecScript, "curator-seat-rlimit", "256", "4096", "1024",
+		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start",
 	}
 	if !slices.Equal(wrappedOpt.Args, wantOpt) {
 		t.Fatalf("opt-out wrapper mismatch:\ngot:  %v\nwant: %v", wrappedOpt.Args, wantOpt)

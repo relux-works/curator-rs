@@ -14,7 +14,7 @@ import (
 const (
 	// DefaultSandboxProfileDir is the root-owned directory holding compiled
 	// macOS Seatbelt SBPL profiles for OS-isolated seats.
-	DefaultSandboxProfileDir = "/opt/haligward/etc/sandbox"
+	DefaultSandboxProfileDir = "/opt/curator/etc/sandbox"
 
 	// SandboxExecBinary is the SIP-protected macOS Seatbelt launcher.
 	SandboxExecBinary = "/usr/bin/sandbox-exec"
@@ -49,6 +49,12 @@ var forbiddenUnixSocketRoots = map[string]bool{
 	"/etc":                   true,
 	"/private/etc":           true,
 	"/opt":                   true,
+	"/opt/curator":           true,
+	"/opt/curator/run":       true,
+	"/opt/curator/seats":     true,
+	"/opt/curator/voxloom":   true,
+	"/opt/curator/bin":       true,
+	"/opt/curator/etc":       true,
 	"/opt/haligward":         true,
 	"/opt/haligward/run":     true,
 	"/opt/haligward/seats":   true,
@@ -327,6 +333,9 @@ func ResolveProxyLoopbackFamily(p Policy) (string, error) {
 // roots and re-enables ONLY the seat's own validated UnixSocketDirs beneath
 // them, closing cross-seat rename/hardlink/read attacks even under group IPC.
 var protectedSeatParentDirs = []string{
+	"/opt/curator/run",
+	"/opt/curator/voxloom",
+	"/opt/curator/seats",
 	"/opt/haligward/run",
 	"/opt/haligward/voxloom",
 	"/opt/haligward/seats",
@@ -360,16 +369,20 @@ func resolveSocketPolicy(p Policy) (*socketPolicy, error) {
 			return nil, err
 		}
 		// Enforce exact seat/execution ownership under protected shared roots
-		// even in standalone haligward-firewall plan invocations (never accept
+		// even in standalone curator-firewall plan invocations (never accept
 		// arbitrary <seat>-* prefixes that could collide with sibling seat names).
 		low := strings.ToLower(canon)
-		if strings.HasPrefix(low, "/opt/haligward/seats/") {
-			seg := strings.SplitN(strings.TrimPrefix(low, "/opt/haligward/seats/"), "/", 2)[0]
+		if strings.HasPrefix(low, "/opt/curator/seats/") || strings.HasPrefix(low, "/opt/haligward/seats/") {
+			prefix := "/opt/curator/seats/"
+			if strings.HasPrefix(low, "/opt/haligward/seats/") {
+				prefix = "/opt/haligward/seats/"
+			}
+			seg := strings.SplitN(strings.TrimPrefix(low, prefix), "/", 2)[0]
 			if seg != seatLow {
-				return nil, fmt.Errorf("seatfirewall: unix_socket_dir %q belongs to another seat under /opt/haligward/seats", canon)
+				return nil, fmt.Errorf("seatfirewall: unix_socket_dir %q belongs to another seat under %s", canon, strings.TrimSuffix(prefix, "/"))
 			}
 		} else {
-			for _, root := range []string{"/opt/haligward/run", "/opt/haligward/voxloom"} {
+			for _, root := range []string{"/opt/curator/run", "/opt/curator/voxloom", "/opt/haligward/run", "/opt/haligward/voxloom"} {
 				if strings.HasPrefix(low, root+"/") {
 					seg := strings.SplitN(strings.TrimPrefix(low, root+"/"), "/", 2)[0]
 					allowed := seg == seatLow
@@ -444,7 +457,7 @@ func (b *MacOSSeatbeltBackend) Plan(p Policy) (Plan, error) {
 
 	var sb strings.Builder
 	sb.WriteString("(version 1)\n")
-	fmt.Fprintf(&sb, ";; haligward-firewall macOS Seatbelt egress profile for seat %q (uid=%d)\n", p.SeatName, p.SeatUID)
+	fmt.Fprintf(&sb, ";; curator-firewall macOS Seatbelt egress profile for seat %q (uid=%d)\n", p.SeatName, p.SeatUID)
 	sb.WriteString(";; Enforced at XNU MACF socket_check_connect/bind -- zero PF user/group rules.\n")
 	sb.WriteString("(allow default)\n")
 	sb.WriteString("(deny network*)\n")
@@ -517,10 +530,10 @@ func (b *MacOSSeatbeltBackend) Plan(p Policy) (Plan, error) {
 		Anchor:   profilePath,
 		Rules:    profile,
 		ApplyCommands: []string{
-			fmt.Sprintf("sudo haligward-seat up %s", p.SeatName),
+			fmt.Sprintf("sudo curator-seat up %s", p.SeatName),
 		},
-		TeardownCommand: fmt.Sprintf("sudo haligward-seat down %s", p.SeatName),
-		InspectCommand:  fmt.Sprintf("sudo haligward-seat status %s", p.SeatName),
+		TeardownCommand: fmt.Sprintf("sudo curator-seat down %s", p.SeatName),
+		InspectCommand:  fmt.Sprintf("sudo curator-seat status %s", p.SeatName),
 	}, nil
 }
 

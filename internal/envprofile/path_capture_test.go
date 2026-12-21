@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/contextstore"
+	"github.com/relux-works/curator-rs/internal/contextstore"
 )
 
 // pathSourceGit runs git inside dir, skipping when git is unavailable.

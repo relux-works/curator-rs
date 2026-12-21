@@ -1,6 +1,6 @@
 package antigravity
 
-import "github.com/relux-works/haligward/internal/harnessapi"
+import "github.com/relux-works/curator-rs/internal/harnessapi"
 
 const agyGeminiDirFlag = "--gemini_dir"
 

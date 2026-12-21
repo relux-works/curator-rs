@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/contextmaterialize"
-	"github.com/relux-works/haligward/internal/envprofile"
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/contextmaterialize"
+	"github.com/relux-works/curator-rs/internal/envprofile"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // These opt-in tests exercise the installed vendor CLI with synthetic homes,

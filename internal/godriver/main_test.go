@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/buildsource"
-	"github.com/relux-works/haligward/internal/testgitenv"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/buildsource"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 )
 
 // identityProbeMode is a test-only second hidden mode. It exists so a test can

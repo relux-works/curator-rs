@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/crossconformance"
-	"github.com/relux-works/haligward/internal/rustsource"
+	"github.com/relux-works/curator-rs/internal/crossconformance"
+	"github.com/relux-works/curator-rs/internal/rustsource"
 )
 
 // rustTargets are the two exact native targets the same Cargo lock superset is

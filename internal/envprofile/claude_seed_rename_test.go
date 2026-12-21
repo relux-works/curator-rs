@@ -5,14 +5,14 @@ package envprofile
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // The overlay instruments the real os.Lstat, including os.Rename's hidden

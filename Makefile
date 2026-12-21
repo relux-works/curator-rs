@@ -1,6 +1,6 @@
 GO ?= go
 VERSION ?= dev
-LDFLAGS := -X github.com/relux-works/haligward/internal/version.value=$(VERSION)
+LDFLAGS := -X github.com/relux-works/curator-rs/internal/version.value=$(VERSION)
 
 # Compiled-build CI gates. EVIDENCE is where each gate writes its raw
 # `go test -json` stream, its suite plan and its platform-case report, so a
@@ -22,9 +22,12 @@ CAPTURE_WORKFLOW_PATH := $(CAPTURE_SOURCE_DIR)/.github/workflows/original-captur
 	rust-lint rust-test rust-prop rust-security rust-proof rust-proof-tree rust-verify
 
 build:
-	$(GO) build -ldflags '$(LDFLAGS)' -o bin/haligward ./cmd/haligward
-	$(GO) build -ldflags '$(LDFLAGS)' -o bin/haligward-configurator ./cmd/haligward-configurator
-	$(GO) build -ldflags '$(LDFLAGS)' -o bin/curator ./cmd/curator
+	cargo build --release --bin curator --bin curator-configurator --bin curator-skill-runtime
+	mkdir -p bin
+	cp target/release/curator target/release/curator-configurator target/release/curator-skill-runtime bin/
+	$(GO) build -ldflags '$(LDFLAGS)' -o bin/curator-seat ./cmd/curator-seat
+	$(GO) build -ldflags '$(LDFLAGS)' -o bin/curator-proxy ./cmd/curator-proxy
+	$(GO) build -ldflags '$(LDFLAGS)' -o bin/curator-firewall ./cmd/curator-firewall
 
 capture-source-revision:
 	@printf '%s\n' '$(CAPTURE_SOURCE_REV)'

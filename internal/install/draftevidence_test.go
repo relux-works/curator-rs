@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/registry"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/registry"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // draftEvidenceStub serves one signed registry whose records echo the

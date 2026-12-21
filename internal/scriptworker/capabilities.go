@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/capabilities"
-	"github.com/relux-works/haligward/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/capabilities"
+	"github.com/relux-works/curator-rs/internal/godriver"
 )
 
 // DeclaredCapabilities is the derivation input: the parsed declaration plus

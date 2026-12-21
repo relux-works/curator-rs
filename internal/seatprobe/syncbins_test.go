@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func TestSyncBinsSymlinkResolutionSHA256IdempotencyAndDryRun(t *testing.T) {
@@ -41,8 +41,8 @@ func TestSyncBinsSymlinkResolutionSHA256IdempotencyAndDryRun(t *testing.T) {
 	if err := os.Symlink(claudeReal, filepath.Join(sharedSysBin, "claude")); err != nil {
 		t.Fatal(err)
 	}
-	// 3. agy, haligward, haligward-sanctuary are standalone files in operator ~/.local/bin.
-	for _, name := range []string{"agy", "haligward", "haligward-sanctuary"} {
+	// 3. agy, curator, curator-host are standalone files in operator ~/.local/bin.
+	for _, name := range []string{"agy", "curator", "curator-host"} {
 		if err := os.WriteFile(filepath.Join(opLocalBin, name), []byte("#!/bin/sh\necho "+name+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -81,8 +81,8 @@ func TestSyncBinsSymlinkResolutionSHA256IdempotencyAndDryRun(t *testing.T) {
 	if byName["claude"].Status != "planned" || !strings.HasSuffix(byName["claude"].ResolvedPath, "2.1.333") {
 		t.Fatalf("expected claude planned with resolved versioned path, got %+v", byName["claude"])
 	}
-	if byName["agy"].Status != "planned" || byName["haligward"].Status != "planned" || byName["haligward-sanctuary"].Status != "planned" {
-		t.Fatalf("expected agy/haligward/haligward-sanctuary planned, got %+v", dryRep.Items)
+	if byName["agy"].Status != "planned" || byName["curator"].Status != "planned" || byName["curator-host"].Status != "planned" {
+		t.Fatalf("expected agy/curator/curator-host planned, got %+v", dryRep.Items)
 	}
 
 	// Non-root --apply refuses closed.
@@ -109,7 +109,7 @@ func TestSyncBinsSymlinkResolutionSHA256IdempotencyAndDryRun(t *testing.T) {
 	if err != nil || !applyRep.OK || !applyRep.Applied {
 		t.Fatalf("apply SyncBins failed: err=%v rep=%+v", err, applyRep)
 	}
-	for _, name := range []string{"claude", "agy", "haligward", "haligward-sanctuary"} {
+	for _, name := range []string{"claude", "agy", "curator", "curator-host"} {
 		dst := filepath.Join(destDir, name)
 		info, lerr := os.Lstat(dst)
 		if lerr != nil {
@@ -193,10 +193,10 @@ func TestUpsertSeatZshenvIdempotentAndPreservesExistingLines(t *testing.T) {
 	if !strings.Contains(text, "export FOO=bar") {
 		t.Fatalf("existing .zshenv line lost:\n%s", text)
 	}
-	if count := strings.Count(text, "# >>> haligward-seat PATH >>>"); count != 1 {
+	if count := strings.Count(text, "# >>> curator-seat PATH >>>"); count != 1 {
 		t.Fatalf("expected exactly 1 managed PATH block, got %d:\n%s", count, text)
 	}
-	if !strings.Contains(text, "/opt/haligward/bin:/opt/homebrew/bin:/usr/local/bin") {
-		t.Fatalf("managed PATH missing /opt/haligward/bin:\n%s", text)
+	if !strings.Contains(text, "/opt/curator/bin:/opt/homebrew/bin:/usr/local/bin") {
+		t.Fatalf("managed PATH missing /opt/curator/bin:\n%s", text)
 	}
 }

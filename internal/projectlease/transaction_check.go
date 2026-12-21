@@ -3,8 +3,8 @@ package projectlease
 import (
 	"fmt"
 
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // TransactionCheck supplies the project-lease policy to every manager engine

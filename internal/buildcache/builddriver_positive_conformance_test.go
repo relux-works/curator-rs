@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/closureexec"
 )
 
 // cachePositiveCase is one authoritative accepted cache-boundary vector.

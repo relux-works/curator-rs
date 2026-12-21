@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward/internal/buildmeta"
-	"github.com/relux-works/haligward/internal/closureexec"
+	"github.com/relux-works/curator-rs/internal/buildmeta"
+	"github.com/relux-works/curator-rs/internal/closureexec"
 )
 
 // DefaultGrace is Curator's documented build-cache grace period. An

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/devsub"
-	"github.com/relux-works/haligward/internal/gitops"
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/devsub"
+	"github.com/relux-works/curator-rs/internal/gitops"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // fetchLog records every endpoint the injected FetchRepo is asked to contact.

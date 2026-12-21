@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/contextresolve"
-	"github.com/relux-works/haligward/internal/envprofile"
-	"github.com/relux-works/haligward/internal/pkgversion"
+	"github.com/relux-works/curator-rs/internal/contextresolve"
+	"github.com/relux-works/curator-rs/internal/envprofile"
+	"github.com/relux-works/curator-rs/internal/pkgversion"
 )
 
 // gitDB reads only object/refs families. It never loads repository config,

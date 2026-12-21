@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/identifiers"
 )
 
 // ExtractDirectory extracts only a selected Git tree, retaining its relative

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const DefaultIPCGroup = "haligward-ipc"
+const DefaultIPCGroup = "curator-ipc"
 
 var validPOSIXIdent = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
 
@@ -85,7 +85,7 @@ func BuildPlan(opts PlanOptions) (PlanResult, error) {
 		fmt.Sprintf("sudo dseditgroup -o create %s 2>/dev/null || true", group),
 		fmt.Sprintf("sudo mkdir -p %s && sudo chmod 0755 %s", seatsParent, seatsParent),
 		fmt.Sprintf("sudo mkdir -p %s && sudo chown root:%s %s && sudo chmod 2770 %s", DefaultRunDir, group, DefaultRunDir, DefaultRunDir),
-		fmt.Sprintf("sudo sysadminctl -addUser %s -fullName %q -home %s -shell /bin/zsh -password -", user, "Haligward Seat "+user, home),
+		fmt.Sprintf("sudo sysadminctl -addUser %s -fullName %q -home %s -shell /bin/zsh -password -", user, "Curator Seat "+user, home),
 		fmt.Sprintf("sudo dscl . -create /Users/%s IsHidden 1", user),
 		fmt.Sprintf("sudo mkdir -p %s", home),
 		fmt.Sprintf("sudo chown -R %s:staff %s", user, home),
@@ -95,9 +95,9 @@ func BuildPlan(opts PlanOptions) (PlanResult, error) {
 	}
 
 	verifyCmds := []string{
-		fmt.Sprintf("haligward-seat check-isolation --user %s --home %s", user, home),
-		fmt.Sprintf("haligward-seat probe --user %s --home %s --dry-run", user, home),
-		fmt.Sprintf("haligward-seat probe --user %s --home %s", user, home),
+		fmt.Sprintf("curator-seat check-isolation --user %s --home %s", user, home),
+		fmt.Sprintf("curator-seat probe --user %s --home %s --dry-run", user, home),
+		fmt.Sprintf("curator-seat probe --user %s --home %s", user, home),
 	}
 
 	removeCmds := []string{
@@ -119,7 +119,7 @@ func BuildPlan(opts PlanOptions) (PlanResult, error) {
 // RenderPlan formats PlanResult as a concise human-readable runbook.
 func RenderPlan(res PlanResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Haligward Step-0 Seat Plan (user=%s home=%s group=%s)\n", res.User, res.Home, res.Group)
+	fmt.Fprintf(&b, "# Curator Step-0 Seat Plan (user=%s home=%s group=%s)\n", res.User, res.Home, res.Group)
 	b.WriteString("# Read-only plan: no OS accounts, directories, or Keychains were modified.\n\n")
 	b.WriteString("## 1. Create Unprivileged Seat User & Shifted Home (0700)\n")
 	for _, cmd := range res.CreateCommands {

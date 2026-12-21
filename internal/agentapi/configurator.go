@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/agentquery"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/machineconfig"
+	"github.com/relux-works/curator-rs/internal/agentquery"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/machineconfig"
 )
 
 // ConfiguratorOptions configures the haligward-configurator Agent-Facing API schema.

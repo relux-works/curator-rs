@@ -3,9 +3,9 @@ package envprofile
 import (
 	"fmt"
 
-	"github.com/relux-works/haligward/internal/envfragment"
-	"github.com/relux-works/haligward/internal/envregistry"
-	"github.com/relux-works/haligward/internal/stateread"
+	"github.com/relux-works/curator-rs/internal/envfragment"
+	"github.com/relux-works/curator-rs/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/stateread"
 )
 
 // PermissionsForProfile resolves the fragment permission policy (§10.2).

@@ -26,7 +26,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/relux-works/haligward/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/identifiers"
 )
 
 // The stable `phase: preflight` diagnostics of the manager profile. Callers

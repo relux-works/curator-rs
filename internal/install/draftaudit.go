@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/relux-works/haligward/internal/artifactpolicy"
-	"github.com/relux-works/haligward/internal/audit"
-	"github.com/relux-works/haligward/internal/closure"
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/registry"
-	"github.com/relux-works/haligward/internal/scriptpolicy"
-	"github.com/relux-works/haligward/internal/sourcelock"
+	"github.com/relux-works/curator-rs/internal/artifactpolicy"
+	"github.com/relux-works/curator-rs/internal/audit"
+	"github.com/relux-works/curator-rs/internal/closure"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/registry"
+	"github.com/relux-works/curator-rs/internal/scriptpolicy"
+	"github.com/relux-works/curator-rs/internal/sourcelock"
 )
 
 // checkDraftSourceAudit binds draft members to the existing assurance gates

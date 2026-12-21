@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/godriver"
-	"github.com/relux-works/haligward/internal/scriptpolicy"
+	"github.com/relux-works/curator-rs/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/scriptpolicy"
 )
 
 // TestWindowsRealInterpretersRunDeclaredExec qualifies the Windows manager

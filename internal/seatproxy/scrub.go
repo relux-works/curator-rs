@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const redactedMarker = "[REDACTED_BY_HALIGWARD_PROXY]"
+const redactedMarker = "[REDACTED_BY_CURATOR_PROXY]"
 
 type replacePair struct {
 	from []byte

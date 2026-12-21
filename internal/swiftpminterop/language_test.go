@@ -3,8 +3,8 @@ package swiftpminterop
 import (
 	"testing"
 
-	"github.com/relux-works/haligward/internal/closuregraph"
-	"github.com/relux-works/haligward/internal/swiftpmsource"
+	"github.com/relux-works/curator-rs/internal/closuregraph"
+	"github.com/relux-works/curator-rs/internal/swiftpmsource"
 )
 
 // S02: a Swift target depending on a nested C target keeps separate capture

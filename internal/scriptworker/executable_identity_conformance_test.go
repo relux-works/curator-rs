@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/conformancecoverage"
+	"github.com/relux-works/curator-rs/internal/conformancecoverage"
 )
 
 type executableIdentityVector struct {

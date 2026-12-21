@@ -1,5 +1,5 @@
 {
- "schema": "haligward-conformance-vectors/v1",
+ "schema": "curator-conformance-vectors/v1",
  "suite": "b1-b22-regressions",
  "description": "Executable regression witnesses for security defects B1, B1a, B1b, B2..B19, B22 (B20 and B21 belong to CONF-011/012).",
  "requirements": [
@@ -664,7 +664,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -704,7 +704,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 7,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -732,7 +732,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 1,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -1099,7 +1099,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -1278,7 +1278,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -1557,7 +1557,7 @@
    ],
    "kind": "dry_run_parity",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -1588,7 +1588,7 @@
    ],
    "kind": "dry_run_parity",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -1647,7 +1647,7 @@
    ],
    "kind": "dry_run_parity",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 7,
      "skills_root": "/tmp/example-skills",
      "projects": {},
@@ -1882,7 +1882,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -2669,7 +2669,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 2,
      "skills_root": "/tmp/example-skills",
      "projects": {},
@@ -2702,7 +2702,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 1,
      "skills_root": "/tmp/example-skills",
      "projects": {},
@@ -3246,7 +3246,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -3290,7 +3290,7 @@
    ],
    "kind": "agent_script",
    "files": {
-    ".haligward/config.json": {
+    ".curator/config.json": {
      "schema_version": 12,
      "skills_root": "/tmp/example-skills",
      "projects": {}
@@ -3756,8 +3756,8 @@
    ],
    "kind": "import_boundary",
    "crates": [
-    "haligward-wire",
-    "haligward-core"
+    "curator-wire",
+    "curator-core"
    ],
    "forbidden": [
     "buildrepo",
@@ -3787,8 +3787,8 @@
    ],
    "kind": "import_boundary",
    "crates": [
-    "haligward-wire",
-    "haligward-core"
+    "curator-wire",
+    "curator-core"
    ],
    "forbidden": [
     "buildrepo",

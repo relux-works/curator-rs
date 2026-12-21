@@ -3,7 +3,7 @@ package harnessapi
 import (
 	"strings"
 
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // Property is approved nonsecret configuration, never a raw native file.

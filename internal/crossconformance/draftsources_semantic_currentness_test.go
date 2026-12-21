@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/config"
-	"github.com/relux-works/haligward/internal/devsub"
-	"github.com/relux-works/haligward/internal/install"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/registry"
-	"github.com/relux-works/haligward/internal/testgitenv"
+	"github.com/relux-works/curator-rs/internal/config"
+	"github.com/relux-works/curator-rs/internal/devsub"
+	"github.com/relux-works/curator-rs/internal/install"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/registry"
+	"github.com/relux-works/curator-rs/internal/testgitenv"
 )
 
 // Currentness, substitution, and marker-plan semantic rows (§4): the

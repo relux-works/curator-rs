@@ -3,14 +3,14 @@ package projectlease
 import (
 	"context"
 	"encoding/json"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/transaction"
 )
 
 // Actual Acquire subprocess exits at durable preparation or binding install.

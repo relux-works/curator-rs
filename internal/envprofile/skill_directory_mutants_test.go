@@ -2,14 +2,14 @@ package envprofile
 
 import (
 	"encoding/json"
-	"github.com/relux-works/haligward/internal/testtoolchain"
+	"github.com/relux-works/curator-rs/internal/testtoolchain"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/audit"
+	"github.com/relux-works/curator-rs/internal/audit"
 )
 
 type directoryMutation struct{ file, before, after string }

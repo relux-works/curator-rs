@@ -12,10 +12,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/locale"
-	"github.com/relux-works/haligward/internal/scriptpolicy"
-	"github.com/relux-works/haligward/internal/skillspec"
-	"github.com/relux-works/haligward/internal/whitelist"
+	"github.com/relux-works/curator-rs/internal/locale"
+	"github.com/relux-works/curator-rs/internal/scriptpolicy"
+	"github.com/relux-works/curator-rs/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/whitelist"
 )
 
 // Issue is one validation finding.

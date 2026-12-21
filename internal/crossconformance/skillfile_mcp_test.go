@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/manifest"
-	"github.com/relux-works/haligward/internal/projectmcp"
-	"github.com/relux-works/haligward/internal/projectmcpstate"
+	"github.com/relux-works/curator-rs/internal/manifest"
+	"github.com/relux-works/curator-rs/internal/projectmcp"
+	"github.com/relux-works/curator-rs/internal/projectmcpstate"
 )
 
 const skillfileMCPPin = "dbea3ee0bb8716cb4fcef758609717c10557ceff"

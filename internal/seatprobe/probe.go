@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/seatfirewall"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
 
 const (
@@ -234,7 +234,7 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 
 	outDir := strings.TrimSpace(opts.OutDir)
 	if outDir == "" && !opts.DryRun {
-		outDir = fmt.Sprintf("/tmp/haligward-seat-probe-%s", time.Now().UTC().Format("20060102-150405"))
+		outDir = fmt.Sprintf("/tmp/curator-seat-probe-%s", time.Now().UTC().Format("20060102-150405"))
 	}
 
 	if !opts.DryRun {
@@ -316,7 +316,7 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 
 	for _, t := range targets {
 		start := time.Now()
-		isoHome := filepath.Join(seatHome, ".haligward-seat", t.Name)
+		isoHome := filepath.Join(seatHome, ".curator-seat", t.Name)
 		isoEnv := map[string]string{
 			"HOME":       seatHome,
 			"BROWSER":    "/usr/bin/false",
@@ -332,7 +332,7 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 		}
 		appDataDir := ""
 		if t.AppDataEnvVar != "" {
-			appDataDir = filepath.Join(seatHome, ".haligward-seat", t.Name+"-app-data")
+			appDataDir = filepath.Join(seatHome, ".curator-seat", t.Name+"-app-data")
 			isoEnv[t.AppDataEnvVar] = appDataDir
 			extraEnv = append(extraEnv, t.AppDataEnvVar+"="+appDataDir)
 		}
@@ -384,7 +384,7 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 			} else if opBin := opLookPath(t.Binary); isUnderDir(opBin, operatorHome) {
 				hr.Status = StatusInaccessibleOpBinary
 				hr.OperatorBinaryPath = opBin
-				hr.Note = fmt.Sprintf("installed in operator's 0700 home (%s); run: sudo haligward-seat sync-bins --apply (stages into %s)", opBin, SharedBinDir)
+				hr.Note = fmt.Sprintf("installed in operator's 0700 home (%s); run: sudo curator-seat sync-bins --apply (stages into %s)", opBin, SharedBinDir)
 				prog.printf("%s: lookup -> %s (%s, %s)", t.Name, hr.Status, opBin, formatProgressDuration(whichRes.DurationMS))
 			} else {
 				hr.Status = "missing"
@@ -441,9 +441,9 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 		if t.BrowserPopupOnUnauth && len(foundFiles) == 0 && !opts.ForceUnauthProbe {
 			hr.Status = "unauthenticated"
 			hr.CredentialStorage = "unauthenticated"
-			loginCmd := fmt.Sprintf("haligward-seat login --user %s --harness %s", opts.User, t.Name)
+			loginCmd := fmt.Sprintf("curator-seat login --user %s --harness %s", opts.User, t.Name)
 			if strings.TrimSpace(opts.ConfigPath) != "" {
-				loginCmd = fmt.Sprintf("haligward-seat login --config %s --harness %s", strings.TrimSpace(opts.ConfigPath), t.Name)
+				loginCmd = fmt.Sprintf("curator-seat login --config %s --harness %s", strings.TrimSpace(opts.ConfigPath), t.Name)
 			}
 			hr.Note = fmt.Sprintf("no OAuth credential file found in isolated seat home; skipped auth/call probe to avoid browser popup — run: %s (or pass --force-unauth-probe)", loginCmd)
 			prog.printf("%s: auth/call -> skipped (unauthenticated; avoiding browser popup)", t.Name)
@@ -647,14 +647,14 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 }
 
 // SeatHarnessDirs returns the per-seat 0700 isolated harness directory paths
-// (<seatHome>/.haligward-seat/<name> and any companion app-data directory) for
+// (<seatHome>/.curator-seat/<name> and any companion app-data directory) for
 // the requested harnesses (defaulting to the registered Step-0 matrix).
 func SeatHarnessDirs(seatHome string, harnesses []string) ([]string, error) {
 	targets, err := resolveTargets(harnesses)
 	if err != nil {
 		return nil, err
 	}
-	root := filepath.Join(filepath.Clean(seatHome), ".haligward-seat")
+	root := filepath.Join(filepath.Clean(seatHome), ".curator-seat")
 	dirs := []string{root}
 	for _, t := range targets {
 		dirs = append(dirs, filepath.Join(root, t.Name))
@@ -801,7 +801,7 @@ func WriteArtifacts(outDir string, rep ProbeReport) error {
 // RenderSummaryMarkdown formats a concise human-readable Step-0 probe matrix.
 func RenderSummaryMarkdown(rep ProbeReport) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Haligward Step-0 Seat Probe Summary\n\n")
+	fmt.Fprintf(&b, "# Curator Step-0 Seat Probe Summary\n\n")
 	fmt.Fprintf(&b, "- **User:** `%s` | **Seat Home:** `%s` | **Exec Mode:** `%s` | **Dry Run:** `%v`\n", rep.User, rep.SeatHome, rep.ExecMode, rep.DryRun)
 	fmt.Fprintf(&b, "- **Generated At:** `%s`\n\n", rep.GeneratedAt)
 
@@ -875,7 +875,7 @@ func RenderSummaryMarkdown(rep ProbeReport) string {
 	}
 	if len(pathNotes) > 0 {
 		b.WriteString("\n## PATH Accessibility Notes\n\n")
-		b.WriteString("Shared CLI binaries MUST live in `/opt/haligward/bin`, `/opt/homebrew/bin`, or `/usr/local/bin` (NOT the operator's `0700` `~/.local/bin`). Stage them in one command with `sudo haligward-seat sync-bins --apply`:\n\n")
+		b.WriteString("Shared CLI binaries MUST live in `/opt/curator/bin`, `/opt/homebrew/bin`, or `/usr/local/bin` (NOT the operator's `0700` `~/.local/bin`). Stage them in one command with `sudo curator-seat sync-bins --apply`:\n\n")
 		for _, note := range pathNotes {
 			b.WriteString(note + "\n")
 		}

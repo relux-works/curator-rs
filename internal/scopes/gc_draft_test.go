@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/hashing"
-	"github.com/relux-works/haligward/internal/marker"
-	"github.com/relux-works/haligward/internal/runtimestore"
+	"github.com/relux-works/curator-rs/internal/hashing"
+	"github.com/relux-works/curator-rs/internal/marker"
+	"github.com/relux-works/curator-rs/internal/runtimestore"
 )
 
 // TestCollectRetainsDraftSourceV1Runtime proves the mark phase follows the

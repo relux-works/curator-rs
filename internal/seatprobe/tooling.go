@@ -15,7 +15,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/relux-works/haligward/internal/seatproxy"
+	"github.com/relux-works/curator-rs/internal/seatproxy"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,7 +26,7 @@ const (
 	maxAgentsMDBytes            = 256 << 10
 	maxProxyArtifactFiles       = 32
 	maxProxyArtifactFileBytes   = 1 << 20
-	managedInventoryRelDir      = ".haligward-managed"
+	managedInventoryRelDir      = ".curator-managed"
 	managedInventoryFile        = "inventory.json"
 	managedInventoryPendingFile = ".inventory.pending"
 	managedProxyArtifactsFile   = "proxy-artifacts.json"
@@ -34,9 +34,9 @@ const (
 	managedInventorySchema      = "seat-managed-inventory/v1"
 	managedPendingSchema        = "seat-managed-inventory-pending/v1"
 	managedProxyArtifactsSchema = "seat-proxy-artifacts/v1"
-	seatProxyArtifactsRelDir    = ".haligward-proxy"
-	zshenvEnvBeginMarker        = "# >>> haligward-seat MANAGED ENV >>>"
-	zshenvEnvEndMarker          = "# <<< haligward-seat MANAGED ENV <<<"
+	seatProxyArtifactsRelDir    = ".curator-proxy"
+	zshenvEnvBeginMarker        = "# >>> curator-seat MANAGED ENV >>>"
+	zshenvEnvEndMarker          = "# <<< curator-seat MANAGED ENV <<<"
 )
 
 // PlannedManagedFile is a validated file to materialize inside seat home.
@@ -738,7 +738,7 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		intendedMap[f.RelPath] = f.SHA256
 	}
 
-	// If nothing is planned and no prior managed state exists, skip creating .haligward-managed.
+	// If nothing is planned and no prior managed state exists, skip creating .curator-managed.
 	if len(plan.Files) == 0 && !invExists && !pendingExists {
 		return ToolingApplyResult{}, nil
 	}
@@ -779,7 +779,7 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	}
 	sort.Strings(retired)
 
-	// Ensure .haligward-managed directory exists (root-owned 0755 so seat cannot tamper with inventory).
+	// Ensure .curator-managed directory exists (root-owned 0755 so seat cannot tamper with inventory).
 	if err := os.MkdirAll(invDir, 0o755); err != nil {
 		return ToolingApplyResult{}, err
 	}
@@ -1025,7 +1025,7 @@ func collectRelFilesNoFollow(root string) ([]string, error) {
 
 // SyncSeatProxyArtifacts validates and copies public proxy artifacts (ca-bundle.pem +
 // nested dummy macros such as codex/auth.json) from operator-owned sourceEnvDir into
-// <seatHome>/.haligward-proxy/, verifying every file against expectedArtifacts and
+// <seatHome>/.curator-proxy/, verifying every file against expectedArtifacts and
 // retiring stale files (and empty subdirs) when mounts disappear (P0-1, R1:22).
 func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatGID int, expectedArtifacts map[string]string, caBundleSHA256 string, asRoot bool) error {
 	if len(expectedArtifacts) > maxProxyArtifactFiles {
@@ -1148,7 +1148,7 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 		return err
 	}
 
-	// Step 2: Copy validated proxy artifacts into <seatHome>/.haligward-proxy/.
+	// Step 2: Copy validated proxy artifacts into <seatHome>/.curator-proxy/.
 	for _, rel := range names {
 		wantDigest := expectedArtifacts[rel]
 		data, hexHash, rerr := readValidatedSourceFileFD(int(srcDirFD.Fd()), sourceEnvDir, filepath.FromSlash(rel), opUID, seatUID, maxProxyArtifactFileBytes)
@@ -1224,7 +1224,7 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 }
 
 // VerifySeatProxyArtifacts verifies read-only that no interrupted proxy artifact
-// journal exists, every expected proxy artifact exists in <seatHome>/.haligward-proxy/
+// journal exists, every expected proxy artifact exists in <seatHome>/.curator-proxy/
 // with exact SHA-256, and the managed proxy-artifacts inventory matches expectedArtifacts,
 // while preserving unrelated harness-created runtime files (NEW-01, R3-01).
 func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]string, caBundleSHA256 string) error {

@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessregistry"
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // pipeCleanupDelayV1 is fixed independently of untrusted probe requests.

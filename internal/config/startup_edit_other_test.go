@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/startupverification"
+	"github.com/relux-works/curator-rs/internal/startupverification"
 )
 
 // The unqualified editor refuses an ordinary valid source without changing it;

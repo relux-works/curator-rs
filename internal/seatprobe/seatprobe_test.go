@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func stubSandboxProfile(seat string, _ uint32, _ string) (string, []string, error) {
-	return "/opt/haligward/etc/sandbox/" + seat + ".sb", []string{"HTTPS_PROXY=http://127.0.0.1:41234"}, nil
+	return "/opt/curator/etc/sandbox/" + seat + ".sb", []string{"HTTPS_PROXY=http://127.0.0.1:41234"}, nil
 }
 
 type fakeRunner struct {
@@ -39,7 +39,7 @@ func TestBuildAndRenderPlan(t *testing.T) {
 	res, err := seatprobe.BuildPlan(seatprobe.PlanOptions{
 		User:  "fleettest",
 		Home:  "/Users/fleettest",
-		Group: "haligward-ipc",
+		Group: "curator-ipc",
 	})
 	if err != nil {
 		t.Fatalf("BuildPlan err = %v", err)
@@ -49,7 +49,7 @@ func TestBuildAndRenderPlan(t *testing.T) {
 		"sysadminctl -addUser fleettest",
 		"chmod 0700 /Users/fleettest",
 		"sysadminctl -deleteUser fleettest",
-		"haligward-seat check-isolation --user fleettest",
+		"curator-seat check-isolation --user fleettest",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("rendered plan missing %q:\n%s", want, rendered)
@@ -191,7 +191,7 @@ func TestRedactSecretsAndKeychainClassifier(t *testing.T) {
 	if mode := seatprobe.ClassifyCredentialStorage(1, blockOut, nil, nil, signals); mode != "blocked" {
 		t.Fatalf("expected blocked classification, got %q", mode)
 	}
-	if mode := seatprobe.ClassifyCredentialStorage(0, "Logged in", []string{"/Users/fleettest/.haligward-seat/codex/auth.json"}, nil, nil); mode != "file-backed" {
+	if mode := seatprobe.ClassifyCredentialStorage(0, "Logged in", []string{"/Users/fleettest/.curator-seat/codex/auth.json"}, nil, nil); mode != "file-backed" {
 		t.Fatalf("expected file-backed classification, got %q", mode)
 	}
 	if mode := seatprobe.ClassifyCredentialStorage(1, "Not logged in", nil, nil, nil); mode != "unauthenticated" {
@@ -325,7 +325,7 @@ func TestFailClosedMissingUserAndInaccessibleOperatorBin(t *testing.T) {
 		Runner:     zeroRunner,
 		LookupUser: noSuchUser,
 	})
-	if !errors.Is(err, seatprobe.ErrSeatUserNotFound) || !strings.Contains(err.Error(), "sudo haligward-seat create --config seat.json --apply") {
+	if !errors.Is(err, seatprobe.ErrSeatUserNotFound) || !strings.Contains(err.Error(), "sudo curator-seat create --config seat.json --apply") {
 		t.Fatalf("expected ErrSeatUserNotFound with create hint, got %v", err)
 	}
 	if len(zeroRunner.calls) != 0 {
@@ -400,7 +400,7 @@ func TestBuildUserExecSpecShiftsCWDIntoSeatHome(t *testing.T) {
 		"fleettest",
 		"",
 		"/Users/fleettest",
-		[]string{"CODEX_HOME=/Users/fleettest/.haligward-seat/codex"},
+		[]string{"CODEX_HOME=/Users/fleettest/.curator-seat/codex"},
 		"/opt/homebrew/bin/codex",
 		[]string{"login", "status"},
 		false,
@@ -414,7 +414,7 @@ func TestBuildUserExecSpecShiftsCWDIntoSeatHome(t *testing.T) {
 	joined := strings.Join(spec.Args, " ")
 	for _, want := range []string{
 		`-n -u fleettest -- /bin/sh -c cd "$1" 2>/dev/null || cd /tmp; shift; exec /usr/bin/env -i "$@" _ /Users/fleettest HOME=/Users/fleettest`,
-		"CODEX_HOME=/Users/fleettest/.haligward-seat/codex",
+		"CODEX_HOME=/Users/fleettest/.curator-seat/codex",
 		"/opt/homebrew/bin/codex login status",
 	} {
 		if !strings.Contains(joined, want) {
@@ -442,7 +442,7 @@ func TestProbePrecreatesHarnessDirsAndGuardsBrowserPopup(t *testing.T) {
 				switch {
 				case strings.Contains(joined, `command -v "$1"`):
 					bin := spec.Args[len(spec.Args)-1]
-					return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/haligward/bin/" + bin + "\n"}
+					return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/curator/bin/" + bin + "\n"}
 				case strings.Contains(joined, `mkdir -p "$d" && chmod 0700 "$d"`):
 					return seatprobe.ExecResult{ExitCode: 0}
 				case strings.HasSuffix(joined, " --version"):
@@ -452,7 +452,7 @@ func TestProbePrecreatesHarnessDirsAndGuardsBrowserPopup(t *testing.T) {
 						return seatprobe.ExecResult{ExitCode: 0}
 					}
 					return seatprobe.ExecResult{ExitCode: 1}
-				case strings.Contains(joined, "/opt/haligward/bin/agy"):
+				case strings.Contains(joined, "/opt/curator/bin/agy"):
 					if hasAgyToken {
 						return seatprobe.ExecResult{ExitCode: 0, Stdout: "OK\n"}
 					}
@@ -491,7 +491,7 @@ func TestProbePrecreatesHarnessDirsAndGuardsBrowserPopup(t *testing.T) {
 	if hr.Status != "unauthenticated" || hr.CredentialStorage != "unauthenticated" || hr.AuthProbe != nil || hr.CallProbe != nil {
 		t.Fatalf("expected skipped unauthenticated agy probe, got %+v", hr)
 	}
-	if !strings.Contains(hr.Note, "haligward-seat login --config seat.json --harness agy") || !strings.Contains(summary, "## Harness Notes") {
+	if !strings.Contains(hr.Note, "curator-seat login --config seat.json --harness agy") || !strings.Contains(summary, "## Harness Notes") {
 		t.Fatalf("expected actionable login hint in note & SUMMARY.md; note=%q summary:\n%s", hr.Note, summary)
 	}
 	if hr.IsolatedEnv["BROWSER"] != "/usr/bin/false" || hr.IsolatedEnv["NO_BROWSER"] != "1" {
@@ -500,10 +500,10 @@ func TestProbePrecreatesHarnessDirsAndGuardsBrowserPopup(t *testing.T) {
 	sawMkdir := false
 	for _, c := range calls {
 		joined := strings.Join(c.Args, " ")
-		if strings.Contains(joined, `mkdir -p "$d" && chmod 0700 "$d"`) && strings.Contains(joined, "/Users/fleettest/.haligward-seat/agy-app-data") {
+		if strings.Contains(joined, `mkdir -p "$d" && chmod 0700 "$d"`) && strings.Contains(joined, "/Users/fleettest/.curator-seat/agy-app-data") {
 			sawMkdir = true
 		}
-		if strings.Contains(joined, "/opt/haligward/bin/agy") && (strings.Contains(joined, "models") || strings.Contains(joined, "-p")) {
+		if strings.Contains(joined, "/opt/curator/bin/agy") && (strings.Contains(joined, "models") || strings.Contains(joined, "-p")) {
 			t.Fatalf("unauthenticated agy auth/call must not run without token or --force-unauth-probe: %v", c.Args)
 		}
 	}
@@ -531,9 +531,9 @@ func TestRunLoginHarnessesDryRunLiveAndFailClosed(t *testing.T) {
 		wantEnv  string
 		wantArgs []string
 	}{
-		{"codex", "CODEX_HOME=/Users/fleettest/.haligward-seat/codex", []string{"codex", "login", "--device-auth"}},
-		{"claude", "CLAUDE_CONFIG_DIR=/Users/fleettest/.haligward-seat/claude", []string{"claude", "auth", "login"}},
-		{"agy", "ANTIGRAVITY_APP_DATA_DIR=/Users/fleettest/.haligward-seat/agy-app-data", []string{"agy", "--gemini_dir", "/Users/fleettest/.haligward-seat/agy"}},
+		{"codex", "CODEX_HOME=/Users/fleettest/.curator-seat/codex", []string{"codex", "login", "--device-auth"}},
+		{"claude", "CLAUDE_CONFIG_DIR=/Users/fleettest/.curator-seat/claude", []string{"claude", "auth", "login"}},
+		{"agy", "ANTIGRAVITY_APP_DATA_DIR=/Users/fleettest/.curator-seat/agy-app-data", []string{"agy", "--gemini_dir", "/Users/fleettest/.curator-seat/agy"}},
 	}
 	for _, tc := range cases {
 		t.Run("dry-run-"+tc.harness, func(t *testing.T) {
@@ -571,7 +571,7 @@ func TestRunLoginHarnessesDryRunLiveAndFailClosed(t *testing.T) {
 		fn: func(spec seatprobe.ExecSpec) seatprobe.ExecResult {
 			joined := strings.Join(spec.Args, " ")
 			if strings.Contains(joined, `command -v "$1"`) {
-				return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/haligward/bin/codex\n"}
+				return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/curator/bin/codex\n"}
 			}
 			return seatprobe.ExecResult{ExitCode: 0}
 		},
@@ -596,15 +596,15 @@ func TestRunLoginHarnessesDryRunLiveAndFailClosed(t *testing.T) {
 	if err != nil || code != 130 {
 		t.Fatalf("expected live login exit=130 err=nil, got code=%d err=%v", code, err)
 	}
-	if plan.BinaryPath != "/opt/haligward/bin/codex" || len(prepRunner.calls) != 2 {
+	if plan.BinaryPath != "/opt/curator/bin/codex" || len(prepRunner.calls) != 2 {
 		t.Fatalf("expected 2 prep calls (command -v + mkdir 0700), got %d plan=%+v", len(prepRunner.calls), plan)
 	}
-	if interactiveSpec.Binary != "sudo" || !strings.Contains(strings.Join(interactiveSpec.Args, " "), "HTTPS_PROXY=http://127.0.0.1:41234") || !strings.Contains(strings.Join(interactiveSpec.Args, " "), "/usr/bin/sandbox-exec -f /opt/haligward/etc/sandbox/fleettest.sb /opt/haligward/bin/codex login --device-auth") {
+	if interactiveSpec.Binary != "sudo" || !strings.Contains(strings.Join(interactiveSpec.Args, " "), "HTTPS_PROXY=http://127.0.0.1:41234") || !strings.Contains(strings.Join(interactiveSpec.Args, " "), "/usr/bin/sandbox-exec -f /opt/curator/etc/sandbox/fleettest.sb /opt/curator/bin/codex login --device-auth") {
 		t.Fatalf("unexpected interactive exec spec: %+v", interactiveSpec)
 	}
 	// Verify even prep calls (command -v / mkdir) ran inside sandbox-exec!
 	for _, pc := range prepRunner.calls {
-		if !strings.Contains(strings.Join(pc.Args, " "), "/usr/bin/sandbox-exec -f /opt/haligward/etc/sandbox/fleettest.sb") {
+		if !strings.Contains(strings.Join(pc.Args, " "), "/usr/bin/sandbox-exec -f /opt/curator/etc/sandbox/fleettest.sb") {
 			t.Fatalf("prep command ran outside Seatbelt: %+v", pc)
 		}
 	}
@@ -664,7 +664,7 @@ func TestProbeSyncedAuthClaudeTokenFileAndAgyFileStorage(t *testing.T) {
 			switch {
 			case strings.Contains(joined, `command -v "$1"`):
 				bin := spec.Args[len(spec.Args)-1]
-				return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/haligward/bin/" + bin + "\n"}
+				return seatprobe.ExecResult{ExitCode: 0, Stdout: "/opt/curator/bin/" + bin + "\n"}
 			case strings.Contains(joined, `mkdir -p "$d" && chmod 0700 "$d"`):
 				return seatprobe.ExecResult{ExitCode: 0}
 			case strings.HasSuffix(joined, " --version"):
@@ -674,10 +674,10 @@ func TestProbeSyncedAuthClaudeTokenFileAndAgyFileStorage(t *testing.T) {
 					return seatprobe.ExecResult{ExitCode: 0}
 				}
 				return seatprobe.ExecResult{ExitCode: 1}
-			case strings.Contains(joined, "/opt/haligward/bin/claude"):
+			case strings.Contains(joined, "/opt/curator/bin/claude"):
 				// Echo a redacted-test secret in stderr to confirm RedactSecrets scrubs sk-ant-oat01-* too.
 				return seatprobe.ExecResult{ExitCode: 0, Stdout: "OK\n", Stderr: "debug token=" + claudeSecret}
-			case strings.Contains(joined, "/opt/haligward/bin/agy"):
+			case strings.Contains(joined, "/opt/curator/bin/agy"):
 				return seatprobe.ExecResult{ExitCode: 0, Stdout: "OK\n"}
 			default:
 				return seatprobe.ExecResult{ExitCode: 0, Stdout: "OK\n"}
@@ -703,10 +703,10 @@ func TestProbeSyncedAuthClaudeTokenFileAndAgyFileStorage(t *testing.T) {
 	if cl.Status != "ok" || cl.CredentialStorage != "file-backed" {
 		t.Fatalf("expected claude ok + file-backed, got %+v", cl)
 	}
-	if cl.IsolatedEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "<file:/Users/fleettest/.haligward-seat/claude/.oauth-token>" {
+	if cl.IsolatedEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "<file:/Users/fleettest/.curator-seat/claude/.oauth-token>" {
 		t.Fatalf("expected redacted token-file reference in IsolatedEnv, got %+v", cl.IsolatedEnv)
 	}
-	if cl.CallProbe == nil || !strings.Contains(strings.Join(cl.CallProbe.Command, " "), "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(strings.Join(cl.CallProbe.Command, " "), "/Users/fleettest/.haligward-seat/claude/.oauth-token") {
+	if cl.CallProbe == nil || !strings.Contains(strings.Join(cl.CallProbe.Command, " "), "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(strings.Join(cl.CallProbe.Command, " "), "/Users/fleettest/.curator-seat/claude/.oauth-token") {
 		t.Fatalf("expected seat-side token loader wrapper in claude CallProbe: %+v", cl.CallProbe)
 	}
 
@@ -920,23 +920,23 @@ func TestProbeProgressLoggingCallTimeoutRedactionAndSudoPrewarm(t *testing.T) {
 		t.Fatalf("expected [isolation] progress output:\n%s", isoProg.String())
 	}
 
-	// Verify dedicated /opt/haligward/seats/<seat> home checks no_legacy_users_home (PASS when absent, FAIL if stray /Users/<user> exists).
+	// Verify dedicated /opt/curator/seats/<seat> home checks no_legacy_users_home (PASS when absent, FAIL if stray /Users/<user> exists).
 	optIsoRunner := &fakeRunner{
 		fn: func(spec seatprobe.ExecSpec) seatprobe.ExecResult {
 			if strings.Contains(strings.Join(spec.Args, " "), "id -u") {
-				return seatprobe.ExecResult{ExitCode: 0, Stdout: "505\n/opt/haligward/seats/fleettest\n"}
+				return seatprobe.ExecResult{ExitCode: 0, Stdout: "505\n/opt/curator/seats/fleettest\n"}
 			}
 			return seatprobe.ExecResult{ExitCode: 1}
 		},
 	}
 	optPass, err := seatprobe.CheckIsolation(context.Background(), seatprobe.CheckIsolationOptions{
 		User:         "hw-fleettest",
-		SeatHome:     "/opt/haligward/seats/fleettest",
+		SeatHome:     "/opt/curator/seats/fleettest",
 		OperatorHome: "/Users/operator",
 		OperatorUID:  501,
 		Runner:       optIsoRunner,
 		LookupUser: func(name string) seatprobe.UserAccount {
-			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, HomeDir: "/opt/haligward/seats/fleettest"}
+			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, HomeDir: "/opt/curator/seats/fleettest"}
 		},
 		StatHome: func(string) seatprobe.HomeMeta {
 			return seatprobe.HomeMeta{Exists: true, IsDir: true, Mode: os.ModeDir | 0o700, UID: 505}
@@ -945,16 +945,16 @@ func TestProbeProgressLoggingCallTimeoutRedactionAndSudoPrewarm(t *testing.T) {
 		LegacyHomeExist: func(string) bool { return false },
 	})
 	if err != nil || !optPass.Passed {
-		t.Fatalf("expected /opt/haligward/seats/fleettest isolation pass, err=%v rep=%+v", err, optPass)
+		t.Fatalf("expected /opt/curator/seats/fleettest isolation pass, err=%v rep=%+v", err, optPass)
 	}
 	optFail, err := seatprobe.CheckIsolation(context.Background(), seatprobe.CheckIsolationOptions{
 		User:         "hw-fleettest",
-		SeatHome:     "/opt/haligward/seats/fleettest",
+		SeatHome:     "/opt/curator/seats/fleettest",
 		OperatorHome: "/Users/operator",
 		OperatorUID:  501,
 		Runner:       optIsoRunner,
 		LookupUser: func(name string) seatprobe.UserAccount {
-			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, HomeDir: "/opt/haligward/seats/fleettest"}
+			return seatprobe.UserAccount{Exists: true, Username: name, UID: 505, HomeDir: "/opt/curator/seats/fleettest"}
 		},
 		StatHome: func(string) seatprobe.HomeMeta {
 			return seatprobe.HomeMeta{Exists: true, IsDir: true, Mode: os.ModeDir | 0o700, UID: 505}

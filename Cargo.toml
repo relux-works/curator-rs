@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/haligward-core",
-    "crates/haligward-core-tests",
-    "crates/haligward-wire",
-    "crates/haligward-shell",
-    "crates/haligward-cli",
-    "crates/haligward-configurator",
-    "crates/haligward-conformance",
+    "crates/curator-core",
+    "crates/curator-core-tests",
+    "crates/curator-wire",
+    "crates/curator-shell",
+    "crates/curator-cli",
+    "crates/curator-configurator",
+    "crates/curator-conformance",
 ]
 
 [workspace.package]

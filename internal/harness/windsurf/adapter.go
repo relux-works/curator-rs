@@ -2,8 +2,8 @@
 package windsurf
 
 import (
-	"github.com/relux-works/haligward/internal/harnessapi"
-	"github.com/relux-works/haligward/internal/harnessvalue"
+	"github.com/relux-works/curator-rs/internal/harnessapi"
+	"github.com/relux-works/curator-rs/internal/harnessvalue"
 )
 
 // WindsurfHarnessID is this module's stable canonical identifier.

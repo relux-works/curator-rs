@@ -1,5 +1,5 @@
 {
- "schema": "haligward-conformance-vectors/v1",
+ "schema": "curator-conformance-vectors/v1",
  "suite": "dir050-skill-runtime",
  "description": "CONF-014 (SPEC-023): legacy Curator v1..9 skill manifests, agents/runtime.json and agent-context.json v1..5 normalization, withheld-root non-resurrection, schema-6 lock allow_exec compatibility, the closed skill-runtime/v1 mode set, core skill admission, capability and inert file-mode decisions, and the opt-in providers.skill_runtime role with the drop-in figaruntime mock.",
  "requirements": [

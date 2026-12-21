@@ -3,14 +3,14 @@ package envprofile
 import (
 	"bytes"
 	"context"
-	"github.com/relux-works/haligward/internal/managerlock"
-	"github.com/relux-works/haligward/internal/transaction"
+	"github.com/relux-works/curator-rs/internal/managerlock"
+	"github.com/relux-works/curator-rs/internal/transaction"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/envregistry"
+	"github.com/relux-works/curator-rs/internal/envregistry"
 )
 
 // Real durable prepared intent, real manager lock, and public Resolve. No

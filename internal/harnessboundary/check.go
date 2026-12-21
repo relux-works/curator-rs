@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 // Exception pins one preexisting source-policy occurrence.
@@ -237,8 +237,8 @@ func (index constantIndex) value(expr ast.Expr, sourceIndex int, visiting map[st
 				if imp.Name != nil {
 					alias = imp.Name.Name
 				}
-				if alias == ident.Name && strings.HasPrefix(path, "github.com/relux-works/haligward/") {
-					name := strings.TrimPrefix(path, "github.com/relux-works/haligward/") + "#" + e.Sel.Name
+				if alias == ident.Name && strings.HasPrefix(path, "github.com/relux-works/curator-rs/") {
+					name := strings.TrimPrefix(path, "github.com/relux-works/curator-rs/") + "#" + e.Sel.Name
 					return resolve(name, index.definitions[name])
 				}
 			}
@@ -488,9 +488,9 @@ func ApplyExceptions(findings []Finding, exceptions ExceptionSet) []Finding {
 
 var pureImports = map[string]bool{
 	"bytes": true, "encoding/json": true, "fmt": true, "path": true, "path/filepath": true, "sort": true, "strconv": true, "strings": true,
-	"github.com/relux-works/haligward/internal/harnessapi":     true,
-	"github.com/relux-works/haligward/internal/harnessvalue":   true,
-	"github.com/relux-works/haligward/internal/harnessformats": true,
+	"github.com/relux-works/curator-rs/internal/harnessapi":     true,
+	"github.com/relux-works/curator-rs/internal/harnessvalue":   true,
+	"github.com/relux-works/curator-rs/internal/harnessformats": true,
 }
 
 func isPureImport(name, _ string) bool {

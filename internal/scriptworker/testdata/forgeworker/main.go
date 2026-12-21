@@ -31,7 +31,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/godriver"
+	"github.com/relux-works/curator-rs/internal/godriver"
 )
 
 type inventoryInput struct {

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/identifiers"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/identifiers"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 // ScriptRuntimeSpec is the complete active script runtime needed at one skill

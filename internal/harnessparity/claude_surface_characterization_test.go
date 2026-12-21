@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/adapters"
-	"github.com/relux-works/haligward/internal/contextmaterialize"
-	"github.com/relux-works/haligward/internal/mcp"
-	"github.com/relux-works/haligward/internal/mcpnative"
-	"github.com/relux-works/haligward/internal/skillspec"
+	"github.com/relux-works/curator-rs/internal/adapters"
+	"github.com/relux-works/curator-rs/internal/contextmaterialize"
+	"github.com/relux-works/curator-rs/internal/mcp"
+	"github.com/relux-works/curator-rs/internal/mcpnative"
+	"github.com/relux-works/curator-rs/internal/skillspec"
 )
 
 func TestClaudeSharedSurfaceCharacterization(t *testing.T) {

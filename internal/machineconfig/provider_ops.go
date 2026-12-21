@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/relux-works/haligward/internal/config"
+	"github.com/relux-works/curator-rs/internal/config"
 )
 
 // ProviderRow summarizes one of the 5 closed pluggable provider roles.

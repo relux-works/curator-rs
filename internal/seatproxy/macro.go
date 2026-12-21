@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/relux-works/haligward/internal/harnessregistry"
+	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
 
 // SecretBinding holds the live host-RAM mapping between worthless opaque seat

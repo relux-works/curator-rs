@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relux-works/haligward/internal/seatprobe"
+	"github.com/relux-works/curator-rs/internal/seatprobe"
 )
 
 func TestSafetyGuardsRefuseInvalidReservedOperatorAndLowUID(t *testing.T) {
@@ -56,10 +56,10 @@ func TestSafetyGuardsRefuseInvalidReservedOperatorAndLowUID(t *testing.T) {
 		{"root-slash-home", "fleettest", "/"},
 		{"users-parent-home", "fleettest", "/Users"},
 		{"opt-root-home", "fleettest", "/opt"},
-		{"opt-haligward-home", "fleettest", "/opt/haligward"},
-		{"opt-seats-root-home", "fleettest", "/opt/haligward/seats"},
-		{"opt-bin-root-home", "fleettest", "/opt/haligward/bin"},
-		{"opt-run-root-home", "fleettest", "/opt/haligward/run"},
+		{"opt-haligward-home", "fleettest", "/opt/curator"},
+		{"opt-seats-root-home", "fleettest", "/opt/curator/seats"},
+		{"opt-bin-root-home", "fleettest", "/opt/curator/bin"},
+		{"opt-run-root-home", "fleettest", "/opt/curator/run"},
 		{"tmp-home", "fleettest", "/tmp"},
 	}
 	for _, tc := range badCases {
@@ -90,16 +90,16 @@ func TestSeatConfigSaveLoadAndStrictSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSeatConfig err = %v", err)
 	}
-	if loaded.User != "fleettest" || loaded.Home != "/opt/haligward/seats/fleettest" || !loaded.Hidden || len(loaded.Harnesses) != 3 {
+	if loaded.User != "fleettest" || loaded.Home != "/opt/curator/seats/fleettest" || !loaded.Hidden || len(loaded.Harnesses) != 3 {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 
-	// Logical --seat defaults OS user to hw-<seat> and home to /opt/haligward/seats/<seat>.
+	// Logical --seat defaults OS user to hw-<seat> and home to /opt/curator/seats/<seat>.
 	seatCfg, err := seatprobe.NewStarterSeatConfigWithSeat("fleettest", "", "", "", "", "", true, nil)
 	if err != nil {
 		t.Fatalf("NewStarterSeatConfigWithSeat err = %v", err)
 	}
-	if seatCfg.Seat != "fleettest" || seatCfg.User != "hw-fleettest" || seatCfg.Home != "/opt/haligward/seats/fleettest" {
+	if seatCfg.Seat != "fleettest" || seatCfg.User != "hw-fleettest" || seatCfg.Home != "/opt/curator/seats/fleettest" {
 		t.Fatalf("unexpected seat config defaults: %+v", seatCfg)
 	}
 	// Explicit legacy --home /Users/fleettest is preserved cleanly for backward-compatible delete/probe.
@@ -136,7 +136,7 @@ func TestProvisionDryRunApplyIdempotencyAndMarkerGuard(t *testing.T) {
 		Version: seatprobe.SeatConfigSchemaVersion,
 		User:    "fleettest",
 		Home:    seatHome,
-		Group:   "haligward-ipc",
+		Group:   "curator-ipc",
 		Hidden:  true,
 	}
 
@@ -198,7 +198,7 @@ func TestProvisionDryRunApplyIdempotencyAndMarkerGuard(t *testing.T) {
 	runDir := filepath.Join(t.TempDir(), "run")
 	opBin := filepath.Join(t.TempDir(), "op-bin")
 	_ = os.MkdirAll(opBin, 0o755)
-	for _, bin := range []string{"codex", "claude", "agy", "haligward", "haligward-sanctuary"} {
+	for _, bin := range []string{"codex", "claude", "agy", "curator", "curator-host"} {
 		_ = os.WriteFile(filepath.Join(opBin, bin), []byte("#!/bin/sh\necho "+bin+"\n"), 0o755)
 	}
 	opLook := func(bin string) string { return filepath.Join(opBin, bin) }
@@ -230,11 +230,11 @@ func TestProvisionDryRunApplyIdempotencyAndMarkerGuard(t *testing.T) {
 	}
 	// Verify 0700 isolated harness directories were created during create --apply.
 	for _, rel := range []string{
-		".haligward-seat",
-		filepath.Join(".haligward-seat", "codex"),
-		filepath.Join(".haligward-seat", "claude"),
-		filepath.Join(".haligward-seat", "agy"),
-		filepath.Join(".haligward-seat", "agy-app-data"),
+		".curator-seat",
+		filepath.Join(".curator-seat", "codex"),
+		filepath.Join(".curator-seat", "claude"),
+		filepath.Join(".curator-seat", "agy"),
+		filepath.Join(".curator-seat", "agy-app-data"),
 	} {
 		dirPath := filepath.Join(seatHome, rel)
 		info, serr := os.Stat(dirPath)
@@ -242,10 +242,10 @@ func TestProvisionDryRunApplyIdempotencyAndMarkerGuard(t *testing.T) {
 			t.Fatalf("expected 0700 harness dir %s, err=%v info=%v", dirPath, serr, info)
 		}
 	}
-	// Verify .zshenv was created with /opt/haligward/bin on PATH.
+	// Verify .zshenv was created with /opt/curator/bin on PATH.
 	zshenvRaw, zerr := os.ReadFile(filepath.Join(seatHome, ".zshenv"))
-	if zerr != nil || !strings.Contains(string(zshenvRaw), "/opt/haligward/bin:/opt/homebrew/bin:/usr/local/bin") {
-		t.Fatalf("expected seat .zshenv with /opt/haligward/bin PATH, err=%v content=%q", zerr, string(zshenvRaw))
+	if zerr != nil || !strings.Contains(string(zshenvRaw), "/opt/curator/bin:/opt/homebrew/bin:/usr/local/bin") {
+		t.Fatalf("expected seat .zshenv with /opt/curator/bin PATH, err=%v content=%q", zerr, string(zshenvRaw))
 	}
 	// Verify valid marker written on disk.
 	marker, merr := seatprobe.VerifySeatMarker("fleettest", seatHome)
@@ -325,7 +325,7 @@ func TestDestroyHardRefusesWithoutValidMarkerAndSucceedsWithMarker(t *testing.T)
 		Version: seatprobe.SeatConfigSchemaVersion,
 		User:    "fleettest",
 		Home:    seatHome,
-		Group:   "haligward-ipc",
+		Group:   "curator-ipc",
 	}
 
 	// 1. Dry-run with missing marker executes zero commands and reports marker_present=false.
