@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	SharedBinDir      = "/opt/curator/bin"
-	zshenvBeginMarker = "# >>> curator-seat PATH >>>"
-	zshenvEndMarker   = "# <<< curator-seat PATH <<<"
-	managedZshenvLine = `export PATH="/opt/curator/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"`
+	SharedBinDir            = "/opt/curator/bin"
+	zshenvBeginMarker       = "# >>> curator-seat PATH >>>"
+	zshenvEndMarker         = "# <<< curator-seat PATH <<<"
+	legacyZshenvBeginMarker = "# >>> haligward-seat PATH >>>"
+	legacyZshenvEndMarker   = "# <<< haligward-seat PATH <<<"
+	managedZshenvLine       = `export PATH="/opt/curator/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"`
 )
 
 var corePlatformBinaries = []string{"curator", "curator-runtime", "curator-host", "git-cow"}
@@ -660,21 +662,11 @@ func UpsertSeatZshenv(seatHome string) (string, error) {
 
 	var content string
 	if raw, err := os.ReadFile(path); err == nil {
-		existing := string(raw)
-		startIdx := strings.Index(existing, zshenvBeginMarker)
-		endIdx := strings.Index(existing, zshenvEndMarker)
-		if startIdx >= 0 && endIdx > startIdx {
-			afterEnd := endIdx + len(zshenvEndMarker)
-			if afterEnd < len(existing) && existing[afterEnd] == '\n' {
-				afterEnd++
-			}
-			content = existing[:startIdx] + block + existing[afterEnd:]
-		} else {
-			if existing != "" && !strings.HasSuffix(existing, "\n") {
-				existing += "\n"
-			}
-			content = existing + block
+		updated, rerr := replaceManagedZshenvBlock(string(raw), zshenvBeginMarker, zshenvEndMarker, legacyZshenvBeginMarker, legacyZshenvEndMarker, block)
+		if rerr != nil {
+			return path, rerr
 		}
+		content = updated
 	} else if errors.Is(err, os.ErrNotExist) {
 		content = block
 	} else {

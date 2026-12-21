@@ -12,7 +12,7 @@ import (
 func TestMain(m *testing.M) {
 	restoreGitEnv := testgitenv.Isolate()
 	// Primary overrides must not hide per-test legacy selections.
-	for _, key := range []string{"HALIGWARD_CONFIG", "HALIGWARD_HOME", "HALIGWARD_SYSTEM_CONFIG", "HALIGWARD_GLOBAL_USER_BIN", "ARCHON_CONFIG", "ARCHON_HOME", "CURATOR_HOME", "ARCHON_SYSTEM_CONFIG", "ARCHON_GLOBAL_USER_BIN"} {
+	for _, key := range []string{"CURATOR_CONFIG", "CURATOR_HOME", "CURATOR_SYSTEM_CONFIG", "CURATOR_GLOBAL_USER_BIN", "HALIGWARD_CONFIG", "HALIGWARD_HOME", "HALIGWARD_SYSTEM_CONFIG", "HALIGWARD_GLOBAL_USER_BIN", "ARCHON_CONFIG", "ARCHON_HOME", "ARCHON_SYSTEM_CONFIG", "ARCHON_GLOBAL_USER_BIN"} {
 		if err := os.Unsetenv(key); err != nil {
 			panic(err)
 		}

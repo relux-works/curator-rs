@@ -927,9 +927,11 @@ fn canonical_origin_lock_preview_and_standalone() -> TestResult {
     check_call(&mut preview("policy_path_untrusted")?)?;
     fs::rename(&legacy, &cfg)?;
     fs::create_dir(root.join(".haligward"))?;
-    symlink("missing", root.join(".haligward/catalog.toml"))?;
-    check_call(&mut preview("policy_path_untrusted")?)?;
-    fs::remove_file(root.join(".haligward/catalog.toml"))?;
+    for legacy_toml in ["catalog.toml", "runtimes.toml", "engines.toml"] {
+        symlink("missing", root.join(".haligward").join(legacy_toml))?;
+        check_call(&mut preview("policy_path_untrusted")?)?;
+        fs::remove_file(root.join(".haligward").join(legacy_toml))?;
+    }
     check_call(&mut preview("")?)?;
     assert!(!catalog.exists() && !lock.exists());
     fs::write(&lock, b"unchanged")?;

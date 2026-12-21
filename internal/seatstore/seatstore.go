@@ -1,7 +1,7 @@
-// Package seatstore resolves and persists declarative Haligward seat state
-// (launch.json and runtime.json) under the active Sanctuary home directory
-// while preserving backward compatibility with existing ~/.archon/sanctuary
-// and ~/.curator/session-host live sessions.
+// Package seatstore resolves and persists declarative Curator seat state
+// (launch.json and runtime.json) under the active session-host root directory
+// while preserving read compatibility with legacy ~/.haligward/sanctuary and
+// ~/.archon/sanctuary directories.
 package seatstore
 
 import (
@@ -14,36 +14,48 @@ import (
 	"github.com/relux-works/curator-rs/internal/launchspec"
 )
 
-// ResolveSanctuaryHome locates the active Sanctuary root directory without
-// moving or breaking existing ~/.archon/sanctuary or ~/.curator/session-host
-// directories.
-func ResolveSanctuaryHome(haligwardHome string) string {
-	for _, key := range []string{"HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME", "CURATOR_SESSION_HOST_HOME"} {
+// ResolveSanctuaryHome locates the active session-host root directory in the
+// same migration order as Rust SeatStore::discover_from (~/.curator/host >
+// ~/.curator/session-host > ~/.curator/sanctuary > ~/.haligward/sanctuary >
+// ~/.archon/sanctuary).
+func ResolveSanctuaryHome(curatorHome string) string {
+	for _, key := range []string{"CURATOR_HOST_HOME", "CURATOR_SESSION_HOST_HOME", "HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 			return v
 		}
 	}
 	userHome, _ := os.UserHomeDir()
-	cleanHome := filepath.Clean(strings.TrimSpace(haligwardHome))
+	cleanHome := filepath.Clean(strings.TrimSpace(curatorHome))
 	isUserRoot := false
 	if userHome != "" && cleanHome != "" {
-		for _, sub := range []string{".haligward", ".archon", ".curator"} {
+		for _, sub := range []string{".curator", ".haligward", ".archon"} {
 			if cleanHome == filepath.Clean(filepath.Join(userHome, sub)) {
 				isUserRoot = true
 				break
 			}
 		}
 	}
-	// For isolated/sandboxed homes (e.g. tests or custom HALIGWARD_HOME), keep
-	// seat state strictly under <haligwardHome>/sanctuary.
+	// For isolated/sandboxed homes (e.g. tests or custom CURATOR_HOME), keep
+	// seat state strictly under <curatorHome>/host (falling back to legacy
+	// <curatorHome>/sanctuary only when host is absent and sanctuary exists).
 	if cleanHome != "" && cleanHome != "." && !isUserRoot {
-		return filepath.Join(cleanHome, "sanctuary")
+		hostDir := filepath.Join(cleanHome, "host")
+		if st, err := os.Stat(hostDir); err == nil && st.IsDir() {
+			return hostDir
+		}
+		legacyDir := filepath.Join(cleanHome, "sanctuary")
+		if st, err := os.Stat(legacyDir); err == nil && st.IsDir() {
+			return legacyDir
+		}
+		return hostDir
 	}
 	if userHome != "" {
 		candidates := []string{
 			filepath.Join(userHome, ".curator", "host"),
-			filepath.Join(userHome, ".archon", "sanctuary"),
 			filepath.Join(userHome, ".curator", "session-host"),
+			filepath.Join(userHome, ".curator", "sanctuary"),
+			filepath.Join(userHome, ".haligward", "sanctuary"),
+			filepath.Join(userHome, ".archon", "sanctuary"),
 		}
 		for _, dir := range candidates {
 			if st, err := os.Stat(dir); err == nil && st.IsDir() {
@@ -53,7 +65,7 @@ func ResolveSanctuaryHome(haligwardHome string) string {
 		return candidates[0]
 	}
 	if cleanHome != "" && cleanHome != "." {
-		return filepath.Join(cleanHome, "sanctuary")
+		return filepath.Join(cleanHome, "host")
 	}
 	return filepath.Join(os.TempDir(), "curator-host")
 }

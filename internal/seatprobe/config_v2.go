@@ -256,9 +256,12 @@ var (
 	templateVarRe   = regexp.MustCompile(`\{\{([A-Z][A-Z0-9_]{0,63})\}\}`)
 
 	forbiddenSharedBinaries = map[string]bool{
-		"curator-seat":     true,
-		"curator-proxy":    true,
-		"curator-firewall": true,
+		"curator-seat":       true,
+		"curator-proxy":      true,
+		"curator-firewall":   true,
+		"haligward-seat":     true,
+		"haligward-proxy":    true,
+		"haligward-firewall": true,
 		"sudo":               true,
 		"su":                 true,
 		"launchctl":          true,
@@ -331,6 +334,7 @@ var (
 
 	allowedCommandBinRoots = []string{
 		"/opt/curator/bin",
+		"/opt/haligward/bin",
 		"/usr/bin",
 		"/opt/homebrew/bin",
 		"/usr/local/bin",
@@ -1488,6 +1492,28 @@ func BuildDesiredProxyPolicy(cfg SeatConfig, opHome string) (*seatproxy.PolicyCo
 	}
 	raw = append(raw, '\n')
 	return pc, raw, seatproxy.BytesSHA256(raw), nil
+}
+
+// BuildDesiredLegacyProxyPolicySHA256 independently serializes the validated
+// desired proxy policy using the legacy haligward-proxy-policy/v1 schema tag so
+// transitional convergence checks accept running legacy proxies without weakening
+// API/header/digest enforcement (P1-11).
+func BuildDesiredLegacyProxyPolicySHA256(cfg SeatConfig, opHome string) (string, error) {
+	pc, _, _, err := BuildDesiredProxyPolicy(cfg, opHome)
+	if err != nil || pc == nil {
+		return "", err
+	}
+	legacyPC := *pc
+	legacyPC.Version = seatproxy.LegacyPolicyConfigSchemaVersion
+	if err := legacyPC.Validate(); err != nil {
+		return "", err
+	}
+	raw, err := json.MarshalIndent(&legacyPC, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	raw = append(raw, '\n')
+	return seatproxy.BytesSHA256(raw), nil
 }
 
 // SeatEnvBinding records one key/value/source tuple before map construction.

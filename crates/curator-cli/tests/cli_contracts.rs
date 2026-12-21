@@ -754,7 +754,7 @@ fn legacy_environment_only_fallback_and_tier_precedence() -> Result {
     Ok(())
 }
 
-// Claim: complete third-tier profiles support all read views while sync, use and removal write only to the primary tier.
+// Claim: third-tier profiles/environments stay readable while profile/environment writes land in primary ~/.curator (ordinary config edits follow d617 selected-source no-split-brain).
 #[test]
 fn curator_profiles_are_readable_and_mutations_stay_primary() -> Result {
     let f = Fixture::new()?;
@@ -2291,5 +2291,24 @@ fn human_output_renders_profile_list_lines_and_single_seat_up_table() -> Result 
             && !up_text.contains("sanctuary_args") && !up_text.contains("seats:["),
         "{up_text}"
     );
+    Ok(())
+}
+
+// Claim (P1-4): mutating `up --fresh` refuses legacy-only session roots without removing runtime.json.
+#[test]
+fn up_fresh_refuses_legacy_session_root_without_mutation() -> Result {
+    let f = Fixture::new()?;
+    f.signed(&["codex_cli"])?;
+    f.providers()?;
+    let leg_seat = f.home().join(".haligward/sanctuary/sessions/alpha");
+    fs::create_dir_all(&leg_seat)?;
+    fs::write(leg_seat.join("launch.json"), serde_json::to_vec(&json!({
+        "version":"launch-spec/v1","seat":"alpha","harness":"codex_cli"
+    }))?)?;
+    let rt = leg_seat.join("runtime.json");
+    fs::write(&rt, b"{\"version\":\"seat-runtime/v1\"}")?;
+    let out = f.run(&["up", "alpha", "--fresh"])?;
+    assert!(!out.status.success() && rt.exists(), "legacy runtime.json must survive refused up --fresh");
+    assert_eq!(f.ok(&["seat", "list"])?.pointer("/seats/0/seat"), Some(&json!("alpha")));
     Ok(())
 }

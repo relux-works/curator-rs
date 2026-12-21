@@ -245,16 +245,57 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		return rep, err
 	}
 
-	// Safety guard: refuse to hijack an existing home directory belonging to a
-	// non-seat account (no valid matching .curator-seat.json marker).
+	// Safety guard (P0-1 / P1-2):
+	// 1. If the OS account already exists, its actual home directory MUST match
+	//    cfg.Home and carry a valid matching seat marker (never create a second
+	//    inconsistent seat identity under a different home path).
+	// 2. Even if the OS account does not exist yet, NEVER chown -R or adopt an
+	//    already-existing non-seat directory lacking a valid matching seat marker.
 	if acct.Exists {
-		if _, statErr := os.Stat(cfg.Home); statErr == nil {
+		if strings.TrimSpace(acct.HomeDir) != "" && !strings.EqualFold(filepath.Clean(acct.HomeDir), filepath.Clean(cfg.Home)) {
+			err := fmt.Errorf("seatprobe: refusing existing account %q whose OS home %s disagrees with requested home %s (migrate explicitly first)", cfg.User, acct.HomeDir, cfg.Home)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
+		}
+		if _, statErr := os.Lstat(cfg.Home); statErr == nil {
 			if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
 				err := fmt.Errorf("seatprobe: refusing to adopt existing user %q with home %s lacking valid seat marker: %w", cfg.User, cfg.Home, merr)
 				rep.OK = false
 				rep.Error = err.Error()
 				return rep, err
 			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			err := fmt.Errorf("seatprobe: inspecting existing account home %s: %w", cfg.Home, statErr)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
+		} else if strings.TrimSpace(acct.HomeDir) != "" {
+			// Existing account whose home is absent cannot skip marker verification safely unless migrated explicitly.
+			err := fmt.Errorf("seatprobe: refusing to adopt existing user %q with missing home %s lacking valid seat marker", cfg.User, cfg.Home)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
+		}
+	} else {
+		if info, statErr := os.Lstat(cfg.Home); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				err := fmt.Errorf("seatprobe: refusing non-directory/symlink existing home path %s", cfg.Home)
+				rep.OK = false
+				rep.Error = err.Error()
+				return rep, err
+			}
+			if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
+				err := fmt.Errorf("seatprobe: refusing to adopt pre-existing directory %s lacking valid seat marker for %q: %w", cfg.Home, cfg.User, merr)
+				rep.OK = false
+				rep.Error = err.Error()
+				return rep, err
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			err := fmt.Errorf("seatprobe: inspecting home path %s: %w", cfg.Home, statErr)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
 		}
 	}
 
@@ -578,11 +619,18 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 		return rep, nil
 	}
 
-	// HARD-REFUSE destroy --apply unless the Curator seat marker is valid!
+	// HARD-REFUSE destroy --apply unless the Curator seat marker is valid and
+	// matches the existing OS account's home directory!
 	if markerErr != nil {
 		rep.OK = false
 		rep.Error = markerErr.Error()
 		return rep, markerErr
+	}
+	if acct.Exists && strings.TrimSpace(acct.HomeDir) != "" && !strings.EqualFold(filepath.Clean(acct.HomeDir), filepath.Clean(cfg.Home)) {
+		err := fmt.Errorf("seatprobe: refusing to delete account %q whose OS home %s disagrees with target home %s", cfg.User, acct.HomeDir, cfg.Home)
+		rep.OK = false
+		rep.Error = err.Error()
+		return rep, err
 	}
 
 	euidFn := opts.GetEUID

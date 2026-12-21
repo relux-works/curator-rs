@@ -99,3 +99,39 @@ func TestResolverPrecedenceAndFailClosed(t *testing.T) {
 		t.Fatalf("expected structured permission_locked error, got %v", err)
 	}
 }
+
+func TestDefaultResolverHonorsCuratorPrecedenceAndPropagatesInvalidConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"CURATOR_CONFIG", "CURATOR_HOME", "HALIGWARD_CONFIG", "HALIGWARD_HOME", "ARCHON_CONFIG", "ARCHON_HOME", "CURATOR_SYSTEM_CONFIG", "HALIGWARD_SYSTEM_CONFIG", "ARCHON_SYSTEM_CONFIG", "CURATOR_SESSION_HOST"} {
+		t.Setenv(k, "")
+	}
+	curExe := writeMockScript(t, home, "curator-host-cur", "echo cur")
+	legExe := writeMockScript(t, home, "curator-host-leg", "echo leg")
+	curDir := filepath.Join(home, ".curator")
+	legDir := filepath.Join(home, ".haligward")
+	_ = os.MkdirAll(curDir, 0o700)
+	_ = os.MkdirAll(legDir, 0o700)
+	_ = os.WriteFile(filepath.Join(curDir, "config.json"), []byte(`{"schema_version":5,"skills_root":"/tmp/s","projects":{},"providers":{"session_host":{"executable":"`+curExe+`"}}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(legDir, "config.json"), []byte(`{"schema_version":5,"skills_root":"/tmp/s","projects":{},"providers":{"session_host":{"executable":"`+legExe+`"}}}`), 0o600)
+
+	r := DefaultResolver()
+	if r.LoadErr != nil {
+		t.Fatalf("DefaultResolver unexpected LoadErr: %v", r.LoadErr)
+	}
+	res, err := r.Resolve(config.ProviderRoleSessionHost)
+	if err != nil || res.Executable != curExe {
+		t.Fatalf("expected .curator/config.json to win over .haligward/config.json, got exe=%q err=%v", res.Executable, err)
+	}
+
+	// Invalid selected config MUST propagate fail-closed instead of silently falling back.
+	_ = os.WriteFile(filepath.Join(curDir, "config.json"), []byte(`{not valid json`), 0o600)
+	rBad := DefaultResolver()
+	if rBad.LoadErr == nil {
+		t.Fatalf("expected LoadErr on corrupt selected .curator/config.json")
+	}
+	var pe *Error
+	if _, err := rBad.Resolve(config.ProviderRoleSessionHost); !errors.As(err, &pe) || pe.Code != "config_invalid" {
+		t.Fatalf("expected config_invalid from Resolve, got %v", err)
+	}
+}

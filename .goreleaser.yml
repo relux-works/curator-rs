@@ -1,16 +1,32 @@
 version: 2
 
-project_name: curator
+project_name: curator-rs
 
 builds:
-  - id: curator
-    main: ./cmd/curator
-    binary: curator
+  - id: curator-seat
+    main: ./cmd/curator-seat
+    binary: curator-seat
     env: [CGO_ENABLED=0]
-    goos: [darwin, linux, windows]
+    goos: [darwin, linux]
     goarch: [amd64, arm64]
     ldflags:
-      - -s -w -X github.com/relux-works/curator/internal/version.value=v{{ .Version }}
+      - -s -w -X github.com/relux-works/curator-rs/internal/version.value=v{{ .Version }}
+  - id: curator-proxy
+    main: ./cmd/curator-proxy
+    binary: curator-proxy
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X github.com/relux-works/curator-rs/internal/version.value=v{{ .Version }}
+  - id: curator-firewall
+    main: ./cmd/curator-firewall
+    binary: curator-firewall
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X github.com/relux-works/curator-rs/internal/version.value=v{{ .Version }}
 
 archives:
   - id: default
@@ -31,7 +47,7 @@ sboms:
 notarize:
   macos:
     - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
-      ids: [curator]
+      ids: [curator-seat, curator-proxy, curator-firewall]
       sign:
         certificate: "{{ .Env.MACOS_SIGN_P12 }}"
         password: "{{ .Env.MACOS_SIGN_P12_PASSWORD }}"
@@ -60,7 +76,7 @@ nfpms:
   - id: packages
     package_name: curator
     vendor: Relux Works, LLC
-    homepage: https://github.com/relux-works/curator
+    homepage: https://github.com/relux-works/curator-rs
     maintainer: Ivan Oparin <oparin@me.com>
     description: Agent environment manager
     license: Apache-2.0
@@ -78,7 +94,7 @@ homebrew_casks:
       name: homebrew-tap
       token: "{{ .Env.TAP_GITHUB_TOKEN }}"
     directory: Casks
-    homepage: https://github.com/relux-works/curator
+    homepage: https://github.com/relux-works/curator-rs
     description: Agent environment manager
     license: Apache-2.0
 
@@ -91,14 +107,14 @@ scoops:
       name: scoop-bucket
       token: "{{ .Env.TAP_GITHUB_TOKEN }}"
     directory: bucket
-    homepage: https://github.com/relux-works/curator
+    homepage: https://github.com/relux-works/curator-rs
     description: Agent environment manager
     license: Apache-2.0
 
 release:
   github:
     owner: relux-works
-    name: curator
+    name: curator-rs
   draft: false
   # `auto` marks the GitHub release as a prerelease when the tag carries a
   # SemVer prerelease suffix, so an rc says what it is on the releases page
@@ -111,7 +127,7 @@ release:
     gh attestation verify <artifact> --owner relux-works
     cosign verify-blob \
       --certificate checksums.txt.pem --signature checksums.txt.sig \
-      --certificate-identity-regexp 'github.com/relux-works/curator' \
+      --certificate-identity-regexp 'github.com/relux-works/curator-rs' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
       checksums.txt
     ```

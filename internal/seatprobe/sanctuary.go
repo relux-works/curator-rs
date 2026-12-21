@@ -429,6 +429,9 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 func FindOperatorSanctuaryBinary() (string, error) {
 	// 1. Honor explicit provider override (CURATOR_SESSION_HOST or config.json providers.session_host).
 	r := providers.DefaultResolver()
+	if r.LoadErr != nil {
+		return "", fmt.Errorf("seatprobe: %w", r.LoadErr)
+	}
 	if strings.TrimSpace(os.Getenv("CURATOR_SESSION_HOST")) != "" || (r.Config != nil && r.Config.Providers[config.ProviderRoleSessionHost].Executable != "") {
 		resolved, err := r.Resolve(config.ProviderRoleSessionHost)
 		if err != nil {

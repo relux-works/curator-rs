@@ -355,6 +355,58 @@ type socketPolicy struct {
 	dirs, endpoints, deniedParents []string
 }
 
+// ValidateProtectedRootOwnership enforces exact seat/execution ownership for any
+// path residing under protected /opt/curator or /opt/haligward shared roots.
+// Used both during pure zero-write seat preflight and during Seatbelt profile
+// compilation for UnixSocketDirs and UnixSocketEndpoints.
+func ValidateProtectedRootOwnership(field, rawPath, seatName, execution string) error {
+	clean := filepath.Clean(strings.TrimSpace(rawPath))
+	if clean == "" || clean == "." {
+		return nil
+	}
+	low := strings.ToLower(clean)
+	seatLow := strings.ToLower(strings.TrimSpace(seatName))
+	execLow := strings.ToLower(strings.TrimSpace(execution))
+	for _, forbiddenRoot := range []string{"/opt/curator/bin", "/opt/curator/etc", "/opt/haligward/bin", "/opt/haligward/etc"} {
+		if low == forbiddenRoot || strings.HasPrefix(low, forbiddenRoot+"/") {
+			return fmt.Errorf("seatfirewall: %s %q cannot reside under protected root %s", field, clean, forbiddenRoot)
+		}
+	}
+	for _, seatsRoot := range []string{"/opt/curator/seats", "/opt/haligward/seats"} {
+		if low == seatsRoot {
+			return fmt.Errorf("seatfirewall: %s %q cannot target shared seats root %s", field, clean, seatsRoot)
+		}
+		if strings.HasPrefix(low, seatsRoot+"/") {
+			seg := strings.SplitN(strings.TrimPrefix(low, seatsRoot+"/"), "/", 2)[0]
+			if seg != seatLow {
+				return fmt.Errorf("seatfirewall: %s %q belongs to another seat under %s", field, clean, seatsRoot)
+			}
+			return nil
+		}
+	}
+	for _, root := range []string{"/opt/curator/run", "/opt/curator/voxloom", "/opt/haligward/run", "/opt/haligward/voxloom"} {
+		if low == root {
+			return fmt.Errorf("seatfirewall: %s %q cannot target shared runtime root %s", field, clean, root)
+		}
+		if strings.HasPrefix(low, root+"/") {
+			seg := strings.SplitN(strings.TrimPrefix(low, root+"/"), "/", 2)[0]
+			allowed := seg == seatLow
+			if !allowed {
+				if execLow != "" {
+					allowed = seg == execLow
+				} else {
+					allowed = seg == seatLow+"-lead"
+				}
+			}
+			if !allowed {
+				return fmt.Errorf("seatfirewall: %s %q belongs to another seat under %s", field, clean, root)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 func resolveSocketPolicy(p Policy) (*socketPolicy, error) {
 	unixDirs := make([]string, 0, len(p.UnixSocketDirs))
 	seen := make(map[string]bool, len(p.UnixSocketDirs))
@@ -371,33 +423,8 @@ func resolveSocketPolicy(p Policy) (*socketPolicy, error) {
 		// Enforce exact seat/execution ownership under protected shared roots
 		// even in standalone curator-firewall plan invocations (never accept
 		// arbitrary <seat>-* prefixes that could collide with sibling seat names).
-		low := strings.ToLower(canon)
-		if strings.HasPrefix(low, "/opt/curator/seats/") || strings.HasPrefix(low, "/opt/haligward/seats/") {
-			prefix := "/opt/curator/seats/"
-			if strings.HasPrefix(low, "/opt/haligward/seats/") {
-				prefix = "/opt/haligward/seats/"
-			}
-			seg := strings.SplitN(strings.TrimPrefix(low, prefix), "/", 2)[0]
-			if seg != seatLow {
-				return nil, fmt.Errorf("seatfirewall: unix_socket_dir %q belongs to another seat under %s", canon, strings.TrimSuffix(prefix, "/"))
-			}
-		} else {
-			for _, root := range []string{"/opt/curator/run", "/opt/curator/voxloom", "/opt/haligward/run", "/opt/haligward/voxloom"} {
-				if strings.HasPrefix(low, root+"/") {
-					seg := strings.SplitN(strings.TrimPrefix(low, root+"/"), "/", 2)[0]
-					allowed := seg == seatLow
-					if !allowed {
-						if execLow != "" {
-							allowed = seg == execLow
-						} else {
-							allowed = seg == seatLow+"-lead"
-						}
-					}
-					if !allowed {
-						return nil, fmt.Errorf("seatfirewall: unix_socket_dir %q belongs to another seat under %s", canon, root)
-					}
-				}
-			}
+		if err := ValidateProtectedRootOwnership("unix_socket_dir", canon, p.SeatName, p.Execution); err != nil {
+			return nil, err
 		}
 		if !seen[canon] {
 			seen[canon] = true
@@ -417,6 +444,12 @@ func resolveSocketPolicy(p Policy) (*socketPolicy, error) {
 			return nil, err
 		}
 		parent := filepath.Dir(endpoint)
+		if err := ValidateProtectedRootOwnership("unix_socket_endpoint", endpoint, p.SeatName, p.Execution); err != nil {
+			return nil, err
+		}
+		if err := ValidateProtectedRootOwnership("unix_socket_endpoint parent", parent, p.SeatName, p.Execution); err != nil {
+			return nil, err
+		}
 		lowerParent := strings.ToLower(parent)
 		for _, dir := range unixDirs {
 			// Any overlap with the endpoint also overlaps its parent.

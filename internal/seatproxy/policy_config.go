@@ -15,7 +15,7 @@ import (
 // PolicyConfigSchemaVersion versions the declarative per-seat proxy policy file.
 const (
 	PolicyConfigSchemaVersion       = "curator-proxy-policy/v1"
-	legacyPolicyConfigSchemaVersion = "haligward-proxy-policy/v1"
+	LegacyPolicyConfigSchemaVersion = "haligward-proxy-policy/v1"
 )
 
 // PolicyConfig declaratively configures a dedicated per-seat curator-proxy
@@ -173,7 +173,7 @@ func ComputeArtifactsSHA256(artifacts map[string]string, envDigest string) strin
 
 // Validate checks the declarative policy without accessing credential sources.
 func (cfg PolicyConfig) Validate() error {
-	if cfg.Version != "" && cfg.Version != PolicyConfigSchemaVersion && cfg.Version != legacyPolicyConfigSchemaVersion {
+	if cfg.Version != "" && cfg.Version != PolicyConfigSchemaVersion && cfg.Version != LegacyPolicyConfigSchemaVersion {
 		return fmt.Errorf("seatproxy: unsupported policy version %q (want %s)", cfg.Version, PolicyConfigSchemaVersion)
 	}
 	if strings.TrimSpace(cfg.SeatID) == "" {

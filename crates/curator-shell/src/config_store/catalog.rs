@@ -131,10 +131,13 @@ impl ModelEdit {
 }
 fn read_catalog(store: &ConfigStore, loaded: &LoadedConfig) -> Result<Option<String>> {
     let home = &store.paths.home_dir;
+    let legacy_present = ["catalog.toml", "runtimes.toml", "engines.toml"].iter().any(|name| {
+        !matches!(fs::symlink_metadata(home.join(".haligward").join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    });
     if store.paths.user_override().is_some() || !home.is_absolute()
         || std::env::var("HOME").ok().as_deref() != Some(path_text(home)?)
         || loaded.source_path.as_ref().is_some_and(|p| *p != home.join(".curator/config.json"))
-        || !matches!(fs::symlink_metadata(home.join(".haligward/catalog.toml")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        || legacy_present {
         return Err(CoreError::PolicyPathUntrusted.into());
     }
     fs_safe::read_private_regular_file_bounded(&home.join(".curator/catalog.toml"), json_ccj::MAX_JSON_BYTES)?

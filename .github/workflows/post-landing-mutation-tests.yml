@@ -1,4 +1,4 @@
-name: Post-landing curator deferred tests
+name: Post-landing curator Go seat and Rust workspace tests
 
 on:
   push:
@@ -8,10 +8,10 @@ permissions:
   contents: read
 
 jobs:
-  curator-deferred-tests:
-    name: macOS cmd/curator deferred race tests
+  curator-rust-and-seat-tests:
+    name: macOS Rust CLI & Go seat/proxy/firewall race tests
     runs-on: macos-latest
-    timeout-minutes: 70
+    timeout-minutes: 45
     env:
       GOTOOLCHAIN: local
       GOENV: "off"
@@ -23,36 +23,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
       - name: Verify Go toolchain identity
         shell: bash
         run: bash .github/ci/toolchain-identity.sh
-      - name: Inventory PR and post-landing test sets
+      - name: Run Rust workspace tests
+        shell: bash
+        run: cargo test --workspace --locked
+      - name: Run active Go seat/proxy/firewall race tests
         shell: bash
         run: |
           set -euo pipefail
-          bash .github/ci/isolated-test.sh go run ./tools/mutationinventory \
-            -mode inventory -package ./cmd/curator -timeout 60m \
-            -go-test-flags=-race -require-all \
-            -evidence .temp/ci-evidence/post-landing-mutation
-      - name: Run post-landing mutation and exhaustive tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          selector="$(go run ./tools/mutationinventory -mode post-landing-selector)"
-          bash .github/ci/isolated-test.sh go test -race -count=1 -timeout=60m -v \
-            -run "$selector" ./cmd/curator \
-            2>&1 | tee .temp/ci-evidence/post-landing-mutation/go-test.txt
-      - name: Sanitize uploaded evidence
-        id: sanitize_post_landing_evidence
-        if: always()
-        shell: bash
-        run: go run ./tools/sanitize-ci-evidence -source .temp/ci-evidence/post-landing-mutation -destination .temp/public-artifacts-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-post-landing
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.sanitize_post_landing_evidence.outcome == 'success'
-        with:
-          name: post-landing-mutation-evidence
-          path: .temp/public-artifacts-${{ github.run_id }}-${{ github.run_attempt }}-post-landing/
-          if-no-files-found: warn
+          go vet ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall ./internal/seatprobe ./internal/seatfirewall ./internal/seatproxy ./internal/seatstore ./internal/seatplugins ./internal/config ./internal/providers
+          go test -race -count=1 ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall ./internal/seatprobe ./internal/seatfirewall ./internal/seatproxy ./internal/seatstore ./internal/seatplugins ./internal/config ./internal/providers
+          go test -race -count=1 -run '^TestCmdHaligwardMirrorBoundary$' ./internal/harnessboundary

@@ -494,11 +494,16 @@ func TestNativeLifecycle(t *testing.T) {
 			if s.Credential != nil {
 				t.Fatal(s)
 			}
+			legacyAnchor, _ := seatfirewall.LegacySubAnchorForSeat(f.seat)
 			switch args {
 			case "-a " + anchor + " -sr":
 				return ExecResult{Stdout: legacyRules}
 			case "-a " + anchor + " -F all":
 				legacyRules = ""
+				return ExecResult{}
+			case "-a " + legacyAnchor + " -sr":
+				return ExecResult{}
+			case "-a " + legacyAnchor + " -F all":
 				return ExecResult{}
 			case "-X 123456":
 				liveToken = ""
@@ -636,11 +641,14 @@ func TestNativeLifecycle(t *testing.T) {
 	if info, err := os.Lstat(runnerSock); err != nil || info.Mode().Type() != os.ModeSocket {
 		t.Fatal("live runner socket changed", err)
 	}
+	legacyAnchor, _ := seatfirewall.LegacySubAnchorForSeat(f.seat)
 	if !slices.Equal(calls, []string{
 		"curator-host status --socket " + f.socket,
 		"pfctl -a " + anchor + " -sr",
+		"pfctl -a " + legacyAnchor + " -sr",
 		"curator-host status --socket " + f.socket,
 		"pfctl -a " + anchor + " -sr",
+		"pfctl -a " + legacyAnchor + " -sr",
 	}) {
 		t.Fatal(calls)
 	}
@@ -717,6 +725,7 @@ func TestNativeLifecycle(t *testing.T) {
 		"curator-host stop --socket " + f.socket,
 		"curator-host status --socket " + f.socket,
 		"pfctl -a " + anchor + " -sr",
+		"pfctl -a " + legacyAnchor + " -sr",
 	}) {
 		t.Fatal(calls)
 	}
@@ -1085,12 +1094,17 @@ func TestNativeLegacyPFPurgeAndUnsandboxedGuard(t *testing.T) {
 	o.Runner = nativeRunner(func(_ context.Context, s ExecSpec) ExecResult {
 		args := strings.Join(s.Args, " ")
 		if s.Binary == "/sbin/pfctl" {
+			legacyAnchor, _ := seatfirewall.LegacySubAnchorForSeat(f.seat)
 			switch args {
 			case "-a " + anchor + " -sr":
 				return ExecResult{Stdout: legacyRules}
 			case "-a " + anchor + " -F all":
 				pfFlushCount++
 				legacyRules = ""
+				return ExecResult{}
+			case "-a " + legacyAnchor + " -sr":
+				return ExecResult{}
+			case "-a " + legacyAnchor + " -F all":
 				return ExecResult{}
 			case "-X 111111":
 				return ExecResult{ExitCode: 1, Stderr: "pfctl: No such reference"}

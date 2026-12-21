@@ -451,9 +451,14 @@ func reconcileSeatIdentityV2(
 		}
 	}
 
-	// Check marker / account existence recovery invariant (R1:12).
+	// Check marker / account existence recovery invariant (R1:12, P0-1, P1-2, P1-9).
 	_, markerErr := VerifySeatMarker(cfg.User, cfg.Home)
 	if acct.Exists {
+		if strings.TrimSpace(acct.HomeDir) != "" && !strings.EqualFold(filepath.Clean(acct.HomeDir), filepath.Clean(cfg.Home)) {
+			return UserAccount{}, newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
+				fmt.Sprintf("existing OS user %q (uid=%d) has home %s which disagrees with configured home %s (migrate explicitly first)",
+					cfg.User, acct.UID, acct.HomeDir, cfg.Home), nil)
+		}
 		if markerErr != nil {
 			// Account exists without valid marker: allow deterministic resume ONLY
 			// when opRec proves WE created this exact UID in account_created phase!
@@ -475,6 +480,19 @@ func reconcileSeatIdentityV2(
 				fmt.Sprintf("seat user %q has unsafe uid=%d (operator uid=%d)", cfg.User, acct.UID, opID.UID), nil)
 		}
 	} else {
+		// Refuse adopting an already-existing unowned home directory when the OS account does not exist (P0-1).
+		if info, statErr := os.Lstat(cfg.Home); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("pre-existing seat home %s must be a real directory", cfg.Home), nil)
+			}
+			if markerErr != nil {
+				return UserAccount{}, newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
+					fmt.Sprintf("refusing to adopt pre-existing directory %s lacking valid seat marker for %q", cfg.Home, cfg.User), markerErr)
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return UserAccount{}, fmt.Errorf("inspecting seat home %s: %w", cfg.Home, statErr)
+		}
 		// Step 2: Persist creating_account BEFORE calling sysadminctl.
 		opRec.AccountPreexisted = false
 		opRec.LastVerifiedPhase = "creating_account"
@@ -570,8 +588,9 @@ func reconcileSeatIdentityV2(
 		return UserAccount{}, err
 	}
 
-	// Publish root-owned 0644 .curator-seat.json marker LAST (skipping rewrite if valid).
-	if _, merr := VerifySeatMarker(cfg.User, cfg.Home); merr != nil {
+	// Publish root-owned 0644 .curator-seat.json marker LAST, converting a verified
+	// legacy .haligward-seat.json cleanly once the new marker is verified on disk (P1-9).
+	if _, curErr := verifySingleSeatMarkerFile(MarkerPath(cfg.Home), cfg.User, cfg.Home); curErr != nil {
 		marker := SeatMarker{
 			Version:   SeatMarkerSchemaVersion,
 			User:      cfg.User,
@@ -580,9 +599,21 @@ func reconcileSeatIdentityV2(
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 			CreatedBy: opID.Username,
 		}
+		if legM, legErr := verifySingleSeatMarkerFile(LegacyMarkerPath(cfg.Home), cfg.User, cfg.Home); legErr == nil {
+			if legM.CreatedAt != "" {
+				marker.CreatedAt = legM.CreatedAt
+			}
+			if legM.CreatedBy != "" {
+				marker.CreatedBy = legM.CreatedBy
+			}
+		}
 		if err := writeSeatMarkerFile(MarkerPath(cfg.Home), marker); err != nil {
 			return UserAccount{}, err
 		}
+		if _, verr := verifySingleSeatMarkerFile(MarkerPath(cfg.Home), cfg.User, cfg.Home); verr != nil {
+			return UserAccount{}, verr
+		}
+		_ = os.Remove(LegacyMarkerPath(cfg.Home))
 		*steps = append(*steps, LifecycleStep{Name: "write_seat_marker_v2", Status: "applied", Detail: MarkerPath(cfg.Home)})
 	}
 	opRec.CreatedUID = acct.UID
@@ -696,6 +727,33 @@ func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, 
 	for _, c := range checks {
 		if err := ValidateRootDestinationPath(c.field, c.path, opID.HomeDir, allowedRoots); err != nil {
 			return err
+		}
+	}
+	// P0-2: Enforce exact seat/execution ownership under protected /opt/curator and
+	// /opt/haligward roots during zero-write preflight BEFORE any MkdirAll/Chmod/Chown.
+	ownedChecks := []struct {
+		field, path string
+	}{
+		{"seat.home", pol.Config.Home},
+		{"runtime.workspace", pol.Runtime.Workspace},
+		{"runtime.socket", pol.ResolvedHostSocket},
+		{"runtime.socket parent", filepath.Dir(pol.ResolvedHostSocket)},
+		{"runtime.sanctuary_home", pol.ResolvedSanctuaryHome},
+		{"runtime.proxy_ready_file", pol.Runtime.ProxyReadyFile},
+		{"runtime.proxy_ready_file parent", filepath.Dir(pol.Runtime.ProxyReadyFile)},
+	}
+	for _, d := range pol.SeatUnixSocketDirs {
+		ownedChecks = append(ownedChecks, struct{ field, path string }{"runtime.unix_socket_dirs", d})
+	}
+	for _, ep := range pol.ExternalUnixEndpoints {
+		ownedChecks = append(ownedChecks,
+			struct{ field, path string }{"unix_socket_endpoints", ep},
+			struct{ field, path string }{"unix_socket_endpoints parent", filepath.Dir(ep)},
+		)
+	}
+	for _, oc := range ownedChecks {
+		if err := seatfirewall.ValidateProtectedRootOwnership(oc.field, oc.path, pol.Config.Seat, pol.Runtime.Execution); err != nil {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
 		}
 	}
 	return nil
@@ -1019,7 +1077,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	if euid == 0 && !opts.RootOnly && a.sudo >= MinSeatUID {
 		regOwner = a.sudo
 	}
-	regLock, err := lockRegistryDir(ctx, dirs.RegistryDir, a, true, regOwner, opts.Timeout)
+	releaseRegLocks, err := lockRegistryDirsCoordinated(ctx, dirs.RegistryDir, a, true, regOwner, opts.Timeout)
 	if err != nil {
 		return fail(rep, err)
 	}
@@ -1032,7 +1090,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		}
 		collErr = writePendingClaim(dirs.ClaimsDir, claim, true)
 	}
-	regLock.Close()
+	releaseRegLocks()
 	if collErr != nil {
 		return fail(rep, collErr)
 	}

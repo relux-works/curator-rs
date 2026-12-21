@@ -258,7 +258,7 @@ Codex's `config.toml`. Writes are atomic `0o600` under an exclusive
 project (Claude's `hasCompletedOnboarding` included), and a re-run writes
 nothing; Antigravity and Kimi Code are only validated. `/`, broad system roots,
 the temp root and its ancestors, `$HOME` and the passwd home, their ancestors,
-the `.curator`/`.archon`/`.curator` tiers, the managed home (also when reached
+the `.curator`/`.haligward`/`.archon` tiers, the managed home (also when reached
 through a firmlink or bind mount), mount roots, directories not owned by the
 current user or writable by group or others, missing or non-directory paths,
 `..` and symlinked paths refuse with `path_escape_refused`, and so does a trust

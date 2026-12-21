@@ -1487,6 +1487,10 @@ impl Cli {
         let loaded = self.api.store.load_effective()?;
         let entry = preset.as_ref().map(|n| ConfigStore::preset_from_loaded(&loaded, n)).transpose()?;
         let store = shared(SeatStore::discover_from(&self.api.store.paths.home_dir))?;
+        if !dry_run && store.active_home() != store.sanctuary_home {
+            return Err(ShellError::from(CoreError::PolicyPathUntrusted)
+                .with_detail("legacy session root is read-only; migrate sessions to ~/.curator/host before running up"));
+        }
         let (mut specs, hashes): (Vec<LaunchSpec>, Vec<String>) = if let Some(entry) = entry {
             entry.seats.iter().map(|name| shared(store.read_launch_in_active(name)))
                 .collect::<Result<Vec<_>>>()?.into_iter().unzip()
@@ -1496,7 +1500,8 @@ impl Cli {
                 .collect::<Result<Vec<_>>>()?;
             (specs, Vec::new())
         } else {
-            (vec![shared(store.read_launch(args.required("seat")?))?], Vec::new())
+            let (spec, _) = shared(store.read_launch_in_active(args.required("seat")?))?;
+            (vec![spec], Vec::new())
         };
         // `HW-ENV-010`: every saved seat cwd is validated, and every trust merge checked, before
         // any seat is pre-trusted; a saved seat never upgrades an explicitly untrusted entry.

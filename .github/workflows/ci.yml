@@ -185,12 +185,6 @@ jobs:
             GOTOOLCHAIN=local GOENV=off \
             go test -count=1 -timeout=10m -v ./internal/buildrepo \
               -run '^Test(TrustedExecutableSelection|WindowsGitDoesNotForwardPolicyHandle|WindowsSSHPolicyDirectoryIsPrivate|WindowsSSHPolicyRecordReparse|NoSSHExecutableDiagnostic|TrustedGitFingerprintChange)$'
-          env -i PATH="$PATH" SystemRoot="$SYSTEMROOT" HOME="$test_home" \
-            TEMP="$test_home" TMP="$test_home" USERPROFILE="$test_home" \
-            GOCACHE="$test_home/go-cache" GOPATH="$test_home/go" \
-            GOTOOLCHAIN=local GOENV=off \
-            go test -count=1 -timeout=10m -v ./cmd/curator \
-              -run '^Test(ProductionGitTool(RejectsProjectPATH|IgnoresInheritedSSHWrapper)|ProductionBinaryDispatchesSSHWrapper)$'
 
   native-capture-workflow-contract:
     name: Native capture workflow contract
@@ -258,10 +252,6 @@ jobs:
             GOTOOLCHAIN=local GOENV=off \
             go test -count=1 -timeout=10m -v ./internal/buildrepo \
               -run '^Test(PipelinePreserves(SanitizedAcquisitionReasons|DeterministicAcquisitionRefusals)|TrustedExecutableSelection|TrustedGitFingerprintChange|NoSSHExecutableDiagnostic|ClassifyAdmissionCode|ResolvedTransport(FailClosedClassesStopAfterOneFetch|SSHWithoutKnownHostsRefusesBeforeTraffic|SSHAttemptBindsPerAttemptCredentials))$'
-          env -i PATH="$PATH" HOME="$test_home" TMPDIR="$test_home" \
-            GOTOOLCHAIN=local GOENV=off \
-            go test -count=1 -timeout=10m -v ./cmd/curator \
-              -run '^Test(ProductionGitToolRejectsProjectPATH|ProductionGitToolIgnoresInheritedSSHWrapper|DefaultLaneSelectsOwnWrapperWithoutInheritedGitSSH|DraftTransportDefaultGolden|ProductionExternalDepsFalseDrivesMirrorFetchToSink|ProductionBinaryDispatchesSSHWrapper)$'
       - name: Detect a dropped default-lane SSH policy
         shell: bash
         run: |
@@ -333,13 +323,10 @@ jobs:
           passed = {row.get("Test") for line in open("driver-tests.json") if (row := json.loads(line)).get("Action") == "pass"}
           assert required <= passed, required - passed
           PYCODE
-      - name: Unsupported-host CLI refusal through the production install path
-        shell: bash
-        run: bash .github/ci/isolated-test.sh go test -tags=curator_test_platform -count=1 -timeout=10m -v ./cmd/curator -run '^TestCompiledInstallRefusesUncoveredHost$'
       - name: Driver vet
         run: go vet ./internal/godriver
-      - name: Build manager
-        run: go build ./cmd/curator
+      - name: Build active Go seat/proxy/firewall binaries
+        run: go build ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall
       - name: Restore runner temporary tree permissions
         if: always() && runner.environment == 'self-hosted' && runner.os == 'Linux'
         continue-on-error: true
@@ -411,8 +398,8 @@ jobs:
           PYCODE
       - name: Driver vet
         run: go vet ./internal/godriver
-      - name: Build manager
-        run: go build ./cmd/curator
+      - name: Build active Go seat/proxy/firewall binaries
+        run: go build ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall
       - name: Restore runner temporary tree permissions
         if: always() && runner.environment == 'self-hosted' && runner.os == 'Linux'
         continue-on-error: true
@@ -877,7 +864,7 @@ jobs:
           CURATOR_CONFORMANCE_ROOT: ${{ github.workspace }}/protocol-spec/conformance/v1
         run: >-
           env -u GIT_DIR -u GIT_WORK_TREE go test -count=1 -timeout=10m
-          ./internal/envprofile ./cmd/curator ./internal/install
+          ./internal/envprofile ./internal/install
           -run '^(TestWindowsMCPMetadataRootRefusal|TestWindowsSourceReplayMetadataBoundary|TestWindowsDraftAcquisitionMetadataBoundary|TestMCPWindowsNarrowingControls|TestProfileMCP.*|TestProjectMCP.*|TestProjectRefreshGitBranchMembershipChangeThroughCLI)$'
 
       # Check the formerly cross-volume fixture paths and the slow Windows
@@ -890,7 +877,7 @@ jobs:
           CURATOR_CONFORMANCE_ROOT: ${{ github.workspace }}/protocol-spec/conformance/v1
         run: >-
           env -u GIT_DIR -u GIT_WORK_TREE go test -count=1 -timeout=10m
-          ./cmd/curator ./internal/crossconformance ./internal/install
+          ./internal/crossconformance ./internal/install
           -run '^(TestGlobalNativeOwnerCleanBootstrapInstall|TestMuseCLIAuthParentBoundary|TestSecurityPostureProfileInstallRefusesMCPDeclarations|TestDraftSourcesSemanticCasesBatch[23]|Test(Project|Global)DryRunKeepsEveryEphemeralPathInOneOperationPrivateRoot|Test(Global)?DryRunRemovesItsOperationPrivateRootOnFailure|TestAuthoritativeDryRunCasesMutateNothingPersistent|TestDryRunEffectBindingsSeeWhatARealOperationWrites)$'
 
       - name: Windows lease compatibility preflight

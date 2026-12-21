@@ -65,22 +65,28 @@ type Resolved struct {
 // Resolver resolves and invokes configured providers for a machine config.
 type Resolver struct {
 	Config      *config.Config
+	LoadErr     error // non-nil when an existing or explicitly selected config failed to load
 	FlagMap     map[string]string // optional explicit CLI overrides by role
 	Getenv      func(string) string
 	LookPath    func(string) (string, error)
 	FallbackDir string // defaults to ~/.local/bin
 }
 
-// DefaultResolver loads the user's machine config (best-effort if absent) and
-// returns a Resolver backed by os.Getenv and exec.LookPath.
+// DefaultResolver loads the user's machine config (failing closed via LoadErr
+// when an existing or explicitly selected config is invalid) and returns a
+// Resolver backed by os.Getenv and exec.LookPath.
 func DefaultResolver() *Resolver {
 	var cfg *config.Config
+	var loadErr error
 	if p := config.UserPath(); p != "" {
-		if loaded, err := config.Load(p, nil); err == nil {
+		loaded, err := config.Load(p, nil)
+		if err == nil {
 			cfg = loaded
+		} else if config.UserPathSource() != "default" || !errors.Is(err, os.ErrNotExist) {
+			loadErr = fmt.Errorf("loading machine config %s: %w", p, err)
 		}
 	}
-	return &Resolver{Config: cfg}
+	return &Resolver{Config: cfg, LoadErr: loadErr}
 }
 
 func (r *Resolver) getenv(k string) string {
@@ -99,6 +105,9 @@ func (r *Resolver) lookPath(file string) (string, error) {
 
 // Resolve resolves the executable, prefix args, timeout, and static env for role.
 func (r *Resolver) Resolve(role string) (Resolved, error) {
+	if r != nil && r.LoadErr != nil {
+		return Resolved{}, &Error{Code: "config_invalid", Role: role, Message: r.LoadErr.Error(), Err: r.LoadErr}
+	}
 	spec, ok := config.LookupProviderRole(role)
 	if !ok {
 		return Resolved{}, &Error{Code: "unknown_provider_role", Role: role, Message: fmt.Sprintf("unsupported provider role %q", role)}

@@ -622,7 +622,13 @@ func proxyMetadataForOperator(path string, a manifestAccess, seatUID, allowedOpe
 
 func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess) (SeatConfig, error) {
 	cfg := SeatConfig{Seat: seat, Home: home}
-	raw, _, err := readMetadataPath(MarkerPath(home), nil)
+	markerFile := MarkerPath(home)
+	if _, serr := os.Lstat(markerFile); errors.Is(serr, os.ErrNotExist) {
+		if _, lerr := os.Lstat(LegacyMarkerPath(home)); lerr == nil {
+			markerFile = LegacyMarkerPath(home)
+		}
+	}
+	raw, _, err := readMetadataPath(markerFile, nil)
 	if err != nil {
 		return cfg, err
 	}
@@ -659,6 +665,16 @@ func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess)
 	}
 	sessions := filepath.Join(home, ".curator", "host", "sessions")
 	d, err := openPathDir(sessions, false, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		legacySessions := filepath.Join(home, ".haligward", "sanctuary", "sessions")
+		if ld, lerr := openPathDir(legacySessions, false, 0); lerr == nil {
+			sessions = legacySessions
+			d = ld
+			err = nil
+		} else if !errors.Is(lerr, os.ErrNotExist) {
+			return cfg, lerr
+		}
+	}
 	if err != nil {
 		return cfg, err
 	}
@@ -791,7 +807,9 @@ func RegisterSeats(opts RegisterOptions) (RegisterBatchResult, error) {
 					continue
 				}
 				home := filepath.Join(root, entry.Name())
-				if _, e := os.Lstat(MarkerPath(home)); errors.Is(e, os.ErrNotExist) {
+				_, curErr := os.Lstat(MarkerPath(home))
+				_, legErr := os.Lstat(LegacyMarkerPath(home))
+				if errors.Is(curErr, os.ErrNotExist) && errors.Is(legErr, os.ErrNotExist) {
 					continue
 				}
 				add(discoverManifest(entry.Name(), home, opts, a))

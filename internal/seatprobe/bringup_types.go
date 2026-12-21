@@ -88,6 +88,7 @@ type SeatUpOptions struct {
 	OpsDir                 string
 	ClaimsDir              string
 	PFTokenDir             string
+	LegacyPFTokenDir       string
 	SharedBinDir           string
 	DryRun                 bool
 	Verify                 bool
@@ -145,7 +146,8 @@ type SeatDownOptions struct {
 	SandboxDir   string
 	LockDir      string
 	ClaimsDir    string
-	PFTokenDir   string
+	PFTokenDir       string
+	LegacyPFTokenDir string
 	SharedBinDir string
 	DryRun       bool
 	Timeout      time.Duration

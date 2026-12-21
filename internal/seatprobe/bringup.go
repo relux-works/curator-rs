@@ -187,7 +187,7 @@ func checkSeatSymlinks(ctx context.Context, cfg SeatConfig) error {
 			return err
 		}
 	}
-	for _, target := range []string{rt.Workspace, rt.SanctuaryHome, sessionDir(*rt), rt.PlanFile, MarkerPath(cfg.Home)} {
+	for _, target := range []string{rt.Workspace, rt.SanctuaryHome, sessionDir(*rt), rt.PlanFile, MarkerPath(cfg.Home), LegacyMarkerPath(cfg.Home)} {
 		if target == "" || !isUnderDir(target, cfg.Home) {
 			continue
 		}
@@ -713,19 +713,26 @@ func countPFRules(stdout string) int {
 }
 
 // verifyLegacyPFClean enforces DIR-101: zero PF user/group rules may remain in
-// the seat's legacy PF sub-anchor (XNU tcbinfo.ipi_lock deadlock hazard).
+// EITHER the current Curator or legacy Haligward PF sub-anchor (XNU tcbinfo.ipi_lock
+// deadlock hazard, P1-10).
 func (e seatEngine) verifyLegacyPFClean(ctx context.Context, seat string, pf *PFCheckResult) error {
-	r, err := e.run(ctx, pfSpec("-a", pf.Anchor, "-sr"))
-	if err != nil {
-		pf.Status = "failed"
-		pf.Detail = err.Error()
-		return err
+	anchors := []string{pf.Anchor}
+	if leg, err := seatfirewall.LegacySubAnchorForSeat(seat); err == nil && leg != pf.Anchor {
+		anchors = append(anchors, leg)
 	}
-	if n := countPFRules(r.Stdout); n > 0 {
-		pf.Status = "legacy_pf_present"
-		pf.RuleCount = n
-		pf.Detail = fmt.Sprintf("legacy PF anchor %s still has %d rule(s) (XNU tcbinfo.ipi_lock deadlock hazard); run: sudo curator-seat down %s", pf.Anchor, n, seat)
-		return errors.New(pf.Detail)
+	for _, anchor := range anchors {
+		r, err := e.run(ctx, pfSpec("-a", anchor, "-sr"))
+		if err != nil {
+			pf.Status = "failed"
+			pf.Detail = err.Error()
+			return err
+		}
+		if n := countPFRules(r.Stdout); n > 0 {
+			pf.Status = "legacy_pf_present"
+			pf.RuleCount = n
+			pf.Detail = fmt.Sprintf("legacy PF anchor %s still has %d rule(s) (XNU tcbinfo.ipi_lock deadlock hazard); run: sudo curator-seat down %s", anchor, n, seat)
+			return errors.New(pf.Detail)
+		}
 	}
 	pf.RuleCount = 0
 	if pf.Status != "purged" {
@@ -2494,51 +2501,65 @@ func readPFToken(dir *os.File, name string) (string, error) {
 	return token, nil
 }
 
-// purgeLegacyPF removes any legacy pre-DIR-101 PF sub-anchor rules and
-// reference-counted PF enable token for this seat. It NEVER loads PF rules,
-// NEVER calls pfctl -E / -d / global -F all, and NEVER creates tokenDir.
-func (e seatEngine) purgeLegacyPF(ctx context.Context, seat, anchor, tokenDir string, steps *[]LifecycleStep, pf *PFCheckResult, dryRun bool) error {
+// purgeLegacyPF removes any legacy pre-DIR-101 PF sub-anchor rules (checking BOTH
+// Curator and legacy Haligward anchor namespaces) and reference-counted PF enable
+// tokens for this seat (P1-10). It NEVER loads PF rules, NEVER calls pfctl -E / -d /
+// global -F all, and NEVER creates token directories.
+func (e seatEngine) purgeLegacyPF(ctx context.Context, seat, anchor, tokenDir, legacyTokenDir string, steps *[]LifecycleStep, pf *PFCheckResult, dryRun bool) error {
+	anchors := []string{anchor}
+	if leg, err := seatfirewall.LegacySubAnchorForSeat(seat); err == nil && leg != anchor {
+		anchors = append(anchors, leg)
+	}
 	if dryRun {
 		*steps = append(*steps, LifecycleStep{
 			Name:    "legacy_pf_purge",
 			Status:  "planned",
 			Command: []string{"/sbin/pfctl", "-a", anchor, "-F", "all"},
-			Detail:  "purge legacy PF sub-anchor and token if present (zero PF user rules loaded)",
+			Detail:  fmt.Sprintf("purge legacy PF sub-anchors (%s) and tokens if present (zero PF user rules loaded)", strings.Join(anchors, ", ")),
 		})
 		pf.Status = "planned"
 		pf.Detail = "legacy PF sub-anchor purged if present; zero PF user rules loaded"
 		return nil
 	}
 	purged := false
-	cur, err := e.run(ctx, pfSpec("-a", anchor, "-sr"))
-	if err != nil {
-		pf.Status = "failed"
-		pf.Detail = err.Error()
-		return err
-	}
-	if countPFRules(cur.Stdout) > 0 {
-		if _, err := e.step(ctx, steps, "legacy_pf_flush", pfSpec("-a", anchor, "-F", "all"), false); err != nil {
+	for _, a := range anchors {
+		cur, err := e.run(ctx, pfSpec("-a", a, "-sr"))
+		if err != nil {
 			pf.Status = "failed"
 			pf.Detail = err.Error()
 			return err
 		}
-		purged = true
-	} else {
-		*steps = append(*steps, LifecycleStep{Name: "legacy_pf_flush", Status: "skipped", Detail: "legacy PF anchor already empty"})
+		if countPFRules(cur.Stdout) > 0 {
+			if _, err := e.step(ctx, steps, "legacy_pf_flush", pfSpec("-a", a, "-F", "all"), false); err != nil {
+				pf.Status = "failed"
+				pf.Detail = err.Error()
+				return err
+			}
+			purged = true
+		} else {
+			*steps = append(*steps, LifecycleStep{Name: "legacy_pf_flush", Status: "skipped", Detail: fmt.Sprintf("legacy PF anchor %s already empty", a)})
+		}
 	}
 
 	tokenName := seat + ".token"
-	dir, err := lockLegacyPFDir(ctx, tokenDir)
-	if errors.Is(err, os.ErrNotExist) {
-		// No legacy token directory exists — clean state.
-	} else if err != nil {
-		pf.Status = "failed"
-		pf.Detail = err.Error()
-		return err
-	} else {
-		defer dir.Close()
+	tokenDirs := []string{tokenDir}
+	if legacyTokenDir != "" && filepath.Clean(legacyTokenDir) != filepath.Clean(tokenDir) {
+		tokenDirs = append(tokenDirs, legacyTokenDir)
+	}
+	for _, td := range tokenDirs {
+		dir, err := lockLegacyPFDir(ctx, td)
+		if errors.Is(err, os.ErrNotExist) {
+			// No legacy token directory exists — clean state.
+			continue
+		}
+		if err != nil {
+			pf.Status = "failed"
+			pf.Detail = err.Error()
+			return err
+		}
 		token, terr := readPFToken(dir, tokenName)
 		if terr != nil {
+			dir.Close()
 			pf.Status = "failed"
 			pf.Detail = terr.Error()
 			return terr
@@ -2549,6 +2570,7 @@ func (e seatEngine) purgeLegacyPF(ctx context.Context, seat, anchor, tokenDir st
 				// after reboot or external pfctl -d), clean up the stale file.
 				live, lErr := e.pfTokenLive(ctx, token)
 				if lErr != nil || live {
+					dir.Close()
 					pf.Status = "failed"
 					pf.Detail = rerr.Error()
 					return rerr
@@ -2557,17 +2579,20 @@ func (e seatEngine) purgeLegacyPF(ctx context.Context, seat, anchor, tokenDir st
 				(*steps)[len(*steps)-1].Detail = "stale legacy PF token removed"
 			}
 			if uerr := unix.Unlinkat(int(dir.Fd()), tokenName, 0); uerr != nil && !errors.Is(uerr, os.ErrNotExist) {
+				dir.Close()
 				pf.Status = "failed"
 				pf.Detail = uerr.Error()
 				return uerr
 			}
 			if serr := dir.Sync(); serr != nil {
+				dir.Close()
 				pf.Status = "failed"
 				pf.Detail = serr.Error()
 				return serr
 			}
 			purged = true
 		}
+		dir.Close()
 	}
 
 	if purged {
@@ -2727,6 +2752,10 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		return err
 	}
 	tokenDir := fallback(o.PFTokenDir, DefaultPFTokenDir)
+	legacyTokenDir := o.LegacyPFTokenDir
+	if legacyTokenDir == "" && filepath.Clean(tokenDir) == DefaultPFTokenDir {
+		legacyTokenDir = LegacyPFTokenDir
+	}
 	r.Sandbox = SandboxCheckResult{
 		Backend:                    fw.Name(),
 		ProfilePath:                profilePath,
@@ -2757,7 +2786,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		if _, err = e.step(ctx, &r.Steps, "sandbox_validate", validateSpec, true); err != nil {
 			return err
 		}
-		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, true); err != nil {
+		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, legacyTokenDir, &r.Steps, &r.PF, true); err != nil {
 			return err
 		}
 		_, err = e.step(ctx, &r.Steps, "sanctuary_start", start, true)
@@ -2831,7 +2860,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
 			return fmt.Errorf("existing running Sanctuary host failed Seatbelt check (%w); legacy PF left untouched — run: sudo curator-seat down %s && sudo curator-seat up %s", sbErr, cfg.Seat, cfg.Seat)
 		}
-		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, false); err != nil {
+		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, legacyTokenDir, &r.Steps, &r.PF, false); err != nil {
 			return err
 		}
 		if curSt, stErr := readSeatLaunchState(lifeLock.dir, cfg.Seat); stErr == nil {
@@ -3021,7 +3050,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		if _, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true); sbErr != nil {
 			return rollbackNew(sbErr)
 		}
-		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, false); err != nil {
+		if err = e.purgeLegacyPF(ctx, cfg.Seat, anchor, tokenDir, legacyTokenDir, &r.Steps, &r.PF, false); err != nil {
 			return rollbackNew(err)
 		}
 	}
@@ -3218,6 +3247,10 @@ func (e seatEngine) downLocked(ctx context.Context, m registeredManifest, o Seat
 		return err
 	}
 	tokenDir := fallback(o.PFTokenDir, DefaultPFTokenDir)
+	legacyTokenDir := o.LegacyPFTokenDir
+	if legacyTokenDir == "" && filepath.Clean(tokenDir) == DefaultPFTokenDir {
+		legacyTokenDir = LegacyPFTokenDir
+	}
 	r.Sandbox = SandboxCheckResult{
 		Backend:     seatfirewall.MacOSSeatbeltBackendName,
 		ProfilePath: profilePath,
@@ -3230,7 +3263,7 @@ func (e seatEngine) downLocked(ctx context.Context, m registeredManifest, o Seat
 			return err
 		}
 		r.Steps = append(r.Steps, LifecycleStep{Name: "sandbox_remove", Status: "planned", Detail: profilePath})
-		return e.purgeLegacyPF(ctx, m.cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, true)
+		return e.purgeLegacyPF(ctx, m.cfg.Seat, anchor, tokenDir, legacyTokenDir, &r.Steps, &r.PF, true)
 	}
 
 	if e.defaultKernelHook {
@@ -3360,7 +3393,7 @@ func (e seatEngine) downLocked(ctx context.Context, m registeredManifest, o Seat
 		return err
 	}
 
-	return e.purgeLegacyPF(ctx, m.cfg.Seat, anchor, tokenDir, &r.Steps, &r.PF, false)
+	return e.purgeLegacyPF(ctx, m.cfg.Seat, anchor, tokenDir, legacyTokenDir, &r.Steps, &r.PF, false)
 }
 
 // SeatDown stops each selected Sanctuary before removing its Seatbelt profile

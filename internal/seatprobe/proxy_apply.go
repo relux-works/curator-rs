@@ -24,10 +24,11 @@ import (
 )
 
 const (
-	proxyLaunchLabelPrefix   = "works.relux.curator-proxy."
-	proxyRetiredSchema       = "seat-proxy-retired/v1"
-	maxProxyReadyFileBytes   = 256 << 10
-	maxProxyRetiredFileBytes = 16 << 10
+	proxyLaunchLabelPrefix       = "works.relux.curator-proxy."
+	legacyProxyLaunchLabelPrefix = "works.relux.haligward-proxy."
+	proxyRetiredSchema           = "seat-proxy-retired/v1"
+	maxProxyReadyFileBytes       = 256 << 10
+	maxProxyRetiredFileBytes     = 16 << 10
 )
 
 // ProxyProfileSummary mirrors cmd/curator-proxy's per-profile ready metadata.
@@ -316,8 +317,16 @@ func ReadAndVerifyProxyConvergence(
 			"running proxy does not enforce block_unknown=true", nil)
 	}
 	if receipt.PolicySHA256 != desiredPolicySHA256 {
-		return nil, ProxyHealthProbe{}, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-			fmt.Sprintf("proxy policy_sha256 %q != desired %q", receipt.PolicySHA256, desiredPolicySHA256), nil)
+		legacyMatched := false
+		if desiredPolicySHA256 != "" {
+			if legacySHA, lerr := BuildDesiredLegacyProxyPolicySHA256(pol.Config, opID.HomeDir); lerr == nil && legacySHA != "" && receipt.PolicySHA256 == legacySHA {
+				legacyMatched = true
+			}
+		}
+		if !legacyMatched {
+			return nil, ProxyHealthProbe{}, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("proxy policy_sha256 %q != desired %q", receipt.PolicySHA256, desiredPolicySHA256), nil)
+		}
 	}
 	if desiredPolicySHA256 == "" && receipt.CapabilityRules != 0 {
 		return nil, ProxyHealthProbe{}, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
@@ -610,7 +619,9 @@ func ProxyApply(ctx context.Context, opts ProxyApplyOptions) (ProxyApplyReport, 
 		}
 	}
 	label := proxyLaunchLabelPrefix + cfg.Seat
+	legacyLabel := legacyProxyLaunchLabelPrefix + cfg.Seat
 	plistPath := filepath.Join(opID.HomeDir, "Library", "LaunchAgents", label+".plist")
+	legacyPlistPath := filepath.Join(opID.HomeDir, "Library", "LaunchAgents", legacyLabel+".plist")
 	opProxyDir := filepath.Join(opID.HomeDir, ".curator", "proxy", cfg.Seat)
 	policyPath := filepath.Join(opProxyDir, "policy.json")
 	auditLog := filepath.Join(opProxyDir, "audit.jsonl")
@@ -693,12 +704,29 @@ func ProxyApply(ctx context.Context, opts ProxyApplyOptions) (ProxyApplyReport, 
 		policySame = true
 	}
 
+	legacyPlistInfo, legacyPlistErr := os.Lstat(legacyPlistPath)
+	legacyPlistPresent := legacyPlistErr == nil || !errors.Is(legacyPlistErr, os.ErrNotExist)
+	if legacyPlistErr == nil && (legacyPlistInfo.Mode()&os.ModeSymlink != 0 || !legacyPlistInfo.Mode().IsRegular()) {
+		err := newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("legacy LaunchAgent plist %s must be a regular file (not symlink/dir)", legacyPlistPath), nil)
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = err.Error()
+		return rep, err
+	}
+	if legacyPlistErr != nil && !errors.Is(legacyPlistErr, os.ErrNotExist) {
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = legacyPlistErr.Error()
+		return rep, legacyPlistErr
+	}
+
 	probeFn := opts.HealthProbe
 	if probeFn == nil {
 		probeFn = DefaultProxyHealthProbe
 	}
-	if plistSame && policySame {
-		if receipt, _, verr := ReadAndVerifyProxyConvergence(ctx, pol, opID, 0, desiredPolicySHA256, probeFn); verr == nil {
+	if plistSame && policySame && !legacyPlistPresent {
+		if receipt, _, verr := ReadAndVerifyProxyConvergence(ctx, pol, opID, 0, desiredPolicySHA256, probeFn); verr == nil && receipt.PolicySHA256 == desiredPolicySHA256 {
 			_ = os.Remove(filepath.Join(readyDir, "retired.json"))
 			rep.Status = "unchanged"
 			rep.InstanceID = receipt.InstanceID
@@ -737,7 +765,36 @@ func ProxyApply(ctx context.Context, opts ProxyApplyOptions) (ProxyApplyReport, 
 		runner = OSRunner{}
 	}
 	serviceTarget := opID.LaunchDomain + "/" + label
+	legacyServiceTarget := opID.LaunchDomain + "/" + legacyLabel
 	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", serviceTarget}})
+	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", legacyServiceTarget}})
+	if legacyPlistPresent {
+		// Confirm legacy listener retired (TCP ECONNREFUSED) before removing legacy plist
+		// and activating the Curator LaunchAgent on the same port (P1-12).
+		retireDeadline := time.Now().Add(3 * time.Second)
+		for {
+			probe, perr := probeFn(ctx, pol.EffectiveProxyPort)
+			if probe.ConfirmedUnreachable && !probe.Reachable && !probe.OK {
+				break
+			}
+			if time.Now().After(retireDeadline) {
+				err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+					fmt.Sprintf("legacy proxy listener (%s) on 127.0.0.1:%d still active after bootout (reachable=%t status=%d err=%v)",
+						legacyLabel, pol.EffectiveProxyPort, probe.Reachable, probe.StatusCode, perr), perr)
+				rep.OK = false
+				rep.Status = "error"
+				rep.Error = err.Error()
+				return rep, err
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if rerr := os.Remove(legacyPlistPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			rep.OK = false
+			rep.Status = "error"
+			rep.Error = rerr.Error()
+			return rep, rerr
+		}
+	}
 	bootRes := runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootstrap", opID.LaunchDomain, plistPath}})
 	if bootRes.ExitCode != 0 {
 		detail := strings.TrimSpace(bootRes.Stderr + " " + bootRes.Stdout)
@@ -890,7 +947,9 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	}
 
 	label := proxyLaunchLabelPrefix + opts.Seat
+	legacyLabel := legacyProxyLaunchLabelPrefix + opts.Seat
 	plistPath := filepath.Join(opID.HomeDir, "Library", "LaunchAgents", label+".plist")
+	legacyPlistPath := filepath.Join(opID.HomeDir, "Library", "LaunchAgents", legacyLabel+".plist")
 	opProxyDir := filepath.Join(opID.HomeDir, ".curator", "proxy", opts.Seat)
 	policyPath := filepath.Join(opProxyDir, "policy.json")
 	readyPath := filepath.Join(proxyRunDir, "proxy-ready.json")
@@ -921,7 +980,7 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 
 	if opts.DryRun {
 		rep.Status = "dry_run"
-		rep.RemovedFiles = []string{plistPath, policyPath, readyPath, envDir}
+		rep.RemovedFiles = []string{plistPath, legacyPlistPath, policyPath, readyPath, envDir}
 		return rep, nil
 	}
 
@@ -930,6 +989,7 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		runner = OSRunner{}
 	}
 	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + label}})
+	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + legacyLabel}})
 
 	probeFn := opts.HealthProbe
 	if probeFn == nil {
@@ -939,11 +999,12 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	// P0-06: NEVER publish a new retired.json or claim retirement without a resolved
 	// operation-bound port AND confirmed TCP ECONNREFUSED! Idempotent short-circuit is
 	// permitted ONLY when an already-verified retired.json for this exact operation/seat/operator
-	// exists AND managed artifacts/plist are absent AND any resolved ports are confirmed unreachable.
+	// exists AND managed artifacts/plists are absent AND any resolved ports are confirmed unreachable.
 	_, readyStatErr := os.Lstat(readyPath)
 	_, plistStatErr := os.Lstat(plistPath)
+	_, legacyPlistStatErr := os.Lstat(legacyPlistPath)
 	if len(portsToProbe) == 0 {
-		if opIDStr != "" && errors.Is(readyStatErr, os.ErrNotExist) && errors.Is(plistStatErr, os.ErrNotExist) {
+		if opIDStr != "" && errors.Is(readyStatErr, os.ErrNotExist) && errors.Is(plistStatErr, os.ErrNotExist) && errors.Is(legacyPlistStatErr, os.ErrNotExist) {
 			if _, retErr := readProxyRetiredReceipt(retiredPath, opIDStr, opts.Seat, opID.UID); retErr == nil {
 				rep.Status = "retired"
 				return rep, nil
@@ -981,7 +1042,7 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 
 	// Only remove managed plist, policy.json, proxy-ready.json, and env/ AFTER
 	// confirmed TCP unreachability (preserving operator inputs & audit.jsonl).
-	for _, fpath := range []string{plistPath, policyPath, readyPath} {
+	for _, fpath := range []string{plistPath, legacyPlistPath, policyPath, readyPath} {
 		if err := os.Remove(fpath); err == nil {
 			rep.RemovedFiles = append(rep.RemovedFiles, fpath)
 		} else if !errors.Is(err, os.ErrNotExist) {

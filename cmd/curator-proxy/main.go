@@ -626,6 +626,13 @@ func containsFlag(args []string, flagName string) bool {
 	return false
 }
 
+func hasReservedManagerPrefix(key string) bool {
+	upper := strings.ToUpper(key)
+	return strings.HasPrefix(upper, "CURATOR_") ||
+		strings.HasPrefix(upper, "HALIGWARD_") ||
+		strings.HasPrefix(upper, "ARCHON_")
+}
+
 func buildChildEnv(base []string, overrides map[string]string, scrubKey string) []string {
 	merged := map[string]string{}
 	for _, kv := range base {
@@ -633,7 +640,7 @@ func buildChildEnv(base []string, overrides map[string]string, scrubKey string) 
 		if !ok {
 			continue
 		}
-		if scrubKey != "" && k == scrubKey {
+		if (scrubKey != "" && k == scrubKey) || hasReservedManagerPrefix(k) {
 			continue
 		}
 		merged[k] = v

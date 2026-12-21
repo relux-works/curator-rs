@@ -26,17 +26,20 @@ const (
 	maxAgentsMDBytes            = 256 << 10
 	maxProxyArtifactFiles       = 32
 	maxProxyArtifactFileBytes   = 1 << 20
-	managedInventoryRelDir      = ".curator-managed"
-	managedInventoryFile        = "inventory.json"
-	managedInventoryPendingFile = ".inventory.pending"
-	managedProxyArtifactsFile   = "proxy-artifacts.json"
-	managedProxyPendingFile     = ".proxy-artifacts.pending"
-	managedInventorySchema      = "seat-managed-inventory/v1"
-	managedPendingSchema        = "seat-managed-inventory-pending/v1"
-	managedProxyArtifactsSchema = "seat-proxy-artifacts/v1"
-	seatProxyArtifactsRelDir    = ".curator-proxy"
-	zshenvEnvBeginMarker        = "# >>> curator-seat MANAGED ENV >>>"
-	zshenvEnvEndMarker          = "# <<< curator-seat MANAGED ENV <<<"
+	managedInventoryRelDir       = ".curator-managed"
+	legacyManagedInventoryRelDir = ".haligward-managed"
+	managedInventoryFile         = "inventory.json"
+	managedInventoryPendingFile  = ".inventory.pending"
+	managedProxyArtifactsFile    = "proxy-artifacts.json"
+	managedProxyPendingFile      = ".proxy-artifacts.pending"
+	managedInventorySchema       = "seat-managed-inventory/v1"
+	managedPendingSchema         = "seat-managed-inventory-pending/v1"
+	managedProxyArtifactsSchema  = "seat-proxy-artifacts/v1"
+	seatProxyArtifactsRelDir     = ".curator-proxy"
+	zshenvEnvBeginMarker         = "# >>> curator-seat MANAGED ENV >>>"
+	zshenvEnvEndMarker           = "# <<< curator-seat MANAGED ENV <<<"
+	legacyZshenvEnvBeginMarker   = "# >>> haligward-seat MANAGED ENV >>>"
+	legacyZshenvEnvEndMarker     = "# <<< haligward-seat MANAGED ENV <<<"
 )
 
 // PlannedManagedFile is a validated file to materialize inside seat home.
@@ -691,6 +694,9 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	invDir := filepath.Join(home, managedInventoryRelDir)
 	invPath := filepath.Join(invDir, managedInventoryFile)
 	pendingPath := filepath.Join(invDir, managedInventoryPendingFile)
+	legacyInvDir := filepath.Join(home, legacyManagedInventoryRelDir)
+	legacyInvPath := filepath.Join(legacyInvDir, managedInventoryFile)
+	legacyPendingPath := filepath.Join(legacyInvDir, managedInventoryPendingFile)
 
 	var currentInv ManagedInventory
 	invExists, err := readJSONFileNoFollow(invPath, 1<<20, &currentInv)
@@ -709,8 +715,24 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 			fmt.Sprintf("reading pending inventory %s: %v", pendingPath, err), err)
 	}
 
-	// Build allowed baseline hashes per relpath (union of committed inventory and any
-	// interrupted .inventory.pending previous/intended hashes).
+	// P1-13: Import and verify legacy .haligward-managed inventory and pending journal
+	// before reconciliation so existing managed files migrate idempotently while
+	// preserving local-edit and crash-recovery protections.
+	var legacyInv ManagedInventory
+	legacyInvExists, err := readJSONFileNoFollow(legacyInvPath, 1<<20, &legacyInv)
+	if err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("reading legacy managed inventory %s: %v", legacyInvPath, err), err)
+	}
+	var legacyPendingInv PendingInventory
+	legacyPendingExists, err := readJSONFileNoFollow(legacyPendingPath, 1<<20, &legacyPendingInv)
+	if err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("reading legacy pending inventory %s: %v", legacyPendingPath, err), err)
+	}
+
+	// Build allowed baseline hashes per relpath (union of committed inventory,
+	// legacy .haligward-managed inventory, and any interrupted .inventory.pending hashes).
 	allowed := map[string]map[string]bool{}
 	addAllowed := func(rel, h string) {
 		if rel == "" || h == "" {
@@ -732,14 +754,27 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 			addAllowed(k, v)
 		}
 	}
+	if legacyInvExists {
+		for k, v := range legacyInv.Files {
+			addAllowed(k, v)
+		}
+	}
+	if legacyPendingExists {
+		for k, v := range legacyPendingInv.PreviousHashes {
+			addAllowed(k, v)
+		}
+		for k, v := range legacyPendingInv.IntendedHashes {
+			addAllowed(k, v)
+		}
+	}
 
 	intendedMap := make(map[string]string, len(plan.Files))
 	for _, f := range plan.Files {
 		intendedMap[f.RelPath] = f.SHA256
 	}
 
-	// If nothing is planned and no prior managed state exists, skip creating .curator-managed.
-	if len(plan.Files) == 0 && !invExists && !pendingExists {
+	// If nothing is planned and no prior managed state exists (current or legacy), skip creating .curator-managed.
+	if len(plan.Files) == 0 && !invExists && !pendingExists && !legacyInvExists && !legacyPendingExists {
 		return ToolingApplyResult{}, nil
 	}
 
@@ -903,6 +938,11 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		return res, err
 	}
 	_ = os.Remove(pendingPath)
+	if legacyInvExists || legacyPendingExists {
+		_ = os.Remove(legacyInvPath)
+		_ = os.Remove(legacyPendingPath)
+		_ = os.Remove(legacyInvDir)
+	}
 	return res, nil
 }
 
@@ -1468,22 +1508,9 @@ func UpsertSeatZshenvEnv(seatHome string, env map[string]string, seatUID, seatGI
 		return false, err
 	}
 
-	var next string
-	startIdx := strings.Index(existing, zshenvEnvBeginMarker)
-	endIdx := strings.Index(existing, zshenvEnvEndMarker)
-	if startIdx >= 0 && endIdx > startIdx {
-		afterEnd := endIdx + len(zshenvEnvEndMarker)
-		if afterEnd < len(existing) && existing[afterEnd] == '\n' {
-			afterEnd++
-		}
-		next = existing[:startIdx] + block + existing[afterEnd:]
-	} else if block != "" {
-		if existing != "" && !strings.HasSuffix(existing, "\n") {
-			existing += "\n"
-		}
-		next = existing + block
-	} else {
-		next = existing
+	next, err := replaceManagedZshenvBlock(existing, zshenvEnvBeginMarker, zshenvEnvEndMarker, legacyZshenvEnvBeginMarker, legacyZshenvEnvEndMarker, block)
+	if err != nil {
+		return false, err
 	}
 
 	if existed && next == existing {
@@ -1496,6 +1523,74 @@ func UpsertSeatZshenvEnv(seatHome string, env map[string]string, seatUID, seatGI
 		return false, err
 	}
 	return true, nil
+}
+
+// replaceManagedZshenvBlock validates and atomically replaces or removes both
+// current (# >>> curator-seat ...) and legacy (# >>> haligward-seat ...) managed
+// .zshenv blocks so stale legacy exports never survive reconciliation (P1-14).
+func replaceManagedZshenvBlock(existing, newBegin, newEnd, legacyBegin, legacyEnd, replacement string) (string, error) {
+	findSpan := func(s, begin, end string) (int, int, bool, error) {
+		if begin == "" || end == "" {
+			return -1, -1, false, nil
+		}
+		bIdx := strings.Index(s, begin)
+		eIdx := strings.Index(s, end)
+		if bIdx < 0 && eIdx < 0 {
+			return -1, -1, false, nil
+		}
+		if bIdx < 0 || eIdx < 0 || eIdx < bIdx {
+			return -1, -1, false, fmt.Errorf("malformed managed .zshenv block markers (%s / %s)", begin, end)
+		}
+		if strings.Index(s[bIdx+len(begin):], begin) >= 0 {
+			return -1, -1, false, fmt.Errorf("duplicate managed .zshenv begin marker %s", begin)
+		}
+		after := eIdx + len(end)
+		if strings.Index(s[after:], end) >= 0 {
+			return -1, -1, false, fmt.Errorf("duplicate managed .zshenv end marker %s", end)
+		}
+		if after < len(s) && s[after] == '\n' {
+			after++
+		}
+		return bIdx, after, true, nil
+	}
+
+	curStart, curEnd, hasCur, err := findSpan(existing, newBegin, newEnd)
+	if err != nil {
+		return "", err
+	}
+	legStart, legEnd, hasLeg, err := findSpan(existing, legacyBegin, legacyEnd)
+	if err != nil {
+		return "", err
+	}
+	if hasCur && hasLeg && !(curEnd <= legStart || legEnd <= curStart) {
+		return "", fmt.Errorf("overlapping managed .zshenv blocks (%s and %s)", newBegin, legacyBegin)
+	}
+
+	work := existing
+	if hasCur && hasLeg {
+		// Remove legacy block first, then replace current block in place.
+		if legStart > curStart {
+			work = work[:legStart] + work[legEnd:]
+			work = work[:curStart] + replacement + work[curEnd:]
+		} else {
+			work = work[:curStart] + replacement + work[curEnd:]
+			work = work[:legStart] + work[legEnd:]
+		}
+		return work, nil
+	}
+	if hasCur {
+		return work[:curStart] + replacement + work[curEnd:], nil
+	}
+	if hasLeg {
+		return work[:legStart] + replacement + work[legEnd:], nil
+	}
+	if replacement == "" {
+		return work, nil
+	}
+	if work != "" && !strings.HasSuffix(work, "\n") {
+		work += "\n"
+	}
+	return work + replacement, nil
 }
 
 // Unused runtime reference guard on non-darwin if needed.

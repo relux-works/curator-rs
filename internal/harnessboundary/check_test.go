@@ -554,26 +554,21 @@ func TestCmdHaligwardMirrorBoundary(t *testing.T) {
 		findings := scan(t, root)
 		requireFinding(t, findings, "cmd/haligward/extra.go", 2)
 	})
-	t.Run("repo-cmd-haligward-matches-cmd-curator", func(t *testing.T) {
+	t.Run("repo-active-go-cmds-have-zero-boundary-violations", func(t *testing.T) {
 		root := filepath.Join("..", "..")
-		entries, err := os.ReadDir(filepath.Join(root, "cmd", "haligward"))
-		if err != nil {
-			t.Fatal(err)
+		if _, err := os.Stat(filepath.Join(root, "cmd", "haligward")); !os.IsNotExist(err) {
+			t.Fatalf("retired legacy cmd/haligward mirror must not exist (err=%v)", err)
 		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
-				continue
+		for _, bin := range []string{"curator-seat", "curator-proxy", "curator-firewall"} {
+			dir := filepath.Join(root, "cmd", bin)
+			if _, err := os.Stat(dir); err != nil {
+				t.Fatalf("expected active Go command dir %s: %v", dir, err)
 			}
-			hBytes, err := os.ReadFile(filepath.Join(root, "cmd", "haligward", entry.Name()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cBytes, err := os.ReadFile(filepath.Join(root, "cmd", "curator", entry.Name()))
-			if err != nil {
-				t.Fatalf("cmd/haligward/%s has no matching cmd/curator file: %v", entry.Name(), err)
-			}
-			if string(hBytes) != string(cBytes) {
-				t.Fatalf("cmd/haligward/%s diverged from cmd/curator/%s", entry.Name(), entry.Name())
+		}
+		findings := scan(t, root)
+		for _, f := range findings {
+			if strings.HasPrefix(f.Path, "cmd/") {
+				t.Fatalf("unexpected harnessboundary violation in active cmd/: %+v", f)
 			}
 		}
 	})

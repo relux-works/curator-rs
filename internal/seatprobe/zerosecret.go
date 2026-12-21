@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	zeroSecretEnvBegin = "# >>> curator-seat ZERO-SECRET >>>"
-	zeroSecretEnvEnd   = "# <<< curator-seat ZERO-SECRET <<<"
+	zeroSecretEnvBegin       = "# >>> curator-seat ZERO-SECRET >>>"
+	zeroSecretEnvEnd         = "# <<< curator-seat ZERO-SECRET <<<"
+	legacyZeroSecretEnvBegin = "# >>> haligward-seat ZERO-SECRET >>>"
+	legacyZeroSecretEnvEnd   = "# <<< haligward-seat ZERO-SECRET <<<"
 )
 
 // ZeroSecretOptions configures zero-secret seat provisioning:
@@ -269,21 +271,9 @@ func upsertZeroSecretZshenv(zshenvPath, signSock, proxyURL, caBundlePath string)
 	}
 	block.WriteString(zeroSecretEnvEnd + "\n")
 
-	var updated string
-	if startIdx := strings.Index(existing, zeroSecretEnvBegin); startIdx >= 0 {
-		if endIdx := strings.Index(existing[startIdx:], zeroSecretEnvEnd); endIdx >= 0 {
-			after := startIdx + endIdx + len(zeroSecretEnvEnd)
-			if after < len(existing) && existing[after] == '\n' {
-				after++
-			}
-			updated = existing[:startIdx] + block.String() + existing[after:]
-		}
-	}
-	if updated == "" {
-		if existing != "" && !strings.HasSuffix(existing, "\n") {
-			existing += "\n"
-		}
-		updated = existing + block.String()
+	updated, err := replaceManagedZshenvBlock(existing, zeroSecretEnvBegin, zeroSecretEnvEnd, legacyZeroSecretEnvBegin, legacyZeroSecretEnvEnd, block.String())
+	if err != nil {
+		return err
 	}
 	return os.WriteFile(zshenvPath, []byte(updated), 0o644)
 }

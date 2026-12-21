@@ -58,13 +58,6 @@ jobs:
           set -euo pipefail
           bash .github/ci/isolated-test.sh go test -tags=curator_cold_repository -count=1 -json -timeout=25m ./internal/godriver -run '^TestColdRepositoryMeasurement$' | tee measurement-tests.json
           python3 .github/ci/required-tests.py measurement-tests.json TestColdRepositoryMeasurement
-      - name: Full repository-driver install and PATH witness
-        env:
-          CURATOR_COLD_REPOSITORY: ${{ github.workspace }}/internal/godriver/testdata/coldrepository
-        run: |
-          set -euo pipefail
-          bash .github/ci/isolated-test.sh go test -tags=curator_cold_repository -count=1 -json -timeout=25m ./cmd/curator -run '^TestColdRepositoryInstallOnPATH$' | tee install-tests.json
-          python3 .github/ci/required-tests.py install-tests.json TestColdRepositoryInstallOnPATH
       - name: Deadline and protocol paired witnesses
         run: |
           set -euo pipefail

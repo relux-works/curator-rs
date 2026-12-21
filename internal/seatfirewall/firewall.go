@@ -22,7 +22,8 @@ const (
 	// macOS /etc/pf.conf evaluates `anchor "com.apple/*"`, which matches ONLY
 	// 1-level direct children (`com.apple/<name>`) and silently skips 2-level
 	// grandchildren (`com.apple/<parent>/<child>`).
-	MacOSAnchorPrefix = "com.apple/works.relux.curator-seat"
+	MacOSAnchorPrefix       = "com.apple/works.relux.curator-seat"
+	LegacyMacOSAnchorPrefix = "com.apple/works.relux.haligward-seat"
 
 	// MaxMacOSPFAnchorChildLen is PF_ANCHOR_NAME_SIZE - 1 on macOS/OpenBSD
 	// (63 bytes for the child anchor segment under "com.apple/").
@@ -143,16 +144,11 @@ func ValidatePolicy(p Policy) error {
 	return nil
 }
 
-// SubAnchorForSeat returns the isolated per-seat macOS PF direct child
-// sub-anchor path (`com.apple/works.relux.curator-seat-<seat>`).
-//
-// macOS /etc/pf.conf evaluates `anchor "com.apple/*"`, which matches only
-// 1-level direct children (`com.apple/<name>`), never 2-level grandchildren.
-func SubAnchorForSeat(seatName string) (string, error) {
+func subAnchorWithPrefix(prefix, seatName string) (string, error) {
 	if !validSeatNameRE.MatchString(seatName) {
 		return "", fmt.Errorf("seatfirewall: invalid seat name %q", seatName)
 	}
-	anchor := MacOSAnchorPrefix + "-" + seatName
+	anchor := prefix + "-" + seatName
 	child, ok := strings.CutPrefix(anchor, "com.apple/")
 	if !ok || strings.Contains(child, "/") {
 		return "", fmt.Errorf("seatfirewall: invalid macOS PF anchor depth for %q (must be direct child of com.apple)", anchor)
@@ -161,6 +157,35 @@ func SubAnchorForSeat(seatName string) (string, error) {
 		return "", fmt.Errorf("seatfirewall: macOS PF child anchor %q exceeds %d bytes", child, MaxMacOSPFAnchorChildLen)
 	}
 	return anchor, nil
+}
+
+// SubAnchorForSeat returns the isolated per-seat macOS PF direct child
+// sub-anchor path (`com.apple/works.relux.curator-seat-<seat>`).
+//
+// macOS /etc/pf.conf evaluates `anchor "com.apple/*"`, which matches only
+// 1-level direct children (`com.apple/<name>`), never 2-level grandchildren.
+func SubAnchorForSeat(seatName string) (string, error) {
+	return subAnchorWithPrefix(MacOSAnchorPrefix, seatName)
+}
+
+// LegacySubAnchorForSeat returns the pre-rename per-seat macOS PF direct child
+// sub-anchor path (`com.apple/works.relux.haligward-seat-<seat>`) so legacy PF
+// verification and purge never leave stale rules behind during migration.
+func LegacySubAnchorForSeat(seatName string) (string, error) {
+	return subAnchorWithPrefix(LegacyMacOSAnchorPrefix, seatName)
+}
+
+// AllSubAnchorsForSeat returns both current and legacy per-seat PF anchors.
+func AllSubAnchorsForSeat(seatName string) ([]string, error) {
+	cur, err := SubAnchorForSeat(seatName)
+	if err != nil {
+		return nil, err
+	}
+	leg, err := LegacySubAnchorForSeat(seatName)
+	if err != nil {
+		return nil, err
+	}
+	return []string{cur, leg}, nil
 }
 
 // Plan hard-refuses macOS PF user/group rules because XNU pf_socket_lookup()

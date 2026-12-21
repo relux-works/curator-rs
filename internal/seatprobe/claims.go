@@ -579,121 +579,202 @@ func compareSeatCollisionEntries(target, other seatCollisionEntry) error {
 	return nil
 }
 
+type siblingRootBinding struct {
+	RegistryDir string
+	ClaimsDir   string
+}
+
+var siblingRegistryRootPairs = [][2]siblingRootBinding{
+	{
+		{RegistryDir: DefaultRegistryDir, ClaimsDir: DefaultClaimsDir},
+		{RegistryDir: "/opt/haligward/etc/seats", ClaimsDir: "/opt/haligward/etc/claims"},
+	},
+}
+
+func siblingRegistryBinding(regDir string) (siblingRootBinding, bool) {
+	clean := filepath.Clean(fallback(regDir, DefaultRegistryDir))
+	for _, pair := range siblingRegistryRootPairs {
+		if strings.EqualFold(clean, filepath.Clean(pair[0].RegistryDir)) {
+			return pair[1], true
+		}
+		if strings.EqualFold(clean, filepath.Clean(pair[1].RegistryDir)) {
+			return pair[0], true
+		}
+	}
+	return siblingRootBinding{}, false
+}
+
+// lockRegistryDirsCoordinated acquires the Level-2 registry lock for primary
+// registryDir plus any existing sibling migration registry (e.g. /opt/curator/etc/seats
+// and /opt/haligward/etc/seats) in deterministic lexicographical order (0 AB-BA).
+func lockRegistryDirsCoordinated(ctx context.Context, regDir string, a manifestAccess, createPrimary bool, owner int, timeout time.Duration) (func(), error) {
+	primary := filepath.Clean(fallback(regDir, DefaultRegistryDir))
+	type lockTarget struct {
+		dir    string
+		create bool
+	}
+	targets := []lockTarget{{dir: primary, create: createPrimary}}
+	if sib, ok := siblingRegistryBinding(primary); ok {
+		sibDir := filepath.Clean(sib.RegistryDir)
+		if !strings.EqualFold(sibDir, primary) {
+			if _, serr := os.Lstat(sibDir); serr == nil {
+				targets = append(targets, lockTarget{dir: sibDir, create: false})
+			} else if !errors.Is(serr, os.ErrNotExist) {
+				return nil, fmt.Errorf("inspecting sibling registry %s: %w", sibDir, serr)
+			}
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		return strings.ToLower(targets[i].dir) < strings.ToLower(targets[j].dir)
+	})
+	var held []*seatLifecycleLock
+	releaseAll := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			held[i].Close()
+		}
+	}
+	for _, t := range targets {
+		lk, err := lockRegistryDir(ctx, t.dir, a, t.create, owner, timeout)
+		if err != nil {
+			if !t.create && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			releaseAll()
+			return nil, err
+		}
+		held = append(held, lk)
+	}
+	return releaseAll, nil
+}
+
 // collectPeerCollisionEntries reads all registered sibling manifests (if accessible)
-// plus all operator-readable pending claims under dirs.ClaimsDir.
+// plus all operator-readable pending claims under dirs.ClaimsDir and any paired
+// migration root (e.g. /opt/haligward/etc/{seats,claims} alongside /opt/curator/etc).
 func collectPeerCollisionEntries(targetSeat string, dirs EffectiveDirs, a manifestAccess, strictRegistry bool) ([]seatCollisionEntry, error) {
 	var peers []seatCollisionEntry
-	seenSeat := map[string]bool{}
 	allowedSeat := strings.ToLower(targetSeat)
 
-	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
-	d, _, err := openPrivateDir(regDir, a)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) && strictRegistry {
-			return nil, fmt.Errorf("seatprobe: opening seat registry %s: %w", regDir, err)
-		}
-	} else {
-		defer d.Close()
-		entries, rerr := d.ReadDir(-1)
-		if rerr != nil && strictRegistry {
-			return nil, fmt.Errorf("seatprobe: reading seat registry %s: %w", regDir, rerr)
-		}
-		for _, entry := range entries {
-			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
+	scanRoot := func(regDir, claimsDir string, rootDirs EffectiveDirs) error {
+		d, _, err := openPrivateDir(regDir, a)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) && strictRegistry {
+				return fmt.Errorf("seatprobe: opening seat registry %s: %w", regDir, err)
 			}
-			otherSeat := strings.TrimSuffix(entry.Name(), ".json")
-			if strings.ToLower(otherSeat) == allowedSeat {
-				continue
+		} else {
+			defer d.Close()
+			entries, rerr := d.ReadDir(-1)
+			if rerr != nil && strictRegistry {
+				return fmt.Errorf("seatprobe: reading seat registry %s: %w", regDir, rerr)
 			}
-			fullPath := filepath.Join(d.Name(), entry.Name())
-			raw, _, merr := readMetadata(d, entry.Name(), func(st syscall.Stat_t) error {
-				uid := effectiveOwnerUID(fullPath, st)
-				if st.Mode&0o077 != 0 || st.Nlink != 1 || !a.trusts(uid) {
-					return fmt.Errorf("unsafe manifest owner, links, or permissions in %s", fullPath)
-				}
-				return nil
-			})
-			if merr != nil {
-				if strictRegistry {
-					return nil, fmt.Errorf("seatprobe: verifying registry sibling %s: %w", fullPath, merr)
-				}
-				continue
-			}
-			otherCfg, derr := decodeConfig(raw)
-			if derr != nil {
-				if strictRegistry {
-					return nil, fmt.Errorf("seatprobe: decoding registry sibling %s: %w", fullPath, derr)
-				}
-				continue
-			}
-			otherCfg = otherCfg.WithDefaults()
-			if otherCfg.Seat == "" {
-				otherCfg.Seat = otherSeat
-			}
-			if !otherCfg.IsV2() && (otherCfg.Runtime == nil || otherCfg.Runtime.Execution == "") {
-				tmpRT := resolveRuntimeDefaults(otherCfg, "")
-				lead := otherCfg.Seat + "-lead"
-				if info, lerr := os.Lstat(filepath.Join(tmpRT.SanctuaryHome, "sessions", lead)); lerr == nil && info.IsDir() {
-					var partial SeatRuntimeConfig
-					if otherCfg.Runtime != nil {
-						partial = *otherCfg.Runtime
-					}
-					partial.Execution = lead
-					otherCfg.Runtime = &partial
-				}
-			}
-			otherPol, perr := resolveSeatPolicy(otherCfg, dirs, nil)
-			if perr != nil {
-				// Fall back gracefully for legacy partial v1 manifests in registry.
-				if !otherCfg.IsV2() {
-					otherRT := resolveRuntimeDefaults(otherCfg, "")
-					otherCfg.Runtime = &otherRT
-					rawDirs := collectV1UnixSocketDirs(otherCfg, otherRT)
-					var canonDirs []string
-					for _, od := range rawDirs {
-						if strings.TrimSpace(od) == "" {
-							continue
-						}
-						if c, cerr := seatfirewall.ValidateUnixSocketDir(od); cerr == nil {
-							canonDirs = append(canonDirs, c)
-						} else {
-							canonDirs = append(canonDirs, filepath.Clean(od))
-						}
-					}
-					peers = append(peers, seatCollisionEntry{
-						Seat:        otherSeat,
-						IsV2:        false,
-						Port:        otherRT.ProxyPort,
-						ProxyDir:    canonicalizeDarwinPrefix(filepath.Dir(otherRT.ProxyReadyFile)),
-						Dirs:        canonDirs,
-						Execution:   otherRT.Execution,
-						ClaimedSegs: seatClaimedExecSegments(otherCfg, canonDirs),
-					})
-					seenSeat[strings.ToLower(otherSeat)] = true
+			for _, entry := range entries {
+				if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
 					continue
 				}
-				if strictRegistry {
-					return nil, fmt.Errorf("seatprobe: resolving registry sibling %s: %w", fullPath, perr)
+				otherSeat := strings.TrimSuffix(entry.Name(), ".json")
+				if strings.ToLower(otherSeat) == allowedSeat {
+					continue
 				}
+				fullPath := filepath.Join(d.Name(), entry.Name())
+				raw, _, merr := readMetadata(d, entry.Name(), func(st syscall.Stat_t) error {
+					uid := effectiveOwnerUID(fullPath, st)
+					if st.Mode&0o077 != 0 || st.Nlink != 1 || !a.trusts(uid) {
+						return fmt.Errorf("unsafe manifest owner, links, or permissions in %s", fullPath)
+					}
+					return nil
+				})
+				if merr != nil {
+					if strictRegistry {
+						return fmt.Errorf("seatprobe: verifying registry sibling %s: %w", fullPath, merr)
+					}
+					continue
+				}
+				otherCfg, derr := decodeConfig(raw)
+				if derr != nil {
+					if strictRegistry {
+						return fmt.Errorf("seatprobe: decoding registry sibling %s: %w", fullPath, derr)
+					}
+					continue
+				}
+				otherCfg = otherCfg.WithDefaults()
+				if otherCfg.Seat == "" {
+					otherCfg.Seat = otherSeat
+				}
+				if !otherCfg.IsV2() && (otherCfg.Runtime == nil || otherCfg.Runtime.Execution == "") {
+					tmpRT := resolveRuntimeDefaults(otherCfg, "")
+					lead := otherCfg.Seat + "-lead"
+					if info, lerr := os.Lstat(filepath.Join(tmpRT.SanctuaryHome, "sessions", lead)); lerr == nil && info.IsDir() {
+						var partial SeatRuntimeConfig
+						if otherCfg.Runtime != nil {
+							partial = *otherCfg.Runtime
+						}
+						partial.Execution = lead
+						otherCfg.Runtime = &partial
+					}
+				}
+				otherPol, perr := resolveSeatPolicy(otherCfg, rootDirs, nil)
+				if perr != nil {
+					// Fall back gracefully for legacy partial v1 manifests in registry.
+					if !otherCfg.IsV2() {
+						otherRT := resolveRuntimeDefaults(otherCfg, "")
+						otherCfg.Runtime = &otherRT
+						rawDirs := collectV1UnixSocketDirs(otherCfg, otherRT)
+						var canonDirs []string
+						for _, od := range rawDirs {
+							if strings.TrimSpace(od) == "" {
+								continue
+							}
+							if c, cerr := seatfirewall.ValidateUnixSocketDir(od); cerr == nil {
+								canonDirs = append(canonDirs, c)
+							} else {
+								canonDirs = append(canonDirs, filepath.Clean(od))
+							}
+						}
+						peers = append(peers, seatCollisionEntry{
+							Seat:        otherSeat,
+							IsV2:        false,
+							Port:        otherRT.ProxyPort,
+							ProxyDir:    canonicalizeDarwinPrefix(filepath.Dir(otherRT.ProxyReadyFile)),
+							Dirs:        canonDirs,
+							Execution:   otherRT.Execution,
+							ClaimedSegs: seatClaimedExecSegments(otherCfg, canonDirs),
+						})
+						continue
+					}
+					if strictRegistry {
+						return fmt.Errorf("seatprobe: resolving registry sibling %s: %w", fullPath, perr)
+					}
+					continue
+				}
+				peers = append(peers, collisionEntryFromPolicy(otherPol))
+			}
+		}
+
+		// Include all operator-readable pending claims (both for new seats not yet in registry
+		// and for in-flight updates/retirements).
+		claims, cerr := listPendingClaims(claimsDir)
+		if cerr != nil {
+			return cerr
+		}
+		for _, c := range claims {
+			if strings.ToLower(c.Seat) == allowedSeat {
 				continue
 			}
-			peers = append(peers, collisionEntryFromPolicy(otherPol))
-			seenSeat[strings.ToLower(otherSeat)] = true
+			peers = append(peers, collisionEntryFromClaim(c))
 		}
+		return nil
 	}
 
-	// Include all operator-readable pending claims (both for new seats not yet in registry
-	// and for in-flight updates/retirements).
-	claims, cerr := listPendingClaims(dirs.ClaimsDir)
-	if cerr != nil {
-		return nil, cerr
+	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
+	if err := scanRoot(regDir, dirs.ClaimsDir, dirs); err != nil {
+		return nil, err
 	}
-	for _, c := range claims {
-		if strings.ToLower(c.Seat) == allowedSeat {
-			continue
+	if sib, ok := siblingRegistryBinding(regDir); ok {
+		sibDirs := dirs
+		sibDirs.RegistryDir = sib.RegistryDir
+		sibDirs.ClaimsDir = sib.ClaimsDir
+		if err := scanRoot(sib.RegistryDir, sib.ClaimsDir, sibDirs); err != nil {
+			return nil, err
 		}
-		peers = append(peers, collisionEntryFromClaim(c))
 	}
 	return peers, nil
 }
@@ -736,11 +817,11 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 		owner = a.sudo
 	}
 	if !opts.DryRun {
-		regLock, lerr := lockRegistryDir(ctx, regDir, a, true, owner, 15*time.Second)
+		releaseLocks, lerr := lockRegistryDirsCoordinated(ctx, regDir, a, true, owner, 15*time.Second)
 		if lerr != nil {
 			return "", "", lerr
 		}
-		defer regLock.Close()
+		defer releaseLocks()
 	}
 
 	// Non-root v1 register MUST fail closed if a v2 manifest or pending claim exists (R1:13, R1:28).

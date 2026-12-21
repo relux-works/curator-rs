@@ -27,10 +27,13 @@ can use `curator q 'runtimes()'`; machine administration uses
 `curator-configurator`.
 
 Config selection checks `CURATOR_CONFIG` / `CURATOR_HOME`, then
-`ARCHON_CONFIG` / `ARCHON_HOME`, then `CURATOR_CONFIG` / `CURATOR_HOME`.
-Without an override, existing `~/.curator/config.json`, `~/.archon/config.json`,
-and `~/.curator/config.json` files are checked in that order. Only a missing file permits fallback.
-Production system policy uses the fixed Curator, Archon and Curator
+`HALIGWARD_CONFIG` / `HALIGWARD_HOME`, then `ARCHON_CONFIG` / `ARCHON_HOME`.
+Without an override, existing `~/.curator/config.json`, `~/.haligward/config.json`,
+and `~/.archon/config.json` files are checked in that order. Only a missing file permits fallback.
+Ordinary config edits update the selected existing config file in place to avoid split-brain
+state (while profile/environment writes land under `~/.curator`, and preset or model-catalog
+mutations require primary `~/.curator/config.json`).
+Production system policy uses the fixed Curator, Haligward, and Archon
 directories in order. A `*_SYSTEM_CONFIG` override cannot replace that policy.
 
 ## Host runtime registry
@@ -53,7 +56,8 @@ the default unless the environment selects a store for that harness.
 
 Use an absolute, UTF-8 `HOME`. Model edits require the primary configuration
 under `$HOME/.curator`. Explicit config paths, home selectors, a different
-`--home`, a legacy config source or an existing `~/.curator/catalog.toml`
+`--home`, a legacy config source, or any existing legacy `~/.haligward/catalog.toml`,
+`~/.haligward/runtimes.toml`, or `~/.haligward/engines.toml` file
 block these edits. Ordinary discovery still follows all three tiers.
 For launches and live doctor checks an explicit config must be the selected
 home's `.curator/config.json`.

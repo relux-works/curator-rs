@@ -3525,6 +3525,15 @@ func TestGate2R6WorkspaceCleanupSafety(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(wsDir, "subdir"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if err := writeSeatMarkerFile(MarkerPath(env.cfg.Home), SeatMarker{
+			Version:   SeatMarkerSchemaVersion,
+			User:      env.cfg.User,
+			Home:      env.cfg.Home,
+			Group:     env.cfg.Group,
+			CreatedAt: "2026-12-01T00:00:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
 		keepFile := filepath.Join(wsDir, "notes.txt")
 		keepNested := filepath.Join(wsDir, "subdir", "data.bin")
 		if err := os.WriteFile(keepFile, []byte("keep-workspace-notes\n"), 0o644); err != nil {

@@ -21,6 +21,7 @@ const (
 	SeatConfigSchemaVersionV2 = "seat-config/v2"
 	SeatMarkerSchemaVersion   = "seat-marker/v1"
 	SeatMarkerFilename        = ".curator-seat.json"
+	LegacySeatMarkerFilename  = ".haligward-seat.json"
 	DefaultSeatsRoot          = "/opt/curator/seats"
 	DefaultRunDir             = "/opt/curator/run"
 	DefaultVoxloomDir         = "/opt/curator/voxloom"
@@ -30,6 +31,7 @@ const (
 	DefaultOpsDir             = "/opt/curator/etc/.ops"
 	DefaultClaimsDir          = "/opt/curator/etc/claims"
 	DefaultPFTokenDir         = "/var/db/curator-seat-pf"
+	LegacyPFTokenDir          = "/var/db/haligward-seat-pf"
 	DefaultUserPrefix         = "hw-"
 	MinSeatUID                = 500
 	MaxUnixSocketPathBytes    = 100
@@ -71,27 +73,46 @@ var (
 	}
 
 	unsafeHomePaths = map[string]bool{
-		"/":                    true,
-		"/Users":               true,
-		"/Users/Shared":        true,
-		"/System":              true,
-		"/Library":             true,
-		"/Applications":        true,
-		"/opt":                 true,
-		"/opt/curator":       true,
-		"/opt/curator/seats": true,
-		"/opt/curator/bin":   true,
-		"/opt/curator/run":   true,
-		"/etc":                 true,
-		"/var":                 true,
-		"/tmp":                 true,
-		"/private":             true,
-		"/private/tmp":         true,
-		"/private/var":         true,
-		"/private/etc":         true,
-		"/usr":                 true,
-		"/bin":                 true,
-		"/sbin":                true,
+		"/":                      true,
+		"/users":                 true,
+		"/users/shared":          true,
+		"/system":                true,
+		"/library":               true,
+		"/applications":          true,
+		"/opt":                   true,
+		"/opt/curator":           true,
+		"/opt/curator/seats":     true,
+		"/opt/curator/bin":       true,
+		"/opt/curator/run":       true,
+		"/opt/curator/etc":       true,
+		"/opt/curator/voxloom":   true,
+		"/opt/haligward":         true,
+		"/opt/haligward/seats":   true,
+		"/opt/haligward/bin":     true,
+		"/opt/haligward/run":     true,
+		"/opt/haligward/etc":     true,
+		"/opt/haligward/voxloom": true,
+		"/etc":                   true,
+		"/var":                   true,
+		"/tmp":                   true,
+		"/private":               true,
+		"/private/tmp":           true,
+		"/private/var":           true,
+		"/private/etc":           true,
+		"/usr":                   true,
+		"/bin":                   true,
+		"/sbin":                  true,
+	}
+
+	unsafeHomeSubtreePrefixes = []string{
+		"/opt/curator/bin/",
+		"/opt/curator/run/",
+		"/opt/curator/etc/",
+		"/opt/curator/voxloom/",
+		"/opt/haligward/bin/",
+		"/opt/haligward/run/",
+		"/opt/haligward/etc/",
+		"/opt/haligward/voxloom/",
 	}
 )
 
@@ -411,12 +432,18 @@ func ValidateSeatHome(home, operatorHome string) error {
 		return fmt.Errorf("seatprobe: invalid absolute home path %q", home)
 	}
 	clean := filepath.Clean(trimmed)
-	if unsafeHomePaths[clean] {
+	low := strings.ToLower(clean)
+	if unsafeHomePaths[low] {
 		return fmt.Errorf("seatprobe: refusing unsafe home path %q", clean)
+	}
+	for _, prefix := range unsafeHomeSubtreePrefixes {
+		if strings.HasPrefix(low, prefix) {
+			return fmt.Errorf("seatprobe: refusing unsafe home path %q under protected root", clean)
+		}
 	}
 	if op := strings.TrimSpace(operatorHome); op != "" {
 		cleanOp := filepath.Clean(op)
-		if clean == cleanOp {
+		if strings.EqualFold(clean, cleanOp) {
 			return fmt.Errorf("seatprobe: refusing operator home directory %q", clean)
 		}
 	}
@@ -628,10 +655,12 @@ func MarkerPath(home string) string {
 	return filepath.Join(filepath.Clean(home), SeatMarkerFilename)
 }
 
-// VerifySeatMarker strictly verifies that <home>/.curator-seat.json exists,
-// is a regular non-symlink file, parses as seat-marker/v1, and matches user+home.
-func VerifySeatMarker(seatUser, seatHome string) (SeatMarker, error) {
-	p := MarkerPath(seatHome)
+// LegacyMarkerPath returns <home>/.haligward-seat.json.
+func LegacyMarkerPath(home string) string {
+	return filepath.Join(filepath.Clean(home), LegacySeatMarkerFilename)
+}
+
+func verifySingleSeatMarkerFile(p, seatUser, seatHome string) (SeatMarker, error) {
 	info, err := os.Lstat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -662,4 +691,40 @@ func VerifySeatMarker(seatUser, seatHome string) (SeatMarker, error) {
 		return SeatMarker{}, fmt.Errorf("seat_marker_mismatch: marker home %q != target home %q", m.Home, seatHome)
 	}
 	return m, nil
+}
+
+// VerifySeatMarker strictly verifies that <home>/.curator-seat.json (or legacy
+// <home>/.haligward-seat.json during transition) exists, is a regular non-symlink
+// file, parses as seat-marker/v1, and matches user+home. If both marker files
+// exist, both must be valid and agree; conflicting markers fail closed.
+func VerifySeatMarker(seatUser, seatHome string) (SeatMarker, error) {
+	curPath := MarkerPath(seatHome)
+	legPath := LegacyMarkerPath(seatHome)
+	_, curErr := os.Lstat(curPath)
+	_, legErr := os.Lstat(legPath)
+	curPresent := curErr == nil || !errors.Is(curErr, os.ErrNotExist)
+	legPresent := legErr == nil || !errors.Is(legErr, os.ErrNotExist)
+	if !curPresent && !legPresent {
+		return SeatMarker{}, fmt.Errorf("seat_marker_missing: %s not found (refusing to delete non-seat user/home)", curPath)
+	}
+	if curPresent && legPresent {
+		curM, cerr := verifySingleSeatMarkerFile(curPath, seatUser, seatHome)
+		if cerr != nil {
+			return SeatMarker{}, cerr
+		}
+		legM, lerr := verifySingleSeatMarkerFile(legPath, seatUser, seatHome)
+		if lerr != nil {
+			return SeatMarker{}, fmt.Errorf("seat_marker_conflict: legacy marker %s invalid while %s exists: %w", legPath, curPath, lerr)
+		}
+		if strings.TrimSpace(curM.User) != strings.TrimSpace(legM.User) ||
+			filepath.Clean(curM.Home) != filepath.Clean(legM.Home) ||
+			strings.TrimSpace(curM.Group) != strings.TrimSpace(legM.Group) {
+			return SeatMarker{}, fmt.Errorf("seat_marker_conflict: %s and %s disagree", curPath, legPath)
+		}
+		return curM, nil
+	}
+	if curPresent {
+		return verifySingleSeatMarkerFile(curPath, seatUser, seatHome)
+	}
+	return verifySingleSeatMarkerFile(legPath, seatUser, seatHome)
 }

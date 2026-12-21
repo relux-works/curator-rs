@@ -258,3 +258,39 @@ func TestExecInjectsOnlyDummyMacroIntoChildEnv(t *testing.T) {
 		t.Fatalf("expected HTTPS_PROXY in child env, got: %s", out)
 	}
 }
+
+func TestBuildChildEnvStripsReservedPrefixesAndScrubKey(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"CLAUDE_CODE_OAUTH_TOKEN=real-secret-token",
+		"CURATOR_CODEX_GATEWAY_TOKEN=gw-secret-token",
+		"CURATOR_CONFIG=/etc/secret/config.json",
+		"HALIGWARD_CONFIG=/Users/op/.haligward/config.json",
+		"ARCHON_HOME=/Users/op/.archon",
+		"curator_lowercase_secret=should-strip",
+	}
+	overrides := map[string]string{
+		"CURATOR_PROXY_ADDR":       "127.0.0.1:41234",
+		"CURATOR_SEAT_CA_BUNDLE":   "/tmp/ca.pem",
+		"CURATOR_SEAT_HARNESS_DIR": "/tmp/claude",
+		"CLAUDE_CODE_OAUTH_TOKEN":  "sk-ant-oat01-HWPROXY-dummy",
+	}
+	got := buildChildEnv(base, overrides, "CLAUDE_CODE_OAUTH_TOKEN")
+	envMap := map[string]string{}
+	for _, kv := range got {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			envMap[k] = v
+		}
+	}
+	for _, forbidden := range []string{"CURATOR_CODEX_GATEWAY_TOKEN", "CURATOR_CONFIG", "HALIGWARD_CONFIG", "ARCHON_HOME", "curator_lowercase_secret"} {
+		if val, exists := envMap[forbidden]; exists {
+			t.Fatalf("buildChildEnv leaked reserved env %s=%q", forbidden, val)
+		}
+	}
+	if envMap["CLAUDE_CODE_OAUTH_TOKEN"] != "sk-ant-oat01-HWPROXY-dummy" ||
+		envMap["CURATOR_PROXY_ADDR"] != "127.0.0.1:41234" ||
+		envMap["PATH"] != "/usr/bin" {
+		t.Fatalf("buildChildEnv dropped expected override or PATH: %+v", envMap)
+	}
+}

@@ -423,3 +423,46 @@ except OSError as e:
 		t.Fatalf("Seatbelt unix/udp/icmp/symlink/prefix enforcement check failed: err=%v out=%s", err, out)
 	}
 }
+
+func TestGate2Dir213_P1_1_UnixSocketEndpointsEnforceProtectedRootOwnership(t *testing.T) {
+	fw := NewMacOSSeatbeltBackend()
+	for _, badEndpoint := range []string{
+		"/opt/haligward/run/beta/sanctuary/host.sock",
+		"/opt/curator/run/beta/sanctuary/host.sock",
+		"/opt/haligward/seats/beta/s.sock",
+		"/opt/curator/seats/beta/s.sock",
+		"/opt/curator/voxloom/beta-lead/ipc.sock",
+		"/opt/curator/bin/evil.sock",
+		"/opt/haligward/etc/evil.sock",
+	} {
+		_, err := fw.Plan(Policy{
+			SeatName:            "alpha",
+			Execution:           "alpha-lead",
+			SeatUID:             512,
+			ProxyPort:           41235,
+			UnixSocketDirs:      []string{"/opt/curator/run/alpha/sanctuary"},
+			UnixSocketEndpoints: []string{badEndpoint},
+		})
+		if err == nil {
+			t.Fatalf("Plan unexpectedly admitted foreign/protected UnixSocketEndpoint %q", badEndpoint)
+		}
+	}
+
+	// Own execution endpoint under protected root succeeds.
+	if _, err := fw.Plan(Policy{
+		SeatName:            "alpha",
+		Execution:           "alpha-lead",
+		SeatUID:             512,
+		ProxyPort:           41235,
+		UnixSocketDirs:      []string{"/opt/curator/run/alpha/sanctuary"},
+		UnixSocketEndpoints: []string{"/opt/curator/voxloom/alpha-lead/ipc.sock"},
+	}); err != nil {
+		t.Fatalf("Plan rejected seat's own UnixSocketEndpoint: %v", err)
+	}
+
+	// P1-10: Verify both Curator and legacy Haligward direct-child PF anchors.
+	anchors, err := AllSubAnchorsForSeat("alpha")
+	if err != nil || len(anchors) != 2 || anchors[0] != "com.apple/works.relux.curator-seat-alpha" || anchors[1] != "com.apple/works.relux.haligward-seat-alpha" {
+		t.Fatalf("unexpected AllSubAnchorsForSeat = %v err=%v", anchors, err)
+	}
+}
