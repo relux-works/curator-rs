@@ -47,6 +47,33 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
 
+      - name: Build and package Rust CLI release binaries
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin curator --bin curator-configurator --bin curator-skill-runtime
+          pkg_dir="dist/rust-stage"
+          rm -rf "$pkg_dir"
+          mkdir -p "$pkg_dir"
+          cp target/release/curator target/release/curator-configurator target/release/curator-skill-runtime LICENSE NOTICE README.md "$pkg_dir/"
+          tarball="dist/curator-cli_${RELEASE_TAG#v}_darwin_arm64.tar.gz"
+          tar -C "$pkg_dir" -czf "$tarball" curator curator-configurator curator-skill-runtime LICENSE NOTICE README.md
+          rm -rf "$pkg_dir"
+          (cd dist && shasum -a 256 "$(basename "$tarball")" > checksums-rust.txt)
+          cosign sign-blob \
+            --output-certificate=dist/checksums-rust.txt.pem \
+            --output-signature=dist/checksums-rust.txt.sig \
+            dist/checksums-rust.txt --yes
+          gh release upload "$RELEASE_TAG" \
+            "$tarball" \
+            dist/checksums-rust.txt \
+            dist/checksums-rust.txt.pem \
+            dist/checksums-rust.txt.sig \
+            --clobber
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -56,3 +83,4 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/checksums.txt
+            dist/checksums-rust.txt

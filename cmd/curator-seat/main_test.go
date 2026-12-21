@@ -447,7 +447,7 @@ func TestApplyCLIV2Contracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	customRaw := strings.Replace(raw, `"user": "hw-clidemo"`, `"user": "hw-customuser"`, 1)
-	customRaw = strings.Replace(customRaw, `"home": "/opt/curator/seats/clidemo"`, `"home": "/opt/curator/seats/customhome"`, 1)
+	customRaw = strings.Replace(customRaw, `"home": "/opt/curator/seats/clidemo"`, `"home": "/opt/custom-seats/customhome"`, 1)
 	if err := os.WriteFile(filepath.Join(regDir, "clidemo.json"), []byte(customRaw), 0o600); err != nil {
 		t.Fatal(err)
 	}

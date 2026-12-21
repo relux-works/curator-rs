@@ -33,6 +33,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go vet ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall ./internal/seatprobe ./internal/seatfirewall ./internal/seatproxy ./internal/seatstore ./internal/seatplugins ./internal/config ./internal/providers
-          go test -race -count=1 ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall ./internal/seatprobe ./internal/seatfirewall ./internal/seatproxy ./internal/seatstore ./internal/seatplugins ./internal/config ./internal/providers
-          go test -race -count=1 -run '^TestCmdHaligwardMirrorBoundary$' ./internal/harnessboundary
+          mkdir -p .temp/ci-evidence/post-landing-mutation
+          {
+            go vet ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall ./internal/seatprobe ./internal/seatfirewall ./internal/seatproxy ./internal/seatstore ./internal/seatplugins ./internal/config ./internal/providers
+            go test -race -count=1 ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall ./internal/seatprobe ./internal/seatfirewall ./internal/seatproxy ./internal/seatstore ./internal/seatplugins ./internal/config ./internal/providers
+            go test -race -count=1 -run '^TestCmdHaligwardMirrorBoundary$' ./internal/harnessboundary
+          } 2>&1 | tee .temp/ci-evidence/post-landing-mutation/go-test.txt
+      - name: Sanitize uploaded evidence
+        id: sanitize_post_landing_evidence
+        if: always()
+        shell: bash
+        run: go run ./tools/sanitize-ci-evidence -source .temp/ci-evidence/post-landing-mutation -destination .temp/public-artifacts-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-post-landing
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.sanitize_post_landing_evidence.outcome == 'success'
+        with:
+          name: post-landing-mutation-evidence
+          path: .temp/public-artifacts-${{ github.run_id }}-${{ github.run_attempt }}-post-landing/
+          if-no-files-found: warn

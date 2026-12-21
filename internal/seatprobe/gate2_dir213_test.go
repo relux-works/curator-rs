@@ -318,7 +318,7 @@ func TestGate2Dir213_P1_10_LegacyPFAnchorAndTokenDirCheckedAndPurged(t *testing.
 
 	// verifyLegacyPFClean MUST fail closed when rules remain in legacy haligward anchor!
 	pf := PFCheckResult{Anchor: curAnchor}
-	if err := eng.verifyLegacyPFClean(context.Background(), "alpha", &pf); err == nil || pf.Status != "legacy_pf_present" {
+	if err := eng.verifyLegacyPFClean(context.Background(), "alpha", curTokDir, legTokDir, &pf); err == nil || pf.Status != "legacy_pf_present" {
 		t.Fatalf("expected legacy_pf_present for rules in %s, got err=%v pf=%+v", legAnchor, err, pf)
 	}
 
@@ -334,8 +334,17 @@ func TestGate2Dir213_P1_10_LegacyPFAnchorAndTokenDirCheckedAndPurged(t *testing.
 	if _, err := os.Lstat(filepath.Join(legTokDir, "alpha.token")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected legacy token file unlinked, stat err=%v", err)
 	}
-	if err := eng.verifyLegacyPFClean(context.Background(), "alpha", &pf); err != nil {
+	if err := eng.verifyLegacyPFClean(context.Background(), "alpha", curTokDir, legTokDir, &pf); err != nil {
 		t.Fatalf("verifyLegacyPFClean after purge failed: %v", err)
+	}
+
+	// Row 20: With BOTH anchors empty, a surviving legacy seat token MUST still fail verifyLegacyPFClean!
+	if err := os.WriteFile(filepath.Join(legTokDir, "alpha.token"), []byte("987654321\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pf = PFCheckResult{Anchor: curAnchor}
+	if err := eng.verifyLegacyPFClean(context.Background(), "alpha", curTokDir, legTokDir, &pf); err == nil || pf.Status != "legacy_pf_present" {
+		t.Fatalf("expected legacy_pf_present when anchors are empty but legacy token remains, got err=%v pf=%+v", err, pf)
 	}
 }
 
@@ -684,5 +693,325 @@ func TestGate2Dir213_P1_14_LegacyZshenvBlocksReplacedAndRemoved(t *testing.T) {
 	}
 	if err := upsertZeroSecretZshenv(zshenv, "/opt/curator/run/alpha/sign.sock", "", ""); err == nil {
 		t.Fatalf("expected malformed unpaired legacy marker block to fail closed")
+	}
+}
+
+func TestGate2Dir213_R3_Rows5To8_NestedHomeEffectiveDirSharedRootAndExecutionPreflight(t *testing.T) {
+	// Row 5 (P0-1): Nested foreign seat subtree MUST be rejected by ValidateSeatHome and Provision!
+	for _, nested := range []string{
+		"/opt/curator/seats/beta/alpha",
+		"/opt/haligward/seats/beta/alpha",
+		"/opt/curator/seats/beta/sub/alpha",
+	} {
+		if err := ValidateSeatHome(nested, "/Users/op"); err == nil {
+			t.Fatalf("ValidateSeatHome unexpectedly allowed nested seat subtree %q", nested)
+		}
+	}
+	// Row 5: Provision with absent home beneath an existing sibling seat dir holding a marker MUST refuse without mutating parent!
+	root := nativeTemp(t)
+	betaHome := filepath.Join(root, "beta")
+	if err := os.MkdirAll(betaHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	betaMarker, _ := json.Marshal(SeatMarker{Version: SeatMarkerSchemaVersion, User: "hw-beta", Home: betaHome, CreatedAt: "2026-12-01T00:00:00Z"})
+	if err := os.WriteFile(MarkerPath(betaHome), betaMarker, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alphaNested := filepath.Join(betaHome, "alpha")
+	runner := &nativeFuncRunner{}
+	_, err := Provision(context.Background(), ProvisionOptions{
+		Config:  SeatConfig{Version: SeatConfigSchemaVersion, User: "hw-alpha", Home: alphaNested, Group: "curator-ipc"},
+		Apply:   true,
+		Runner:  runner,
+		GetEUID: func() int { return 0 },
+		Safety: &SafetyContext{
+			CurrentUser:  "root",
+			SudoUser:     "op",
+			OperatorHome: "/Users/op",
+			LookupUser:   func(name string) UserAccount { return UserAccount{Exists: false, Username: name} },
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected Provision refusal for absent home beneath marked sibling seat dir %s", betaHome)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("refused Provision executed %d commands", len(runner.calls))
+	}
+
+	// Row 6 (P0-2): EffectiveDirs override resolving to another seat's home MUST fail preflight!
+	pol := ResolvedSeatPolicy{
+		Config: SeatConfig{
+			Version: SeatConfigSchemaVersionV2,
+			Seat:    "alpha",
+			User:    "hw-alpha",
+			Home:    "/opt/curator/seats/alpha",
+		},
+		Runtime: SeatRuntimeConfig{
+			Execution:      "alpha-lead",
+			Workspace:      "/opt/curator/seats/alpha/ws",
+			Socket:         "/opt/curator/run/alpha/sanctuary/host.sock",
+			ProxyReadyFile: "/opt/curator/run/alpha/proxy/proxy-ready.json",
+		},
+		ResolvedHostSocket:    "/opt/curator/run/alpha/sanctuary/host.sock",
+		ResolvedSanctuaryHome: "/opt/curator/seats/alpha/.curator/host",
+		Dirs: EffectiveDirs{
+			RegistryDir:  filepath.Join(root, "etc/seats"),
+			SandboxDir:   filepath.Join(root, "etc/sandbox"),
+			SharedBinDir: filepath.Join(root, "bin"),
+			RunDir:       filepath.Join(root, "run"),
+			LockDir:      filepath.Join(root, "etc/.locks"),
+			OpsDir:       filepath.Join(root, "etc/.ops"),
+			ClaimsDir:    "/opt/curator/seats/beta",
+		},
+	}
+	if err := validateAllRootDestinations(pol, OperatorIdentity{UID: 501, HomeDir: "/Users/op"}, []string{root, "/opt/curator", "/opt/haligward"}); err == nil {
+		t.Fatalf("expected validateAllRootDestinations to reject ClaimsDir overlapping seat home /opt/curator/seats/beta")
+	}
+
+	// Row 7 (P0-2): Shared installation root /opt/haligward as derived proxy-ready parent MUST fail preflight!
+	polShared := pol
+	polShared.Dirs.ClaimsDir = filepath.Join(root, "etc/claims")
+	polShared.Runtime.ProxyReadyFile = "/opt/haligward/proxy-ready.json"
+	if err := validateAllRootDestinations(polShared, OperatorIdentity{UID: 501, HomeDir: "/Users/op"}, []string{root, "/opt/curator", "/opt/haligward"}); err == nil {
+		t.Fatalf("expected validateAllRootDestinations to reject proxy-ready file directly beneath /opt/haligward")
+	}
+
+	// Row 8 (P0-2): Foreign execution identity in socket path MUST fail in shared zero-write preflight!
+	polExec := pol
+	polExec.Dirs.ClaimsDir = filepath.Join(root, "etc/claims")
+	polExec.Runtime.Execution = "beta"
+	polExec.Runtime.Socket = "/opt/haligward/run/beta/host.sock"
+	polExec.ResolvedHostSocket = "/opt/haligward/run/beta/host.sock"
+	if err := validateAllRootDestinations(polExec, OperatorIdentity{UID: 501, HomeDir: "/Users/op"}, []string{root, "/opt/curator", "/opt/haligward"}); err == nil {
+		t.Fatalf("expected shared preflight to reject foreign execution-to-seat membership for alpha with execution beta")
+	}
+}
+
+func TestGate2Dir213_R3_Rows9And22_InventoryConfinementCustodyAndStaleLegacyAuthority(t *testing.T) {
+	// Row 9 (P0): Legacy inventory containing an escaping relative path MUST be refused before unlinking!
+	root := nativeTemp(t)
+	home := filepath.Join(root, "seat-alpha")
+	outside := filepath.Join(root, "precious.txt")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretData := []byte("do not touch\n")
+	if err := os.WriteFile(outside, secretData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideHash := strings.TrimPrefix(seatproxy.BytesSHA256(secretData), "sha256:")
+	legDir := filepath.Join(home, legacyManagedInventoryRelDir)
+	if err := os.MkdirAll(legDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	badInv, _ := json.Marshal(ManagedInventory{
+		SchemaVersion: managedInventorySchema,
+		Files:         map[string]string{"../precious.txt": outsideHash},
+	})
+	if err := os.WriteFile(filepath.Join(legDir, managedInventoryFile), badInv, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyToolingPlan(home, 0, 0, ToolingMaterializationPlan{}, false); err == nil {
+		t.Fatalf("expected escaping legacy inventory path to be rejected")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("outside file must remain untouched after rejected inventory: %v", err)
+	}
+
+	// Row 22 (P1-13): Once current .curator-managed/inventory.json exists (hash B),
+	// a stale surviving .haligward-managed/inventory.json (hash A) MUST NOT bypass local-edit protection when disk has A!
+	home2 := filepath.Join(root, "seat-beta")
+	if err := os.MkdirAll(home2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	contentA := []byte("# Version A\n")
+	contentB := []byte("# Version B\n")
+	contentC := []byte("# Version C\n")
+	hashA := strings.TrimPrefix(seatproxy.BytesSHA256(contentA), "sha256:")
+	hashB := strings.TrimPrefix(seatproxy.BytesSHA256(contentB), "sha256:")
+	hashC := strings.TrimPrefix(seatproxy.BytesSHA256(contentC), "sha256:")
+	_ = os.WriteFile(filepath.Join(home2, "AGENTS.md"), contentA, 0o644)
+	curInvDir := filepath.Join(home2, managedInventoryRelDir)
+	legInvDir := filepath.Join(home2, legacyManagedInventoryRelDir)
+	_ = os.MkdirAll(curInvDir, 0o755)
+	_ = os.MkdirAll(legInvDir, 0o755)
+	curRaw, _ := json.Marshal(ManagedInventory{SchemaVersion: managedInventorySchema, Files: map[string]string{"AGENTS.md": hashB}})
+	legRaw, _ := json.Marshal(ManagedInventory{SchemaVersion: managedInventorySchema, Files: map[string]string{"AGENTS.md": hashA}})
+	_ = os.WriteFile(filepath.Join(curInvDir, managedInventoryFile), curRaw, 0o644)
+	_ = os.WriteFile(filepath.Join(legInvDir, managedInventoryFile), legRaw, 0o644)
+	planC := ToolingMaterializationPlan{
+		Files: []PlannedManagedFile{{RelPath: "AGENTS.md", Content: contentC, SHA256: hashC, Mode: 0o644}},
+	}
+	if _, err := ApplyToolingPlan(home2, 0, 0, planC, false); err == nil || !strings.Contains(err.Error(), "modified locally") {
+		t.Fatalf("stale legacy inventory hash A bypassed authoritative current inventory hash B: err=%v", err)
+	}
+}
+
+func TestGate2Dir213_R3_Rows10And12And14And17To23_RemainingSecurityClosures(t *testing.T) {
+	root := nativeTemp(t)
+
+	// Row 10: Sibling pending-retirement claim for the SAME seat MUST be observed by inspectSiblingSameSeat!
+	curEtc := filepath.Join(root, "cur-etc")
+	legEtc := filepath.Join(root, "leg-etc")
+	curReg, curClaims := filepath.Join(curEtc, "seats"), filepath.Join(curEtc, "claims")
+	legReg, legClaims := filepath.Join(legEtc, "seats"), filepath.Join(legEtc, "claims")
+	for _, d := range []string{curReg, curClaims, legReg, legClaims} {
+		_ = os.MkdirAll(d, 0o700)
+	}
+	origPairs := siblingRegistryRootPairs
+	siblingRegistryRootPairs = [][2]siblingRootBinding{
+		{{RegistryDir: curReg, ClaimsDir: curClaims}, {RegistryDir: legReg, ClaimsDir: legClaims}},
+	}
+	t.Cleanup(func() { siblingRegistryRootPairs = origPairs })
+	pendingRetire := PendingSeatClaim{
+		SchemaVersion:     pendingClaimSchema,
+		Seat:              "alpha",
+		PendingRetirement: true,
+		ListenPort:        43200,
+	}
+	cRaw, _ := json.Marshal(pendingRetire)
+	_ = os.WriteFile(filepath.Join(legClaims, "alpha.claim.json"), cRaw, 0o600)
+	dirs := DefaultEffectiveDirs(EffectiveDirs{RegistryDir: curReg, ClaimsDir: curClaims, RunDir: filepath.Join(root, "run")})
+	sibClaim, hasSibClaim, _, _, err := inspectSiblingSameSeat("alpha", dirs, newManifestAccess(os.Geteuid(), nil))
+	if err != nil || !hasSibClaim || !sibClaim.PendingRetirement {
+		t.Fatalf("expected sibling same-seat pending_retirement claim detected, got has=%v pending=%v err=%v", hasSibClaim, sibClaim.PendingRetirement, err)
+	}
+
+	// Row 12: Empty OS account HomeDir MUST be rejected by Provision and Destroy!
+	emptyHomeSafety := &SafetyContext{
+		CurrentUser:  "root",
+		SudoUser:     "op",
+		OperatorHome: "/Users/op",
+		LookupUser:   func(name string) UserAccount { return UserAccount{Exists: true, Username: name, UID: 515, HomeDir: ""} },
+	}
+	if _, err := Provision(context.Background(), ProvisionOptions{
+		Config:  SeatConfig{Version: SeatConfigSchemaVersion, User: "hw-alpha", Home: filepath.Join(root, "seats", "alpha"), Group: "curator-ipc"},
+		Apply:   true,
+		Runner:  &nativeFuncRunner{},
+		GetEUID: func() int { return 0 },
+		Safety:  emptyHomeSafety,
+	}); err == nil {
+		t.Fatalf("expected Provision refusal when existing OS account has empty HomeDir")
+	}
+
+	// Row 14: StartSanctuary MUST propagate config_invalid / provider_disabled before runner invocation!
+	cfgHome := t.TempDir()
+	t.Setenv("HOME", cfgHome)
+	for _, k := range []string{"CURATOR_CONFIG", "CURATOR_HOME", "HALIGWARD_CONFIG", "HALIGWARD_HOME", "ARCHON_CONFIG", "ARCHON_HOME", "CURATOR_SYSTEM_CONFIG", "HALIGWARD_SYSTEM_CONFIG", "ARCHON_SYSTEM_CONFIG", "CURATOR_SESSION_HOST"} {
+		t.Setenv(k, "")
+	}
+	_ = os.MkdirAll(filepath.Join(cfgHome, ".curator"), 0o700)
+	_ = os.WriteFile(filepath.Join(cfgHome, ".curator", "config.json"), []byte(`{corrupt`), 0o600)
+	sanctRunner := &nativeFuncRunner{}
+	_, sErr := SanctuaryStart(context.Background(), SanctuaryStartOptions{
+		Seat:      "alpha",
+		User:      "hw-alpha",
+		SeatHome:  filepath.Join(root, "seats", "alpha"),
+		Execution: "alpha-lead",
+		DryRun:    true,
+		Runner:    sanctRunner,
+	})
+	if sErr == nil || !strings.Contains(sErr.Error(), "malformed JSON") {
+		t.Fatalf("expected SanctuaryStart to propagate config_invalid, got %v", sErr)
+	}
+	_ = os.WriteFile(filepath.Join(cfgHome, ".curator", "config.json"), []byte(`{"schema_version":5,"skills_root":"/tmp/s","projects":{},"providers":{"session_host":{"executable":"curator-host","enabled":false}}}`), 0o600)
+	if _, sErr := SanctuaryStart(context.Background(), SanctuaryStartOptions{
+		Seat:      "alpha",
+		User:      "hw-alpha",
+		SeatHome:  filepath.Join(root, "seats", "alpha"),
+		Execution: "alpha-lead",
+		DryRun:    true,
+		Runner:    sanctRunner,
+	}); sErr == nil || !strings.Contains(sErr.Error(), "provider_disabled") {
+		t.Fatalf("expected SanctuaryStart to propagate provider_disabled, got %v", sErr)
+	}
+	if _, opErr := FindOperatorSanctuaryBinary(); opErr == nil || !strings.Contains(opErr.Error(), "provider_disabled") {
+		t.Fatalf("expected FindOperatorSanctuaryBinary to refuse disabled session_host, got %v", opErr)
+	}
+
+	// Row 17: Mixed-case legacy host tools MUST be rejected!
+	for _, mixed := range []string{"Haligward-Proxy", "CURATOR-SEAT", "Curator-Firewall"} {
+		if err := validateV2Command([]string{"/usr/local/bin/" + mixed}); err == nil {
+			t.Fatalf("validateV2Command admitted mixed-case host tool %q", mixed)
+		}
+		if err := validateV2Tooling(SeatToolingConfig{
+			SharedBins: []SharedBinSpec{{Name: mixed, SHA256: strings.Repeat("a", 64)}},
+		}, "/opt/curator/seats/alpha", "/Users/op"); err == nil {
+			t.Fatalf("validateV2Tooling admitted mixed-case forbidden shared bin %q", mixed)
+		}
+	}
+
+	// Row 18: Seat marker custody verification (root ownership + non-group-writable)!
+	markerHome := filepath.Join(root, "marker-custody")
+	_ = os.MkdirAll(markerHome, 0o700)
+	mRaw, _ := json.Marshal(SeatMarker{Version: SeatMarkerSchemaVersion, User: "hw-alpha", Home: markerHome, CreatedAt: "2026-12-01T00:00:00Z"})
+	_ = os.WriteFile(MarkerPath(markerHome), mRaw, 0o644)
+	_ = os.Chmod(MarkerPath(markerHome), 0o664)
+	if _, err := VerifySeatMarker("hw-alpha", markerHome); err == nil || !strings.Contains(err.Error(), "unsafe writable mode") {
+		t.Fatalf("expected VerifySeatMarker to refuse group-writable marker, got %v", err)
+	}
+	_ = os.Chmod(MarkerPath(markerHome), 0o644)
+	origReqRoot := verifyMarkerRequireRoot
+	verifyMarkerRequireRoot = func() bool { return true }
+	t.Cleanup(func() { verifyMarkerRequireRoot = origReqRoot })
+	if os.Geteuid() != 0 {
+		if _, err := VerifySeatMarker("hw-alpha", markerHome); err == nil || !strings.Contains(err.Error(), "must be root-owned") {
+			t.Fatalf("expected VerifySeatMarker to refuse non-root marker when root custody enforced, got %v", err)
+		}
+	}
+	verifyMarkerRequireRoot = origReqRoot
+
+	// Row 19: Legacy session discovery MUST preserve SanctuaryHome consistently!
+	legSeatHome := filepath.Join(root, "leg-session-seat")
+	legSessionDir := filepath.Join(legSeatHome, ".haligward", "sanctuary", "sessions", "alpha-lead")
+	_ = os.MkdirAll(legSessionDir, 0o700)
+	_ = os.WriteFile(filepath.Join(legSessionDir, "launch.json"), []byte(`{"version":"launch-spec/v1","seat":"alpha-lead"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(legSessionDir, "plan.json"), []byte(`{"seat":"alpha"}`), 0o600)
+	legMarkRaw, _ := json.Marshal(SeatMarker{Version: SeatMarkerSchemaVersion, User: "hw-alpha", Home: legSeatHome, Group: "curator-ipc", CreatedAt: "2026-12-01T00:00:00Z"})
+	_ = os.WriteFile(LegacyMarkerPath(legSeatHome), legMarkRaw, 0o644)
+	discRunDir := filepath.Join(root, "disc-run")
+	_ = os.MkdirAll(filepath.Join(discRunDir, "alpha"), 0o750)
+	_ = os.WriteFile(filepath.Join(discRunDir, "alpha", "proxy-ready.json"), []byte(`{"seat_id":"alpha","listen_addr":"127.0.0.1:43201"}`), 0o600)
+	discAccess := newManifestAccess(os.Geteuid(), &SafetyContext{
+		CurrentUser:  "op",
+		OperatorHome: "/Users/op",
+		LookupUser:   func(name string) UserAccount { return UserAccount{Exists: true, Username: name, UID: 515, HomeDir: legSeatHome} },
+	})
+	disc, err := discoverManifest("alpha", legSeatHome, RegisterOptions{RunDir: discRunDir}, discAccess)
+	if err != nil {
+		t.Fatalf("discoverManifest failed: %v", err)
+	}
+	wantSancHome := filepath.Join(legSeatHome, ".haligward", "sanctuary")
+	if disc.Runtime == nil || disc.Runtime.SanctuaryHome != wantSancHome {
+		t.Fatalf("discoverManifest lost legacy SanctuaryHome: got %+v want %q", disc.Runtime, wantSancHome)
+	}
+
+	// Row 21: extractListenPortsFromPlist parses legacy port AND ProxyApply fails on unexpected bootout error!
+	plistPath := filepath.Join(root, "legacy.plist")
+	plistXML := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/opt/haligward/bin/haligward-proxy</string><string>--listen</string><string>127.0.0.1:43199</string></array></dict></plist>`
+	_ = os.WriteFile(plistPath, []byte(plistXML), 0o644)
+	ports := extractListenPortsFromPlist(plistPath)
+	if len(ports) != 1 || ports[0] != 43199 {
+		t.Fatalf("extractListenPortsFromPlist got ports=%v, want [43199]", ports)
+	}
+	if !bootoutFailedUnexpectedly(ExecResult{ExitCode: 1, Stderr: "Operation not permitted"}) {
+		t.Fatalf("expected EPERM bootout failure to be treated as unexpected error")
+	}
+	if bootoutFailedUnexpectedly(ExecResult{ExitCode: 3, Stderr: "Could not find service"}) {
+		t.Fatalf("expected not-loaded bootout exit 3 to be treated as benign absence")
+	}
+
+	// Row 23: RemoveZeroSecretZshenv removes legacy ZERO-SECRET block while preserving user content!
+	zHome := filepath.Join(root, "zhome")
+	_ = os.MkdirAll(zHome, 0o700)
+	zPath := filepath.Join(zHome, ".zshenv")
+	zInitial := "# keep me\n" + legacyZeroSecretEnvBegin + "\nexport HTTPS_PROXY=http://127.0.0.1:9999\n" + legacyZeroSecretEnvEnd + "\n"
+	_ = os.WriteFile(zPath, []byte(zInitial), 0o644)
+	if err := RemoveZeroSecretZshenv(zHome, 0, 0, false); err != nil {
+		t.Fatalf("RemoveZeroSecretZshenv failed: %v", err)
+	}
+	zAfter, _ := os.ReadFile(zPath)
+	if strings.Contains(string(zAfter), "HTTPS_PROXY") || !strings.Contains(string(zAfter), "# keep me") {
+		t.Fatalf("RemoveZeroSecretZshenv did not cleanly remove legacy block:\n%s", string(zAfter))
 	}
 }

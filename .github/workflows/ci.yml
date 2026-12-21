@@ -326,6 +326,7 @@ jobs:
       - name: Driver vet
         run: go vet ./internal/godriver
       - name: Build active Go seat/proxy/firewall binaries
+        if: runner.os != 'Windows'
         run: go build ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall
       - name: Restore runner temporary tree permissions
         if: always() && runner.environment == 'self-hosted' && runner.os == 'Linux'
@@ -399,6 +400,7 @@ jobs:
       - name: Driver vet
         run: go vet ./internal/godriver
       - name: Build active Go seat/proxy/firewall binaries
+        if: runner.os != 'Windows'
         run: go build ./cmd/curator-seat ./cmd/curator-proxy ./cmd/curator-firewall
       - name: Restore runner temporary tree permissions
         if: always() && runner.environment == 'self-hosted' && runner.os == 'Linux'

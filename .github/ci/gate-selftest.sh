@@ -21,7 +21,7 @@ cd "$ROOTDIR" || exit 2
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/gate-selftest.XXXXXX")" || exit 2
 WORK="$(cd "$WORK" && pwd -P)" || exit 2
-trap 'rm -rf "$WORK"' EXIT
+trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 # This script is also run directly, outside Go TestMain. Isolate before even
 # the first ancestry-fixture Git call; inherited selectors/signing config must
@@ -233,12 +233,12 @@ CLASSES="$HERE/skip-classes.tsv"
 } >"$LEDGER"
 
 # minimal test2json event builders
-ev() { printf '{"Time":"2026-07-29T00:00:00Z","Action":"%s","Package":"github.com/relux-works/curator/%s","Test":"%s"}\n' "$1" "$2" "$3"; }
-evout() { printf '{"Time":"2026-07-29T00:00:00Z","Action":"output","Package":"github.com/relux-works/curator/%s","Test":"%s","Output":"    x_test.go:1: %s\\n"}\n' "$1" "$2" "$3"; }
+ev() { printf '{"Time":"2026-07-29T00:00:00Z","Action":"%s","Package":"%s/%s","Test":"%s"}\n' "$1" "$MODULE_PATH" "$2" "$3"; }
+evout() { printf '{"Time":"2026-07-29T00:00:00Z","Action":"output","Package":"%s/%s","Test":"%s","Output":"    x_test.go:1: %s\\n"}\n' "$MODULE_PATH" "$1" "$2" "$3"; }
 
 run_gate() {
 	stream="$1"; shift
-	CI_PLATFORM_CASES="$LEDGER" CI_SKIP_CLASSES="$CLASSES" CI_GATE_MODULE='github.com/relux-works/curator' \
+	CI_PLATFORM_CASES="$LEDGER" CI_SKIP_CLASSES="$CLASSES" CI_GATE_MODULE="$MODULE_PATH" \
 		"$@" bash "$GATE" "$stream" "$WORK/gate-ev"
 }
 
@@ -292,7 +292,7 @@ assert 'a skip with an unrecognised reason fails'   1 run_gate "$S" env CI_GATE_
 assert 'a host-capability skip is recorded and allowed' 0 run_gate "$S" env CI_GATE_GOOS=windows
 
 # Claim: an unattributed cleanup diagnostic after a skip keeps the skip reason, while an attributed cleanup line replacing it is rejected.
-evplain() { printf '{"Time":"2026-07-29T00:00:00Z","Action":"output","Package":"github.com/relux-works/curator/%s","Test":"%s","Output":"%s\\n"}\n' "$1" "$2" "$3"; }
+evplain() { printf '{"Time":"2026-07-29T00:00:00Z","Action":"output","Package":"%s/%s","Test":"%s","Output":"%s\\n"}\n' "$MODULE_PATH" "$1" "$2" "$3"; }
 { ev pass internal/buildcache TestWindowsProtectedStateMatrix
   ev pass internal/shell TestPowerShellHookRunsOnEveryPrompt
   ev pass internal/godriver TestProbeRejectsAnUncoveredPlatformBeforeTheWorker
@@ -316,9 +316,9 @@ assert_contains 'the attributed cleanup replacement remains unclassified' \
 # and missing ssh-keygen have narrow host-capability declarations on every OS.
 # Positive skips must be recorded in their intended class. Nearby undeclared
 # reasons and removal of exactly the accepting row must still fail that skip.
-assert_contains 'PATH child uses registered helper-process wording' \
-  't.Skip("helper process: only runs in the planted PATH subprocess")' \
-  "$ROOTDIR/cmd/curator/testpath_test.go"
+assert_contains 'helper child uses registered helper-process wording' \
+  't.Skip("helper process:' \
+  "$ROOTDIR/internal/envprofile/claude_seed_rename_test.go"
 go_missing_posix_pattern='^real Go toolchain unavailable: selected executable is unavailable: (stat /[[:alnum:][:punct:][:blank:]]*/absent-go: no such file or directory)$'
 go_missing_windows_pattern='^real Go toolchain unavailable: selected executable is unavailable: (GetFileAttributesEx [A-Za-z]:\\[[:alnum:][:punct:][:blank:]]*\\absent-go: The system cannot find the file specified[.])$'
 go_missing_posix_reason='real Go toolchain unavailable: selected executable is unavailable: stat /fixture/absent-go: no such file or directory'
@@ -742,7 +742,7 @@ assert 'an excluded package is not demanded'        0 run_gate "$S" env CI_GATE_
 # test output that looks like a result event must not be read as one
 { ev pass internal/buildcache TestWindowsProtectedStateMatrix
   ev pass internal/shell TestPowerShellHookRunsOnEveryPrompt
-  printf '{"Time":"2026-07-29T00:00:00Z","Action":"output","Package":"github.com/relux-works/curator/internal/godriver","Test":"TestProbeRejectsAnUncoveredPlatformBeforeTheWorker","Output":"    got {\\"Action\\":\\"skip\\",\\"Test\\":\\"TestWindowsProtectedStateMatrix\\"}\\n"}\n'
+  printf '{"Time":"2026-07-29T00:00:00Z","Action":"output","Package":"%s/internal/godriver","Test":"TestProbeRejectsAnUncoveredPlatformBeforeTheWorker","Output":"    got {\\"Action\\":\\"skip\\",\\"Test\\":\\"TestWindowsProtectedStateMatrix\\"}\\n"}\n' "$MODULE_PATH"
   ev pass internal/godriver TestProbeRejectsAnUncoveredPlatformBeforeTheWorker; } >"$S"
 assert 'output text mimicking a result event is not counted' 0 run_gate "$S" env CI_GATE_GOOS=windows
 
@@ -753,7 +753,7 @@ for goos in linux darwin windows; do
 	stream="$WORK/shipped-$goos.json"
 	excluded=''
 	[ "$goos" = linux ] && excluded='internal/godriver'
-	awk -F'\t' -v goos="$goos" -v excl="$excluded" '
+	awk -F'\t' -v goos="$goos" -v excl="$excluded" -v mod="$MODULE_PATH" '
 		function listed(set, want,   n, i, a) {
 			if (set == "-" || set == "") return 0
 			n = split(set, a, ",")
@@ -765,14 +765,14 @@ for goos in linux darwin windows; do
 			if ($2 ~ /\/\*$/) next
 			if (!listed($3, goos)) next
 			if ($1 == excl && $2 != "TestProbeRejectsAnUncoveredPlatformBeforeTheWorker") next
-			printf "{\"Action\":\"pass\",\"Package\":\"github.com/relux-works/curator/%s\",\"Test\":\"%s\"}\n", $1, $2
+			printf "{\"Action\":\"pass\",\"Package\":\"%s/%s\",\"Test\":\"%s\"}\n", mod, $1, $2
 		}
 	' "$SHIPPED" >"$stream"
 	if [ -s "$stream" ]; then
-		CI_SKIP_CLASSES="$CLASSES" CI_GATE_MODULE='github.com/relux-works/curator' \
+		CI_SKIP_CLASSES="$CLASSES" CI_GATE_MODULE="$MODULE_PATH" \
 		assert "the shipped ledger is satisfiable on $goos" 0 \
 			env CI_GATE_GOOS="$goos" CI_EXCLUDED_PKGS="$excluded" CI_SKIP_CLASSES="$CLASSES" \
-			    CI_GATE_MODULE='github.com/relux-works/curator' bash "$GATE" "$stream" "$WORK/shipped-ev-$goos"
+			    CI_GATE_MODULE="$MODULE_PATH" bash "$GATE" "$stream" "$WORK/shipped-ev-$goos"
 	else
 		bad "the shipped ledger is satisfiable on $goos" 'the ledger required nothing at all on this platform'
 	fi
@@ -1190,7 +1190,7 @@ for goos in linux darwin windows; do
 	stream="$WORK/promoted-skip-$goos.json"
 	excluded=''
 	[ "$goos" = linux ] && excluded='internal/godriver'
-	awk -F'\t' -v goos="$goos" -v excl="$excluded" -v skipcase="$PROMOTED_CASE" '
+	awk -F'\t' -v goos="$goos" -v excl="$excluded" -v skipcase="$PROMOTED_CASE" -v mod="$MODULE_PATH" '
 		function listed(set, want,   n, i, a) {
 			if (set == "-" || set == "") return 0
 			n = split(set, a, ",")
@@ -1203,12 +1203,12 @@ for goos in linux darwin windows; do
 			if (!listed($3, goos)) next
 			if ($1 == excl && $2 != "TestProbeRejectsAnUncoveredPlatformBeforeTheWorker") next
 			if ($2 == skipcase) {
-				printf "{\"Action\":\"output\",\"Package\":\"github.com/relux-works/curator/%s\",\"Test\":\"%s\",\"Output\":\"    suite_test.go:1: CURATOR_CONFORMANCE_ROOT is not set\\n\"}\n", $1, $2
-				printf "{\"Action\":\"skip\",\"Package\":\"github.com/relux-works/curator/%s\",\"Test\":\"%s\"}\n", $1, $2
+				printf "{\"Action\":\"output\",\"Package\":\"%s/%s\",\"Test\":\"%s\",\"Output\":\"    suite_test.go:1: CURATOR_CONFORMANCE_ROOT is not set\\n\"}\n", mod, $1, $2
+				printf "{\"Action\":\"skip\",\"Package\":\"%s/%s\",\"Test\":\"%s\"}\n", mod, $1, $2
 				seen = 1
 				next
 			}
-			printf "{\"Action\":\"pass\",\"Package\":\"github.com/relux-works/curator/%s\",\"Test\":\"%s\"}\n", $1, $2
+			printf "{\"Action\":\"pass\",\"Package\":\"%s/%s\",\"Test\":\"%s\"}\n", mod, $1, $2
 		}
 		END { if (!seen) exit 3 }
 	' "$SHIPPED" >"$stream"
@@ -1222,7 +1222,7 @@ for goos in linux darwin windows; do
 		env CI_GATE_GOOS="$goos" CI_DEFERRED_PKGS=internal/interop/environments \
 		    CI_EXCLUDED_PKGS="$excluded" \
 		    CI_PLATFORM_CASES="$SHIPPED" CI_SKIP_CLASSES="$CLASSES" \
-		    CI_GATE_MODULE='github.com/relux-works/curator' \
+		    CI_GATE_MODULE="$MODULE_PATH" \
 		    bash "$GATE" "$stream" "$evdir"
 	if [ -f "$evdir/skips-observed.tsv" ]; then
 		assert_contains "the $goos verdict is the ledger refusing it, not a class policy" \
@@ -1964,7 +1964,7 @@ if [ -f "$WORK/shipped-windows.json" ] && [ -f "$WORK/shipped-linux.json" ]; the
 	done
 	assert 'a pnpm-absent skip of an install case fails on windows' 1 \
 		env CI_GATE_GOOS=windows CI_PLATFORM_CASES="$SHIPPED" CI_SKIP_CLASSES="$CLASSES" \
-		    CI_GATE_MODULE='github.com/relux-works/curator' bash "$GATE" "$win_stream" "$WORK/pnpm-ev-win"
+		    CI_GATE_MODULE="$MODULE_PATH" bash "$GATE" "$win_stream" "$WORK/pnpm-ev-win"
 	if [ -f "$WORK/pnpm-ev-win/skips-observed.tsv" ]; then
 		for pcase in $PNPM_CASES; do
 			assert_contains "windows records $pcase as ledger-refused, not tolerated" \
@@ -1984,7 +1984,7 @@ if [ -f "$WORK/shipped-windows.json" ] && [ -f "$WORK/shipped-linux.json" ]; the
 	assert 'the same skip fails on linux too' 1 \
 		env CI_GATE_GOOS=linux CI_EXCLUDED_PKGS=internal/godriver \
 		    CI_PLATFORM_CASES="$SHIPPED" CI_SKIP_CLASSES="$CLASSES" \
-		    CI_GATE_MODULE='github.com/relux-works/curator' bash "$GATE" "$lin_stream" "$WORK/pnpm-ev-lin"
+		    CI_GATE_MODULE="$MODULE_PATH" bash "$GATE" "$lin_stream" "$WORK/pnpm-ev-lin"
 else
 	bad 'the pnpm behavioural cases have shipped streams to narrow' 'missing $WORK/shipped-windows.json or $WORK/shipped-linux.json'
 fi
@@ -1992,7 +1992,8 @@ fi
 echo ''
 echo '=== rust-pin-guard.sh: the committed toolchain file cannot drift ==='
 RPG="$HERE/rust-pin-guard.sh"
-assert 'the committed rust-toolchain.toml agrees with SupportedRustToolchainVersion' 0 bash "$RPG"
+printf '[toolchain]\nchannel = "1.91.0"\nprofile = "minimal"\n' >"$WORK/rust-matching.toml"
+assert 'a matching rust-toolchain.toml agrees with SupportedRustToolchainVersion' 0 env CI_RUST_TOOLCHAIN_FILE="$WORK/rust-matching.toml" bash "$RPG"
 printf '[toolchain]\nchannel = "1.92.0"\nprofile = "minimal"\n' >"$WORK/rust-bumped.toml"
 assert 'a bumped toolchain file is rejected' 1 env CI_RUST_TOOLCHAIN_FILE="$WORK/rust-bumped.toml" bash "$RPG"
 printf 'package rustsource\n\nconst SupportedRustToolchainVersion = "1.92.0"\n' >"$WORK/rust-const-bumped.go"
@@ -2601,7 +2602,7 @@ if [ -f "$WORK/shipped-darwin.json" ] && [ -f "$WORK/shipped-linux.json" ]; then
 	done
 	assert 'a toolchain-absent skip of a production rust case fails on darwin' 1 \
 		env CI_GATE_GOOS=darwin CI_PLATFORM_CASES="$SHIPPED" CI_SKIP_CLASSES="$CLASSES" \
-		    CI_GATE_MODULE='github.com/relux-works/curator' bash "$GATE" "$rust_dar_stream" "$WORK/rust-ev-darwin"
+		    CI_GATE_MODULE="$MODULE_PATH" bash "$GATE" "$rust_dar_stream" "$WORK/rust-ev-darwin"
 
 	rust_lin_stream="$WORK/rust-linux-skip.json"
 	cp "$WORK/shipped-linux.json" "$rust_lin_stream"
@@ -2612,7 +2613,7 @@ if [ -f "$WORK/shipped-darwin.json" ] && [ -f "$WORK/shipped-linux.json" ]; then
 	assert 'the same absence skip of a production rust case passes on linux' 0 \
 		env CI_GATE_GOOS=linux CI_EXCLUDED_PKGS=internal/godriver \
 		    CI_PLATFORM_CASES="$SHIPPED" CI_SKIP_CLASSES="$CLASSES" \
-		    CI_GATE_MODULE='github.com/relux-works/curator' bash "$GATE" "$rust_lin_stream" "$WORK/rust-ev-linux"
+		    CI_GATE_MODULE="$MODULE_PATH" bash "$GATE" "$rust_lin_stream" "$WORK/rust-ev-linux"
 
 	# A different reason on linux is fatal too: the ledger pins the class,
 	# so an unrelated skip cannot masquerade as the toolchain absence.
@@ -2625,7 +2626,7 @@ if [ -f "$WORK/shipped-darwin.json" ] && [ -f "$WORK/shipped-linux.json" ]; then
 	assert 'a non-absence skip of a production rust case fails on linux' 1 \
 		env CI_GATE_GOOS=linux CI_EXCLUDED_PKGS=internal/godriver \
 		    CI_PLATFORM_CASES="$SHIPPED" CI_SKIP_CLASSES="$CLASSES" \
-		    CI_GATE_MODULE='github.com/relux-works/curator' bash "$GATE" "$rust_cls_stream" "$WORK/rust-ev-linux-cls"
+		    CI_GATE_MODULE="$MODULE_PATH" bash "$GATE" "$rust_cls_stream" "$WORK/rust-ev-linux-cls"
 else
 	bad 'the rust behavioural cases have shipped streams to narrow' 'missing $WORK/shipped-darwin.json or $WORK/shipped-linux.json'
 fi

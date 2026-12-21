@@ -420,6 +420,72 @@ func ReadAndVerifyProxyConvergence(
 }
 
 // renderLaunchAgentPlistXML builds a LaunchAgent plist using encoding/xml (zero raw interpolation).
+// extractListenPortsFromPlist safely parses any bound loopback listen port(s)
+// declared in an existing LaunchAgent plist (--listen 127.0.0.1:<port>) so port
+// migrations and retirement confirm EVERY previously bound listener is unreachable (P1-12).
+func extractListenPortsFromPlist(path string) []uint16 {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Strings []string `xml:"dict>array>string"`
+	}
+	if err := xml.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	seen := map[uint16]bool{}
+	var ports []uint16
+	addAddr := func(addr string) {
+		addr = strings.TrimSpace(addr)
+		idx := strings.LastIndexByte(addr, ':')
+		if idx < 0 || idx+1 >= len(addr) {
+			return
+		}
+		n, perr := strconv.Atoi(addr[idx+1:])
+		if perr == nil && n >= 1024 && n <= 65535 {
+			p := uint16(n)
+			if !seen[p] {
+				seen[p] = true
+				ports = append(ports, p)
+			}
+		}
+	}
+	for i, tok := range doc.Strings {
+		if tok == "--listen" && i+1 < len(doc.Strings) {
+			addAddr(doc.Strings[i+1])
+		} else if v, ok := strings.CutPrefix(tok, "--listen="); ok {
+			addAddr(v)
+		}
+	}
+	return ports
+}
+
+func bootoutFailedUnexpectedly(res ExecResult) bool {
+	if res.ExitCode == 0 {
+		return false
+	}
+	// launchctl bootout exits 3 (ESRCH) or 113 ("Could not find service") when already unloaded.
+	combined := strings.ToLower(res.Stderr + " " + res.Stdout)
+	if res.ExitCode == 3 || res.ExitCode == 113 ||
+		strings.Contains(combined, "could not find service") ||
+		strings.Contains(combined, "no such process") ||
+		strings.Contains(combined, "not loaded") {
+		return false
+	}
+	return true
+}
+
 func renderLaunchAgentPlistXML(label string, argv []string, stdoutLog, stderrLog string) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteString(xml.Header)
@@ -767,26 +833,55 @@ func ProxyApply(ctx context.Context, opts ProxyApplyOptions) (ProxyApplyReport, 
 	serviceTarget := opID.LaunchDomain + "/" + label
 	legacyServiceTarget := opID.LaunchDomain + "/" + legacyLabel
 	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", serviceTarget}})
-	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", legacyServiceTarget}})
+	legacyBootoutRes := runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", legacyServiceTarget}})
 	if legacyPlistPresent {
-		// Confirm legacy listener retired (TCP ECONNREFUSED) before removing legacy plist
-		// and activating the Curator LaunchAgent on the same port (P1-12).
-		retireDeadline := time.Now().Add(3 * time.Second)
-		for {
-			probe, perr := probeFn(ctx, pol.EffectiveProxyPort)
-			if probe.ConfirmedUnreachable && !probe.Reachable && !probe.OK {
-				break
+		if bootoutFailedUnexpectedly(legacyBootoutRes) {
+			detail := strings.TrimSpace(legacyBootoutRes.Stderr + " " + legacyBootoutRes.Stdout)
+			err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("launchctl bootout %s failed (exit=%d): %s", legacyServiceTarget, legacyBootoutRes.ExitCode, detail), legacyBootoutRes.Err)
+			rep.OK = false
+			rep.Status = "error"
+			rep.Error = err.Error()
+			return rep, err
+		}
+		// Collect EVERY bound port (legacy plist port(s), existing proxy-ready.json port,
+		// and desired port) so port-migration handovers verify ALL old listeners retired (P1-12).
+		legacyPortSet := map[uint16]bool{}
+		var legacyPorts []uint16
+		addLegacyPort := func(p uint16) {
+			if p > 0 && !legacyPortSet[p] {
+				legacyPortSet[p] = true
+				legacyPorts = append(legacyPorts, p)
 			}
-			if time.Now().After(retireDeadline) {
-				err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
-					fmt.Sprintf("legacy proxy listener (%s) on 127.0.0.1:%d still active after bootout (reachable=%t status=%d err=%v)",
-						legacyLabel, pol.EffectiveProxyPort, probe.Reachable, probe.StatusCode, perr), perr)
-				rep.OK = false
-				rep.Status = "error"
-				rep.Error = err.Error()
-				return rep, err
+		}
+		for _, p := range extractListenPortsFromPlist(legacyPlistPath) {
+			addLegacyPort(p)
+		}
+		if rawReady, rerr := os.ReadFile(pol.Runtime.ProxyReadyFile); rerr == nil {
+			if _, p, perr := readyAddress(rawReady, cfg.Seat); perr == nil && p > 0 {
+				addLegacyPort(p)
 			}
-			time.Sleep(100 * time.Millisecond)
+		}
+		addLegacyPort(pol.EffectiveProxyPort)
+		sort.Slice(legacyPorts, func(i, j int) bool { return legacyPorts[i] < legacyPorts[j] })
+		for _, port := range legacyPorts {
+			retireDeadline := time.Now().Add(3 * time.Second)
+			for {
+				probe, perr := probeFn(ctx, port)
+				if probe.ConfirmedUnreachable && !probe.Reachable && !probe.OK {
+					break
+				}
+				if time.Now().After(retireDeadline) {
+					err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+						fmt.Sprintf("legacy proxy listener (%s) on 127.0.0.1:%d still active after bootout (reachable=%t status=%d err=%v)",
+							legacyLabel, port, probe.Reachable, probe.StatusCode, perr), perr)
+					rep.OK = false
+					rep.Status = "error"
+					rep.Error = err.Error()
+					return rep, err
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 		}
 		if rerr := os.Remove(legacyPlistPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			rep.OK = false
@@ -959,10 +1054,15 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	envDir := filepath.Join(proxyRunDir, "env")
 	retiredPath := filepath.Join(proxyRunDir, "retired.json")
 
-	// Also inspect proxy-ready.json BEFORE deleting it so operator proxy-remove
-	// always probes the bound listener port even when no claim/manifest exists yet (P0-06).
+	// Also inspect proxy-ready.json AND both LaunchAgent plists BEFORE deleting them
+	// so operator proxy-remove probes EVERY previously bound listener port (P0-06, P1-12).
 	if raw, rerr := os.ReadFile(readyPath); rerr == nil {
 		if _, p, perr := readyAddress(raw, opts.Seat); perr == nil && p > 0 {
+			addPort(p)
+		}
+	}
+	for _, pp := range []string{plistPath, legacyPlistPath} {
+		for _, p := range extractListenPortsFromPlist(pp) {
 			addPort(p)
 		}
 	}
@@ -989,7 +1089,16 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 		runner = OSRunner{}
 	}
 	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + label}})
-	_ = runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + legacyLabel}})
+	legacyRemBootout := runner.Run(ctx, ExecSpec{Binary: "/bin/launchctl", Args: []string{"bootout", opID.LaunchDomain + "/" + legacyLabel}})
+	if _, lerr := os.Lstat(legacyPlistPath); lerr == nil && bootoutFailedUnexpectedly(legacyRemBootout) {
+		detail := strings.TrimSpace(legacyRemBootout.Stderr + " " + legacyRemBootout.Stdout)
+		err := newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("launchctl bootout %s/%s failed (exit=%d): %s", opID.LaunchDomain, legacyLabel, legacyRemBootout.ExitCode, detail), legacyRemBootout.Err)
+		rep.OK = false
+		rep.Status = "error"
+		rep.Error = err.Error()
+		return rep, err
+	}
 
 	probeFn := opts.HealthProbe
 	if probeFn == nil {

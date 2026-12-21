@@ -536,8 +536,8 @@ func validateV2Command(argv []string) error {
 		return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
 			fmt.Sprintf("runtime.command[0] %q must reside under an approved executable root (%s)", bin, strings.Join(allowedCommandBinRoots, ", ")), nil)
 	}
-	base := filepath.Base(bin)
-	if forbiddenSharedBinaries[base] || base == "sh" || base == "bash" || base == "zsh" {
+	base := strings.ToLower(filepath.Base(bin))
+	if isForbiddenSharedBinary(base) || base == "sh" || base == "bash" || base == "zsh" {
 		return newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage,
 			fmt.Sprintf("runtime.command[0] %q must be a direct executable (not shell wrapper or privileged host tool)", bin), nil)
 	}
@@ -741,31 +741,37 @@ func validateV2Endpoints(endpoints []UnixSocketEndpointSpec) error {
 	return nil
 }
 
+func isForbiddenSharedBinary(name string) bool {
+	return forbiddenSharedBinaries[strings.ToLower(strings.TrimSpace(name))]
+}
+
 func validateV2Tooling(t SeatToolingConfig, seatHome, opHome string) error {
 	seenBin := map[string]string{}
 	for i, b := range t.SharedBins {
 		if !validBinNameRe.MatchString(b.Name) || strings.Contains(b.Name, "..") {
 			return newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.shared_bins[%d].name %q invalid", i, b.Name), nil)
 		}
-		if forbiddenSharedBinaries[b.Name] {
+		normName := strings.ToLower(b.Name)
+		if isForbiddenSharedBinary(normName) {
 			return newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.shared_bins[%d]: host-only binary %q is forbidden", i, b.Name), nil)
 		}
-		if _, dup := seenBin[b.Name]; dup {
+		if _, dup := seenBin[normName]; dup {
 			return newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, fmt.Sprintf("duplicate tooling.shared_bins entry %q", b.Name), nil)
 		}
 		if !validSHA256Re.MatchString(b.SHA256) {
 			return newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.shared_bins[%d] (%s): pinned 64-hex sha256 is required", i, b.Name), nil)
 		}
-		seenBin[b.Name] = strings.ToLower(b.SHA256)
+		seenBin[normName] = strings.ToLower(b.SHA256)
 	}
 	for name, digest := range t.ApprovedPlatformDigests {
-		if !validBinNameRe.MatchString(name) || forbiddenSharedBinaries[name] {
+		normName := strings.ToLower(name)
+		if !validBinNameRe.MatchString(name) || isForbiddenSharedBinary(normName) {
 			return newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.approved_platform_digests key %q invalid or forbidden", name), nil)
 		}
 		if !validSHA256Re.MatchString(digest) {
 			return newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage, fmt.Sprintf("tooling.approved_platform_digests[%q] must be 64-hex sha256", name), nil)
 		}
-		if expSHA, ok := seenBin[name]; ok && expSHA != strings.ToLower(digest) {
+		if expSHA, ok := seenBin[normName]; ok && expSHA != strings.ToLower(digest) {
 			return newSeatError(ErrCodeSharedBinConflict, ErrorKindUsage,
 				fmt.Sprintf("tooling.shared_bins[%q] (%s) conflicts with tooling.approved_platform_digests[%q] (%s)", name, expSHA, name, digest), nil)
 		}

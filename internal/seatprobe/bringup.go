@@ -713,9 +713,9 @@ func countPFRules(stdout string) int {
 }
 
 // verifyLegacyPFClean enforces DIR-101: zero PF user/group rules may remain in
-// EITHER the current Curator or legacy Haligward PF sub-anchor (XNU tcbinfo.ipi_lock
-// deadlock hazard, P1-10).
-func (e seatEngine) verifyLegacyPFClean(ctx context.Context, seat string, pf *PFCheckResult) error {
+// EITHER the current Curator or legacy Haligward PF sub-anchor, AND zero stale
+// seat token files may remain in either PF token directory (P1-10).
+func (e seatEngine) verifyLegacyPFClean(ctx context.Context, seat, tokenDir, legacyTokenDir string, pf *PFCheckResult) error {
 	anchors := []string{pf.Anchor}
 	if leg, err := seatfirewall.LegacySubAnchorForSeat(seat); err == nil && leg != pf.Anchor {
 		anchors = append(anchors, leg)
@@ -731,6 +731,37 @@ func (e seatEngine) verifyLegacyPFClean(ctx context.Context, seat string, pf *PF
 			pf.Status = "legacy_pf_present"
 			pf.RuleCount = n
 			pf.Detail = fmt.Sprintf("legacy PF anchor %s still has %d rule(s) (XNU tcbinfo.ipi_lock deadlock hazard); run: sudo curator-seat down %s", anchor, n, seat)
+			return errors.New(pf.Detail)
+		}
+	}
+	tokenName := seat + ".token"
+	var tokenDirs []string
+	if strings.TrimSpace(tokenDir) != "" {
+		tokenDirs = append(tokenDirs, tokenDir)
+	}
+	if strings.TrimSpace(legacyTokenDir) != "" && (len(tokenDirs) == 0 || filepath.Clean(legacyTokenDir) != filepath.Clean(tokenDirs[0])) {
+		tokenDirs = append(tokenDirs, legacyTokenDir)
+	}
+	for _, td := range tokenDirs {
+		dir, err := lockLegacyPFDir(ctx, td)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			pf.Status = "failed"
+			pf.Detail = err.Error()
+			return err
+		}
+		token, terr := readPFToken(dir, tokenName)
+		dir.Close()
+		if terr != nil {
+			pf.Status = "failed"
+			pf.Detail = terr.Error()
+			return terr
+		}
+		if token != "" {
+			pf.Status = "legacy_pf_present"
+			pf.Detail = fmt.Sprintf("legacy PF token %s/%s still present; run: sudo curator-seat down %s", td, tokenName, seat)
 			return errors.New(pf.Detail)
 		}
 	}
@@ -3065,7 +3096,7 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 		}
 		_, sbErr := e.inspectSandbox(ctx, &r.Sandbox, sandboxDir, lockDirPath, lifeLock.dir, cfg.Seat, cred.UID, r.Proxy.Port, family, plan.Rules, unixDirs, policyPtr, r.Sanctuary.HostPID, r.Sanctuary.RunnerPID, true, true)
 		v.SandboxEnforced = sbErr == nil
-		pfErr := e.verifyLegacyPFClean(ctx, cfg.Seat, &r.PF)
+		pfErr := e.verifyLegacyPFClean(ctx, cfg.Seat, tokenDir, legacyTokenDir, &r.PF)
 		v.LegacyPFClean = pfErr == nil
 		homeErr, binErr, sbLinkErr := checkSeatSymlinks(ctx, cfg), checkZeroSymlinks(ctx, rt.SharedBinDir), checkZeroSymlinks(ctx, sandboxDir)
 		v.ZeroSymlinksHome = homeErr == nil
@@ -3272,20 +3303,26 @@ func (e seatEngine) downLocked(ctx context.Context, m registeredManifest, o Seat
 		}
 	}
 
-	// Validate legacy token file BEFORE stopping Sanctuary so malformed/symlink
-	// token files fail closed before any state mutation.
-	if ldir, lerr := lockLegacyPFDir(ctx, tokenDir); lerr == nil {
-		_, terr := readPFToken(ldir, m.cfg.Seat+".token")
-		ldir.Close()
-		if terr != nil {
+	// Validate legacy token files in BOTH current and legacy PF token directories
+	// BEFORE stopping Sanctuary so malformed/symlink token files fail closed before any state mutation (P1-10).
+	preCheckTokenDirs := []string{tokenDir}
+	if legacyTokenDir != "" && filepath.Clean(legacyTokenDir) != filepath.Clean(tokenDir) {
+		preCheckTokenDirs = append(preCheckTokenDirs, legacyTokenDir)
+	}
+	for _, td := range preCheckTokenDirs {
+		if ldir, lerr := lockLegacyPFDir(ctx, td); lerr == nil {
+			_, terr := readPFToken(ldir, m.cfg.Seat+".token")
+			ldir.Close()
+			if terr != nil {
+				r.PF.Status = "failed"
+				r.PF.Detail = terr.Error()
+				return terr
+			}
+		} else if !errors.Is(lerr, os.ErrNotExist) {
 			r.PF.Status = "failed"
-			r.PF.Detail = terr.Error()
-			return terr
+			r.PF.Detail = lerr.Error()
+			return lerr
 		}
-	} else if !errors.Is(lerr, os.ErrNotExist) {
-		r.PF.Status = "failed"
-		r.PF.Detail = lerr.Error()
-		return lerr
 	}
 
 	// Read any recorded launch state BEFORE mutating profiles so teardown also
@@ -3455,7 +3492,12 @@ func (e seatEngine) status(ctx context.Context, m registeredManifest, opts SeatS
 	seatUID := cred.UID
 	var pfErr error
 	if e.euid == 0 {
-		pfErr = e.verifyLegacyPFClean(ctx, cfg.Seat, &r.PF)
+		statusTokDir := fallback(opts.PFTokenDir, DefaultPFTokenDir)
+		statusLegTokDir := opts.LegacyPFTokenDir
+		if statusLegTokDir == "" && filepath.Clean(statusTokDir) == DefaultPFTokenDir {
+			statusLegTokDir = LegacyPFTokenDir
+		}
+		pfErr = e.verifyLegacyPFClean(ctx, cfg.Seat, statusTokDir, statusLegTokDir, &r.PF)
 	} else {
 		r.PF.Status = "skipped"
 		r.PF.Detail = "requires root (sudo) to verify legacy PF anchor absence"

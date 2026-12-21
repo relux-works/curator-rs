@@ -72,21 +72,16 @@ type Resolver struct {
 	FallbackDir string // defaults to ~/.local/bin
 }
 
-// DefaultResolver loads the user's machine config (failing closed via LoadErr
-// when an existing or explicitly selected config is invalid) and returns a
-// Resolver backed by os.Getenv and exec.LookPath.
+// DefaultResolver loads the user's machine config (allowing an absent default
+// user config while still enforcing system policy and failing closed via
+// LoadErr on explicit-selection errors, inspection errors, or invalid config)
+// and returns a Resolver backed by os.Getenv and exec.LookPath.
 func DefaultResolver() *Resolver {
-	var cfg *config.Config
-	var loadErr error
-	if p := config.UserPath(); p != "" {
-		loaded, err := config.Load(p, nil)
-		if err == nil {
-			cfg = loaded
-		} else if config.UserPathSource() != "default" || !errors.Is(err, os.ErrNotExist) {
-			loadErr = fmt.Errorf("loading machine config %s: %w", p, err)
-		}
+	cfg, err := config.LoadDefault(nil)
+	if err != nil {
+		return &Resolver{LoadErr: fmt.Errorf("loading machine config: %w", err)}
 	}
-	return &Resolver{Config: cfg, LoadErr: loadErr}
+	return &Resolver{Config: cfg}
 }
 
 func (r *Resolver) getenv(k string) string {

@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/relux-works/curator-rs/internal/harnessregistry"
 	"github.com/relux-works/curator-rs/internal/seatfirewall"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -441,6 +444,14 @@ func ValidateSeatHome(home, operatorHome string) error {
 			return fmt.Errorf("seatprobe: refusing unsafe home path %q under protected root", clean)
 		}
 	}
+	for _, seatsPrefix := range []string{"/opt/curator/seats/", "/opt/haligward/seats/"} {
+		if strings.HasPrefix(low, seatsPrefix) {
+			rest := strings.TrimPrefix(low, seatsPrefix)
+			if rest == "" || strings.Contains(rest, "/") {
+				return fmt.Errorf("seatprobe: refusing nested seat home path %q under %s (must be a direct dedicated child)", clean, strings.TrimSuffix(seatsPrefix, "/"))
+			}
+		}
+	}
 	if op := strings.TrimSpace(operatorHome); op != "" {
 		cleanOp := filepath.Clean(op)
 		if strings.EqualFold(clean, cleanOp) {
@@ -458,6 +469,15 @@ func (c SeatConfig) Validate(sctx SafetyContext) error {
 	}
 	if _, err := ValidateSafety(c.User, c.Home, sctx); err != nil {
 		return err
+	}
+	effSeat := strings.TrimSpace(c.Seat)
+	if effSeat == "" {
+		effSeat = strings.TrimPrefix(strings.TrimSpace(c.User), DefaultUserPrefix)
+	}
+	if effSeat != "" {
+		if err := seatfirewall.ValidateProtectedRootOwnership("seat.home", c.Home, effSeat, ""); err != nil {
+			return fmt.Errorf("seatprobe: %w", err)
+		}
 	}
 	if err := ValidateGroupName(c.Group); err != nil {
 		return err
@@ -660,26 +680,55 @@ func LegacyMarkerPath(home string) string {
 	return filepath.Join(filepath.Clean(home), LegacySeatMarkerFilename)
 }
 
+// verifyMarkerRequireRoot controls root-ownership enforcement on seat marker
+// and managed-inventory custody checks (defaults to os.Geteuid() == 0;
+// overridable in unit tests to simulate root enforcement).
+var verifyMarkerRequireRoot = func() bool { return os.Geteuid() == 0 }
+
 func verifySingleSeatMarkerFile(p, seatUser, seatHome string) (SeatMarker, error) {
-	info, err := os.Lstat(p)
+	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
 			return SeatMarker{}, fmt.Errorf("seat_marker_missing: %s not found (refusing to delete non-seat user/home)", p)
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %s must be a regular file (not symlink/dir)", p)
 		}
 		return SeatMarker{}, fmt.Errorf("seat_marker_unreadable: %w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %s must be a regular file (not symlink/dir)", p)
+	f := os.NewFile(uintptr(fd), p)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return SeatMarker{}, fmt.Errorf("seat_marker_unreadable: %w", err)
 	}
-	raw, err := os.ReadFile(p)
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %s must be a standalone regular file (not symlink/dir/hardlink)", p)
+	}
+	if st.Mode&0o022 != 0 {
+		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %s has unsafe writable mode %04o", p, st.Mode&0o7777)
+	}
+	uid := effectiveOwnerUID(p, st)
+	if (verifyMarkerRequireRoot() && uid != 0) || (uid != 0 && uid != uint32(os.Geteuid())) {
+		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %s owned by untrusted uid %d (must be root-owned)", p, uid)
+	}
+	const maxMarkerBytes = 64 << 10
+	raw, err := io.ReadAll(io.LimitReader(f, maxMarkerBytes+1))
 	if err != nil {
 		return SeatMarker{}, fmt.Errorf("seat_marker_unreadable: %w", err)
+	}
+	if len(raw) > maxMarkerBytes {
+		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %s exceeds %d bytes", p, maxMarkerBytes)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var m SeatMarker
 	if err := dec.Decode(&m); err != nil {
 		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: trailing data in %s", p)
 	}
 	if m.Version != SeatMarkerSchemaVersion {
 		return SeatMarker{}, fmt.Errorf("seat_marker_invalid: unsupported version %q", m.Version)

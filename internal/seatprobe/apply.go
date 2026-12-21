@@ -454,7 +454,11 @@ func reconcileSeatIdentityV2(
 	// Check marker / account existence recovery invariant (R1:12, P0-1, P1-2, P1-9).
 	_, markerErr := VerifySeatMarker(cfg.User, cfg.Home)
 	if acct.Exists {
-		if strings.TrimSpace(acct.HomeDir) != "" && !strings.EqualFold(filepath.Clean(acct.HomeDir), filepath.Clean(cfg.Home)) {
+		if strings.TrimSpace(acct.HomeDir) == "" {
+			return UserAccount{}, newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
+				fmt.Sprintf("existing OS user %q (uid=%d) has empty reported OS home (cannot verify identity)", cfg.User, acct.UID), nil)
+		}
+		if filepath.Clean(acct.HomeDir) != filepath.Clean(cfg.Home) {
 			return UserAccount{}, newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
 				fmt.Sprintf("existing OS user %q (uid=%d) has home %s which disagrees with configured home %s (migrate explicitly first)",
 					cfg.User, acct.UID, acct.HomeDir, cfg.Home), nil)
@@ -573,6 +577,18 @@ func reconcileSeatIdentityV2(
 	seatRunBase := filepath.Join(dirs.RunDir, cfg.Seat)
 	proxyRunDir := filepath.Dir(pol.Runtime.ProxyReadyFile)
 	sancRunDir := filepath.Dir(pol.Runtime.Socket)
+	for _, checkDir := range []struct{ field, path string }{
+		{"proxy_run_dir", proxyRunDir},
+		{"sanctuary_run_dir", sancRunDir},
+	} {
+		if err := seatfirewall.ValidateProtectedRootOwnership(checkDir.field, checkDir.path, cfg.Seat, pol.Runtime.Execution); err != nil {
+			return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
+		}
+		if pathsOverlapCaseInsensitive(checkDir.path, dirs.RunDir) && strings.EqualFold(filepath.Clean(checkDir.path), filepath.Clean(dirs.RunDir)) {
+			return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("%s %q cannot equal shared run_dir %q", checkDir.field, checkDir.path, dirs.RunDir), nil)
+		}
+	}
 	socketGID, gerr := resolveSocketGroupGID(pol.Runtime.SocketGroup, acct.GID, opts.LookupGroupGID)
 	if gerr != nil {
 		return UserAccount{}, newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
@@ -704,11 +720,76 @@ func resolveSocketGroupGID(name string, fallbackGID int, lookup func(string) (in
 	return lookup(trimmed)
 }
 
+func validateEffectiveDirRole(field, rawPath string, pol ResolvedSeatPolicy) error {
+	clean := canonicalizeDarwinPrefix(filepath.Clean(strings.TrimSpace(rawPath)))
+	low := strings.ToLower(clean)
+	for _, root := range []string{"/", "/opt", "/opt/curator", "/opt/haligward"} {
+		if low == root {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("%s %q cannot target shared root %s", field, clean, root), nil)
+		}
+	}
+	seatAndRunForbidden := []string{
+		"/opt/curator/seats", "/opt/haligward/seats",
+		"/opt/curator/run", "/opt/haligward/run",
+		"/opt/curator/voxloom", "/opt/haligward/voxloom",
+	}
+	switch field {
+	case "run_dir":
+		for _, bad := range []string{
+			"/opt/curator/seats", "/opt/haligward/seats",
+			"/opt/curator/etc", "/opt/haligward/etc",
+			"/opt/curator/bin", "/opt/haligward/bin",
+		} {
+			if low == bad || strings.HasPrefix(low, bad+"/") {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("run_dir %q cannot reside under %s", clean, bad), nil)
+			}
+		}
+		if pathsOverlapCaseInsensitive(clean, pol.Config.Home) || pathsOverlapCaseInsensitive(clean, pol.Runtime.Workspace) {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("run_dir %q overlaps seat home/workspace", clean), nil)
+		}
+	case "shared_bin_dir":
+		for _, bad := range append(seatAndRunForbidden, "/opt/curator/etc", "/opt/haligward/etc") {
+			if low == bad || strings.HasPrefix(low, bad+"/") {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("shared_bin_dir %q cannot reside under %s", clean, bad), nil)
+			}
+		}
+		for _, dest := range []string{pol.Config.Home, pol.Runtime.Workspace, pol.ReservedProxyDir, filepath.Dir(pol.ResolvedHostSocket), pol.ResolvedSanctuaryHome} {
+			if dest != "" && pathsOverlapCaseInsensitive(clean, dest) {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("shared_bin_dir %q overlaps seat destination %q", clean, dest), nil)
+			}
+		}
+	default:
+		// registry_dir, sandbox_dir, lock_dir, ops_dir, claims_dir: metadata/control dirs ONLY!
+		for _, bad := range append(seatAndRunForbidden, "/opt/curator/bin", "/opt/haligward/bin") {
+			if low == bad || strings.HasPrefix(low, bad+"/") {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("%s %q cannot reside under protected seat/runtime/bin root %s", field, clean, bad), nil)
+			}
+		}
+		if low == "/opt/curator/etc" || low == "/opt/haligward/etc" {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("%s %q must be a dedicated subdirectory under %s", field, clean, low), nil)
+		}
+		for _, dest := range []string{pol.Config.Home, pol.Runtime.Workspace, pol.ReservedProxyDir, filepath.Dir(pol.ResolvedHostSocket), pol.ResolvedSanctuaryHome} {
+			if dest != "" && pathsOverlapCaseInsensitive(clean, dest) {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("%s %q overlaps seat destination %q", field, clean, dest), nil)
+			}
+		}
+	}
+	return nil
+}
+
 func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, allowedRoots []string) error {
 	if len(allowedRoots) == 0 {
 		allowedRoots = []string{"/opt/curator", "/opt/haligward"}
 	}
-	checks := []struct {
+	dirChecks := []struct {
 		field, path string
 	}{
 		{"registry_dir", pol.Dirs.RegistryDir},
@@ -718,6 +799,18 @@ func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, 
 		{"lock_dir", pol.Dirs.LockDir},
 		{"ops_dir", pol.Dirs.OpsDir},
 		{"claims_dir", pol.Dirs.ClaimsDir},
+	}
+	for _, dc := range dirChecks {
+		if err := ValidateRootDestinationPath(dc.field, dc.path, opID.HomeDir, allowedRoots); err != nil {
+			return err
+		}
+		if err := validateEffectiveDirRole(dc.field, dc.path, pol); err != nil {
+			return err
+		}
+	}
+	checks := []struct {
+		field, path string
+	}{
 		{"seat.home", pol.Config.Home},
 		{"runtime.socket", pol.ResolvedHostSocket},
 		{"runtime.sanctuary_home", pol.ResolvedSanctuaryHome},
@@ -875,6 +968,26 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		}
 	}
 
+	// P1-2: Verify existing OS account home & identity agreement in zero-write Stage 0
+	// preflight BEFORE acquiring locks or persisting any claim/.ops record!
+	if preAcct := sctx.LookupUser(pol.Config.User); preAcct.Exists {
+		if strings.TrimSpace(preAcct.HomeDir) == "" {
+			return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
+				newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
+					fmt.Sprintf("existing OS user %q (uid=%d) has empty reported OS home (cannot verify identity)", pol.Config.User, preAcct.UID), nil))
+		}
+		if filepath.Clean(preAcct.HomeDir) != filepath.Clean(pol.Config.Home) {
+			return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
+				newSeatError(ErrCodeAmbiguousAccountOwner, ErrorKindUsage,
+					fmt.Sprintf("existing OS user %q (uid=%d) has home %s which disagrees with configured home %s (migrate explicitly first)",
+						pol.Config.User, preAcct.UID, preAcct.HomeDir, pol.Config.Home), nil))
+		}
+	}
+	if err := refuseSeatMarkerAncestor(filepath.Dir(pol.Config.Home)); err != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
+			newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err))
+	}
+
 	a := newManifestAccess(euid, &sctx)
 	if err := checkPolicyCrossSeatCollisions(pol, dirs, a, euid == 0); err != nil {
 		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
@@ -883,6 +996,13 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
 			newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
 				fmt.Sprintf("seat %q has pending retirement (operation %s); complete proxy-remove and remove first", pol.Config.Seat, claim.OperationID), nil))
+	}
+	if sibClaim, hasSibClaim, _, _, serr := inspectSiblingSameSeat(pol.Config.Seat, dirs, a); serr != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, serr)
+	} else if hasSibClaim && sibClaim.PendingRetirement {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
+			newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
+				fmt.Sprintf("seat %q has pending retirement in sibling root (operation %s); complete proxy-remove and remove first", pol.Config.Seat, sibClaim.OperationID), nil))
 	}
 
 	rep := ApplyReport{
@@ -1051,11 +1171,22 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	} else if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
 		return fail(rep, fmt.Errorf("reading prior registered manifest for revocation check: %w", pErr))
 	}
+	sibClaim, hasSibClaim, sibMan, hasSibMan, sibErr := inspectSiblingSameSeat(pol.Config.Seat, dirs, a)
+	if sibErr != nil {
+		return fail(rep, sibErr)
+	}
+	if hasSibClaim && sibClaim.PendingRetirement {
+		return fail(rep, newSeatError(ErrCodeSeatRetirementPending, ErrorKindUsage,
+			fmt.Sprintf("seat %q has pending retirement in sibling root (operation %s)", pol.Config.Seat, sibClaim.OperationID), nil))
+	}
+	if hasSibMan && sibMan.AllowLocalTCPListen {
+		priorAllowLocalTCP = true
+	}
 	priorStateUID := uint32(0)
 	if prevStateErr == nil {
 		priorStateUID = prevState.UID
 	}
-	revokingLocalTCPListen := !pol.Config.AllowLocalTCPListen && ((hasExistingClaim && existingClaim.RevokingLocalTCPListen) || priorAllowLocalTCP)
+	revokingLocalTCPListen := !pol.Config.AllowLocalTCPListen && ((hasExistingClaim && existingClaim.RevokingLocalTCPListen) || (hasSibClaim && sibClaim.RevokingLocalTCPListen) || priorAllowLocalTCP)
 
 	// Persist root-private directory binding BEFORE publishing any claim or op record
 	// so even an interrupted first publication with custom --ops-dir/--claims-dir
@@ -1452,6 +1583,11 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	}
 	if _, err := UpsertSeatZshenvEnv(pol.Config.Home, resolvedEnv, acct.UID, acct.GID, true); err != nil {
 		return fail(rep, err)
+	}
+	if pol.Config.ZeroSecret == nil {
+		if err := RemoveZeroSecretZshenv(pol.Config.Home, acct.UID, acct.GID, true); err != nil {
+			return fail(rep, err)
+		}
 	}
 	opRec.LastVerifiedPhase = "materialized"
 	if err := writeOpRecord(dirs.OpsDir, opRec, true); err != nil {

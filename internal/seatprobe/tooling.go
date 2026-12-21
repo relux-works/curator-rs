@@ -553,6 +553,213 @@ func computeManagedContentDigest(files []PlannedManagedFile) string {
 	return seatproxy.BytesSHA256(raw)
 }
 
+func validateManagedRelPath(rel string) error {
+	if rel == "" || strings.Contains(rel, "\\") || strings.ContainsAny(rel, "\x00\r\n") {
+		return fmt.Errorf("invalid managed relative path %q", rel)
+	}
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
+	if clean != rel || !filepath.IsLocal(filepath.FromSlash(clean)) {
+		return fmt.Errorf("non-canonical or escaping managed path %q", rel)
+	}
+	if clean == "AGENTS.md" {
+		return nil
+	}
+	if strings.HasPrefix(clean, "skills/") {
+		parts := strings.Split(clean, "/")
+		if len(parts) < 3 || !validSkillRe.MatchString(parts[1]) {
+			return fmt.Errorf("invalid managed skill path %q", rel)
+		}
+		for _, p := range parts[2:] {
+			if p == "" || p == "." || p == ".." {
+				return fmt.Errorf("invalid managed skill path segment in %q", rel)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("managed path %q outside allowed destinations (AGENTS.md or skills/<name>/...)", rel)
+}
+
+func validateManagedHashMap(label string, m map[string]string) error {
+	for rel, h := range m {
+		if err := validateManagedRelPath(rel); err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		if !validSHA256Re.MatchString(h) {
+			return fmt.Errorf("%s: invalid sha256 %q for %s", label, h, rel)
+		}
+	}
+	return nil
+}
+
+func verifyTrustedInventoryDir(dir string, asRoot bool) (bool, error) {
+	if err := checkNoSymlinkAncestors(dir); err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false, fmt.Errorf("inventory directory %s must be a real directory (not symlink/file)", dir)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return false, fmt.Errorf("inventory directory %s has unsafe writable mode %04o", dir, info.Mode().Perm())
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		uid := effectiveOwnerUID(dir, *st)
+		if ((asRoot && verifyMarkerRequireRoot()) && uid != 0) || (uid != 0 && uid != uint32(os.Geteuid())) {
+			return false, fmt.Errorf("inventory directory %s must be root-owned (got uid=%d)", dir, uid)
+		}
+	}
+	return true, nil
+}
+
+func readTrustedInventoryJSON(path string, maxBytes int64, asRoot bool, dst any) (bool, error) {
+	if err := checkNoSymlinkAncestors(path); err != nil {
+		return false, err
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return false, nil
+		}
+		return false, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return false, fmt.Errorf("refusing non-regular or hard-linked inventory file %s", path)
+	}
+	if st.Mode&0o022 != 0 {
+		return false, fmt.Errorf("inventory file %s has unsafe writable mode %04o", path, st.Mode&0o7777)
+	}
+	uid := effectiveOwnerUID(path, st)
+	if ((asRoot && verifyMarkerRequireRoot()) && uid != 0) || (uid != 0 && uid != uint32(os.Geteuid())) {
+		return false, fmt.Errorf("inventory file %s must be root-owned (got uid=%d)", path, uid)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return false, fmt.Errorf("inventory file %s exceeds %d bytes", path, maxBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return false, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("trailing data in inventory file %s", path)
+	}
+	return true, nil
+}
+
+// openConfinedDirNoFollow opens root/relDir strictly via O_DIRECTORY|O_NOFOLLOW
+// descriptor traversal so privileged retirement can never escape seatHome.
+func openConfinedDirNoFollow(root, relDir string) (int, error) {
+	fd, err := unix.Open(filepath.Clean(root), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	if relDir == "" || relDir == "." {
+		return fd, nil
+	}
+	for _, seg := range strings.Split(relDir, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			_ = unix.Close(fd)
+			return -1, fmt.Errorf("refusing parent traversal segment in %q", relDir)
+		}
+		next, oerr := unix.Openat(fd, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(fd)
+		if oerr != nil {
+			return -1, oerr
+		}
+		fd = next
+	}
+	return fd, nil
+}
+
+func inspectAndRetireConfinedFile(home, rel string, allowedHashes map[string]bool) (removed bool, preserved bool, err error) {
+	if err := validateManagedRelPath(rel); err != nil {
+		return false, false, err
+	}
+	parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))
+	base := filepath.Base(filepath.FromSlash(rel))
+	dirFD, err := openConfinedDirNoFollow(home, parentRel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	defer unix.Close(dirFD)
+
+	fileFD, err := unix.Openat(dirFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	var st syscall.Stat_t
+	fErr := syscall.Fstat(fileFD, &st)
+	var diskHash string
+	if fErr == nil {
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+			_ = unix.Close(fileFD)
+			return false, false, fmt.Errorf("retired path %s is not a standalone regular file", rel)
+		}
+		h := sha256.New()
+		f := os.NewFile(uintptr(fileFD), rel)
+		_, cErr := io.Copy(h, f)
+		_ = f.Close()
+		if cErr != nil {
+			return false, false, cErr
+		}
+		diskHash = hex.EncodeToString(h.Sum(nil))
+	} else {
+		_ = unix.Close(fileFD)
+		return false, false, fErr
+	}
+	if !allowedHashes[diskHash] {
+		return false, true, nil
+	}
+	if uerr := unix.Unlinkat(dirFD, base, 0); uerr != nil && !errors.Is(uerr, os.ErrNotExist) && !errors.Is(uerr, syscall.ENOENT) {
+		return false, false, uerr
+	}
+	// Best-effort confined prune of empty managed parent directories under skills/.
+	for cur := parentRel; cur != "" && cur != "." && (cur == "skills" || strings.HasPrefix(cur, "skills/")); {
+		anc := filepath.ToSlash(filepath.Dir(filepath.FromSlash(cur)))
+		leaf := filepath.Base(filepath.FromSlash(cur))
+		ancFD, aerr := openConfinedDirNoFollow(home, anc)
+		if aerr != nil {
+			break
+		}
+		rmErr := unix.Unlinkat(ancFD, leaf, unix.AT_REMOVEDIR)
+		_ = unix.Close(ancFD)
+		if rmErr != nil {
+			break
+		}
+		if anc == "." || anc == cur {
+			break
+		}
+		cur = anc
+	}
+	return true, false, nil
+}
+
 func readJSONFileNoFollow(path string, maxBytes int64, dst any) (bool, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -698,41 +905,99 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	legacyInvPath := filepath.Join(legacyInvDir, managedInventoryFile)
 	legacyPendingPath := filepath.Join(legacyInvDir, managedInventoryPendingFile)
 
+	// Verify custody & non-symlink ancestors on both current and legacy inventory dirs.
+	if _, err := verifyTrustedInventoryDir(invDir, asRoot); err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("verifying managed inventory dir %s: %v", invDir, err), err)
+	}
+	legacyDirExists, err := verifyTrustedInventoryDir(legacyInvDir, asRoot)
+	if err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("verifying legacy managed inventory dir %s: %v", legacyInvDir, err), err)
+	}
+
 	var currentInv ManagedInventory
-	invExists, err := readJSONFileNoFollow(invPath, 1<<20, &currentInv)
+	invExists, err := readTrustedInventoryJSON(invPath, 1<<20, asRoot, &currentInv)
 	if err != nil {
 		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 			fmt.Sprintf("reading managed inventory %s: %v", invPath, err), err)
+	}
+	if invExists {
+		if currentInv.SchemaVersion != managedInventorySchema {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("invalid managed inventory schema %q in %s", currentInv.SchemaVersion, invPath), nil)
+		}
+		if err := validateManagedHashMap(invPath, currentInv.Files); err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
+		}
 	}
 	if !invExists || currentInv.Files == nil {
 		currentInv.Files = map[string]string{}
 	}
 
 	var pendingInv PendingInventory
-	pendingExists, err := readJSONFileNoFollow(pendingPath, 1<<20, &pendingInv)
+	pendingExists, err := readTrustedInventoryJSON(pendingPath, 1<<20, asRoot, &pendingInv)
 	if err != nil {
 		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 			fmt.Sprintf("reading pending inventory %s: %v", pendingPath, err), err)
 	}
+	if pendingExists {
+		if pendingInv.SchemaVersion != managedPendingSchema {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("invalid pending inventory schema %q in %s", pendingInv.SchemaVersion, pendingPath), nil)
+		}
+		if err := validateManagedHashMap(pendingPath+" previous_hashes", pendingInv.PreviousHashes); err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
+		}
+		if err := validateManagedHashMap(pendingPath+" intended_hashes", pendingInv.IntendedHashes); err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
+		}
+	}
 
-	// P1-13: Import and verify legacy .haligward-managed inventory and pending journal
-	// before reconciliation so existing managed files migrate idempotently while
-	// preserving local-edit and crash-recovery protections.
+	// P1-13: Import legacy .haligward-managed ONLY when committed .curator-managed state
+	// does NOT exist yet! Once current inventory is committed, it is strictly authoritative
+	// so leftover legacy inventory files can NEVER weaken local-edit protection.
 	var legacyInv ManagedInventory
-	legacyInvExists, err := readJSONFileNoFollow(legacyInvPath, 1<<20, &legacyInv)
-	if err != nil {
-		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
-			fmt.Sprintf("reading legacy managed inventory %s: %v", legacyInvPath, err), err)
-	}
 	var legacyPendingInv PendingInventory
-	legacyPendingExists, err := readJSONFileNoFollow(legacyPendingPath, 1<<20, &legacyPendingInv)
-	if err != nil {
-		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
-			fmt.Sprintf("reading legacy pending inventory %s: %v", legacyPendingPath, err), err)
+	legacyInvExists := false
+	legacyPendingExists := false
+	if legacyDirExists {
+		legacyInvExists, err = readTrustedInventoryJSON(legacyInvPath, 1<<20, asRoot, &legacyInv)
+		if err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("reading legacy managed inventory %s: %v", legacyInvPath, err), err)
+		}
+		if legacyInvExists {
+			if legacyInv.SchemaVersion != managedInventorySchema {
+				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+					fmt.Sprintf("invalid legacy managed inventory schema %q in %s", legacyInv.SchemaVersion, legacyInvPath), nil)
+			}
+			if err := validateManagedHashMap(legacyInvPath, legacyInv.Files); err != nil {
+				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
+			}
+		}
+		legacyPendingExists, err = readTrustedInventoryJSON(legacyPendingPath, 1<<20, asRoot, &legacyPendingInv)
+		if err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("reading legacy pending inventory %s: %v", legacyPendingPath, err), err)
+		}
+		if legacyPendingExists {
+			if legacyPendingInv.SchemaVersion != managedPendingSchema {
+				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+					fmt.Sprintf("invalid legacy pending inventory schema %q in %s", legacyPendingInv.SchemaVersion, legacyPendingPath), nil)
+			}
+			if err := validateManagedHashMap(legacyPendingPath+" previous_hashes", legacyPendingInv.PreviousHashes); err != nil {
+				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
+			}
+			if err := validateManagedHashMap(legacyPendingPath+" intended_hashes", legacyPendingInv.IntendedHashes); err != nil {
+				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
+			}
+		}
 	}
 
-	// Build allowed baseline hashes per relpath (union of committed inventory,
-	// legacy .haligward-managed inventory, and any interrupted .inventory.pending hashes).
+	// Build allowed baseline hashes per relpath.
+	// Current .curator-managed state is strictly authoritative whenever present; legacy
+	// hashes are imported ONLY prior to initial migration (!invExists && !pendingExists).
 	allowed := map[string]map[string]bool{}
 	addAllowed := func(rel, h string) {
 		if rel == "" || h == "" {
@@ -743,33 +1008,39 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		}
 		allowed[rel][h] = true
 	}
-	for k, v := range currentInv.Files {
-		addAllowed(k, v)
-	}
-	if pendingExists {
-		for k, v := range pendingInv.PreviousHashes {
+	if invExists || pendingExists {
+		for k, v := range currentInv.Files {
 			addAllowed(k, v)
 		}
-		for k, v := range pendingInv.IntendedHashes {
-			addAllowed(k, v)
+		if pendingExists {
+			for k, v := range pendingInv.PreviousHashes {
+				addAllowed(k, v)
+			}
+			for k, v := range pendingInv.IntendedHashes {
+				addAllowed(k, v)
+			}
 		}
-	}
-	if legacyInvExists {
-		for k, v := range legacyInv.Files {
-			addAllowed(k, v)
+	} else {
+		if legacyInvExists {
+			for k, v := range legacyInv.Files {
+				addAllowed(k, v)
+			}
 		}
-	}
-	if legacyPendingExists {
-		for k, v := range legacyPendingInv.PreviousHashes {
-			addAllowed(k, v)
-		}
-		for k, v := range legacyPendingInv.IntendedHashes {
-			addAllowed(k, v)
+		if legacyPendingExists {
+			for k, v := range legacyPendingInv.PreviousHashes {
+				addAllowed(k, v)
+			}
+			for k, v := range legacyPendingInv.IntendedHashes {
+				addAllowed(k, v)
+			}
 		}
 	}
 
 	intendedMap := make(map[string]string, len(plan.Files))
 	for _, f := range plan.Files {
+		if err := validateManagedRelPath(f.RelPath); err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage, err.Error(), err)
+		}
 		intendedMap[f.RelPath] = f.SHA256
 	}
 
@@ -894,37 +1165,23 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		res.Written = append(res.Written, f.RelPath)
 	}
 
-	// Phase 4: Retire removed managed files (preserve locally modified ones with warning;
-	// fail closed on inspection errors so .inventory.pending retains full recovery state, P1-08).
+	// Phase 4: Retire removed managed files strictly through confined O_NOFOLLOW
+	// directory descriptors (preserve locally modified ones with warning; fail closed
+	// on inspection/unlink errors so .inventory.pending retains recovery state, P0 / P1-08).
 	for _, rel := range retired {
-		full := filepath.Join(home, filepath.FromSlash(rel))
-		diskHash, exists, err := sha256RegularNoFollow(full)
-		if err != nil {
-			return res, fmt.Errorf("inspecting retired managed file %s (preserving pending recovery state): %w", rel, err)
+		removed, preserved, rerr := inspectAndRetireConfinedFile(home, rel, allowed[rel])
+		if rerr != nil {
+			return res, fmt.Errorf("retiring managed file %s (preserving pending recovery state): %w", rel, rerr)
 		}
-		if !exists {
-			continue
-		}
-		if !allowed[rel][diskHash] {
+		if preserved {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("preserved locally modified retired file %s", rel))
-			continue
 		}
-		if err := os.Remove(full); err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return res, fmt.Errorf("removing retired managed file %s: %w", full, err)
-			}
-		} else {
+		if removed {
 			res.Removed = append(res.Removed, rel)
-			// Best-effort prune empty managed parent directories under skills/.
-			for cur := filepath.Dir(full); cur != home && isUnderDir(cur, home); cur = filepath.Dir(cur) {
-				if os.Remove(cur) != nil {
-					break
-				}
-			}
 		}
 	}
 
-	// Phase 5: Commit inventory.json atomically and remove .inventory.pending.
+	// Phase 5: Commit inventory.json atomically and remove .inventory.pending + legacy inventory.
 	finalInv := ManagedInventory{
 		SchemaVersion: managedInventorySchema,
 		Files:         intendedMap,
@@ -937,10 +1194,16 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	if err := atomicWriteSeatFile(invPath, invRaw, 0o644, 0, 0, asRoot); err != nil {
 		return res, err
 	}
-	_ = os.Remove(pendingPath)
+	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return res, fmt.Errorf("removing pending inventory %s: %w", pendingPath, err)
+	}
 	if legacyInvExists || legacyPendingExists {
-		_ = os.Remove(legacyInvPath)
-		_ = os.Remove(legacyPendingPath)
+		if err := os.Remove(legacyInvPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return res, fmt.Errorf("removing legacy inventory %s: %w", legacyInvPath, err)
+		}
+		if err := os.Remove(legacyPendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return res, fmt.Errorf("removing legacy pending inventory %s: %w", legacyPendingPath, err)
+		}
 		_ = os.Remove(legacyInvDir)
 	}
 	return res, nil

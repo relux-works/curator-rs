@@ -275,7 +275,29 @@ func upsertZeroSecretZshenv(zshenvPath, signSock, proxyURL, caBundlePath string)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(zshenvPath, []byte(updated), 0o644)
+	return atomicWriteSeatFile(zshenvPath, []byte(updated), 0o644, 0, 0, false)
+}
+
+// RemoveZeroSecretZshenv atomically removes any current or legacy ZERO-SECRET
+// managed block from <seatHome>/.zshenv when zero-secret configuration is disabled (P1-14).
+func RemoveZeroSecretZshenv(seatHome string, seatUID, seatGID int, asRoot bool) error {
+	path := filepath.Join(filepath.Clean(seatHome), ".zshenv")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	existing := string(raw)
+	updated, err := replaceManagedZshenvBlock(existing, zeroSecretEnvBegin, zeroSecretEnvEnd, legacyZeroSecretEnvBegin, legacyZeroSecretEnvEnd, "")
+	if err != nil {
+		return err
+	}
+	if updated == existing {
+		return nil
+	}
+	return atomicWriteSeatFile(path, []byte(updated), 0o644, seatUID, seatGID, asRoot)
 }
 
 func purgeLegacySeatPrivateKeys(sshDir string) int {

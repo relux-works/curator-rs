@@ -226,8 +226,23 @@ func listPendingClaims(claimsDir string) ([]PendingSeatClaim, error) {
 
 func writePendingClaim(claimsDir string, claim PendingSeatClaim, asRoot bool) error {
 	dir := fallback(claimsDir, DefaultClaimsDir)
+	lowDir := strings.ToLower(canonicalizeDarwinPrefix(filepath.Clean(dir)))
+	for _, bad := range []string{"/opt/curator/seats", "/opt/haligward/seats", "/opt/curator/run", "/opt/haligward/run", "/opt/curator/voxloom", "/opt/haligward/voxloom"} {
+		if lowDir == bad || strings.HasPrefix(lowDir, bad+"/") {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("claims_dir %q cannot reside under protected seat/runtime root %s", dir, bad), nil)
+		}
+	}
 	if err := checkNoSymlinkAncestors(dir); err != nil {
 		return err
+	}
+	if info, lerr := os.Lstat(dir); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("claims_dir %q must be a real directory (not symlink/file)", dir), nil)
+		}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return lerr
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -604,47 +619,113 @@ func siblingRegistryBinding(regDir string) (siblingRootBinding, bool) {
 	return siblingRootBinding{}, false
 }
 
+// inspectSiblingSameSeat checks the paired migration root (e.g. /opt/haligward/etc/{seats,claims}
+// when operating under /opt/curator/etc) for same-seat pending claims or manifests so
+// pending retirement, local-TCP revocation, and v2 root ownership cannot be bypassed across roots (P0-2).
+func inspectSiblingSameSeat(seat string, dirs EffectiveDirs, a manifestAccess) (PendingSeatClaim, bool, SeatConfig, bool, error) {
+	regDir := fallback(dirs.RegistryDir, DefaultRegistryDir)
+	sib, ok := siblingRegistryBinding(regDir)
+	if !ok {
+		return PendingSeatClaim{}, false, SeatConfig{}, false, nil
+	}
+	sibClaim, hasSibClaim, cerr := readPendingClaim(sib.ClaimsDir, seat)
+	if cerr != nil {
+		return PendingSeatClaim{}, false, SeatConfig{}, false, fmt.Errorf("reading sibling claim for %s: %w", seat, cerr)
+	}
+	var sibMan SeatConfig
+	hasSibMan := false
+	d, _, derr := openPrivateDir(sib.RegistryDir, a)
+	if derr == nil {
+		raw, _, rerr := readMetadata(d, seat+".json", nil)
+		_ = d.Close()
+		if rerr == nil {
+			cfg, perr := decodeConfig(raw)
+			if perr != nil {
+				return PendingSeatClaim{}, false, SeatConfig{}, false, fmt.Errorf("decoding sibling manifest for %s: %w", seat, perr)
+			}
+			sibMan = cfg
+			hasSibMan = true
+		} else if !errors.Is(rerr, os.ErrNotExist) {
+			return PendingSeatClaim{}, false, SeatConfig{}, false, fmt.Errorf("reading sibling manifest for %s: %w", seat, rerr)
+		}
+	} else if !errors.Is(derr, os.ErrNotExist) && !(a.euid != 0 && errors.Is(derr, os.ErrPermission)) {
+		return PendingSeatClaim{}, false, SeatConfig{}, false, fmt.Errorf("opening sibling registry %s: %w", sib.RegistryDir, derr)
+	}
+	return sibClaim, hasSibClaim, sibMan, hasSibMan, nil
+}
+
 // lockRegistryDirsCoordinated acquires the Level-2 registry lock for primary
 // registryDir plus any existing sibling migration registry (e.g. /opt/curator/etc/seats
 // and /opt/haligward/etc/seats) in deterministic lexicographical order (0 AB-BA).
+// After creating/locking primary when sibling was absent, re-checks sibling existence
+// and re-acquires the complete sorted lock set if sibling appeared concurrently, closing
+// the dual-root first-publication creation race (P0-2).
 func lockRegistryDirsCoordinated(ctx context.Context, regDir string, a manifestAccess, createPrimary bool, owner int, timeout time.Duration) (func(), error) {
 	primary := filepath.Clean(fallback(regDir, DefaultRegistryDir))
+	sib, hasSib := siblingRegistryBinding(primary)
+	sibDir := ""
+	if hasSib {
+		sibDir = filepath.Clean(sib.RegistryDir)
+		if strings.EqualFold(sibDir, primary) {
+			hasSib = false
+		}
+	}
+
 	type lockTarget struct {
 		dir    string
 		create bool
 	}
-	targets := []lockTarget{{dir: primary, create: createPrimary}}
-	if sib, ok := siblingRegistryBinding(primary); ok {
-		sibDir := filepath.Clean(sib.RegistryDir)
-		if !strings.EqualFold(sibDir, primary) {
+	for attempt := 0; attempt < 4; attempt++ {
+		targets := []lockTarget{{dir: primary, create: createPrimary}}
+		sibLocked := false
+		if hasSib {
 			if _, serr := os.Lstat(sibDir); serr == nil {
 				targets = append(targets, lockTarget{dir: sibDir, create: false})
+				sibLocked = true
 			} else if !errors.Is(serr, os.ErrNotExist) {
 				return nil, fmt.Errorf("inspecting sibling registry %s: %w", sibDir, serr)
 			}
 		}
-	}
-	sort.Slice(targets, func(i, j int) bool {
-		return strings.ToLower(targets[i].dir) < strings.ToLower(targets[j].dir)
-	})
-	var held []*seatLifecycleLock
-	releaseAll := func() {
-		for i := len(held) - 1; i >= 0; i-- {
-			held[i].Close()
-		}
-	}
-	for _, t := range targets {
-		lk, err := lockRegistryDir(ctx, t.dir, a, t.create, owner, timeout)
-		if err != nil {
-			if !t.create && errors.Is(err, os.ErrNotExist) {
-				continue
+		sort.Slice(targets, func(i, j int) bool {
+			return strings.ToLower(targets[i].dir) < strings.ToLower(targets[j].dir)
+		})
+		var held []*seatLifecycleLock
+		releaseAll := func() {
+			for i := len(held) - 1; i >= 0; i-- {
+				held[i].Close()
 			}
-			releaseAll()
-			return nil, err
 		}
-		held = append(held, lk)
+		var lockErr error
+		for _, t := range targets {
+			lk, err := lockRegistryDir(ctx, t.dir, a, t.create, owner, timeout)
+			if err != nil {
+				if !t.create && errors.Is(err, os.ErrNotExist) {
+					sibLocked = false
+					continue
+				}
+				lockErr = err
+				break
+			}
+			held = append(held, lk)
+		}
+		if lockErr != nil {
+			releaseAll()
+			return nil, lockErr
+		}
+		// Double-check sibling existence AFTER primary exists & is locked so concurrent
+		// first-publications targeting opposite roots MUST serialize on the sorted lock set.
+		if hasSib && !sibLocked {
+			if _, serr := os.Lstat(sibDir); serr == nil {
+				releaseAll()
+				continue
+			} else if !errors.Is(serr, os.ErrNotExist) {
+				releaseAll()
+				return nil, fmt.Errorf("re-checking sibling registry %s: %w", sibDir, serr)
+			}
+		}
+		return releaseAll, nil
 	}
-	return releaseAll, nil
+	return nil, fmt.Errorf("seatprobe: failed to converge coordinated registry locks for %s after concurrent sibling creation", primary)
 }
 
 // collectPeerCollisionEntries reads all registered sibling manifests (if accessible)
@@ -824,7 +905,8 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 		defer releaseLocks()
 	}
 
-	// Non-root v1 register MUST fail closed if a v2 manifest or pending claim exists (R1:13, R1:28).
+	// Non-root v1 register MUST fail closed if a v2 manifest or pending claim exists
+	// in EITHER the primary or paired sibling root (R1:13, R1:28, P0-2).
 	if a.euid != 0 {
 		if claim, exists, cerr := readPendingClaim(dirs.ClaimsDir, cfg.Seat); cerr != nil {
 			return "", "", newSeatError(ErrCodeV2RequiresRoot, ErrorKindUsage,
@@ -842,6 +924,16 @@ func registerLocked(ctx context.Context, pol ResolvedSeatPolicy, dirs EffectiveD
 						fmt.Sprintf("seat %q is managed as seat-config/v2; non-root v1 register is refused", cfg.Seat), nil)
 				}
 			}
+		}
+		if sibClaim, hasSibClaim, sibMan, hasSibMan, serr := inspectSiblingSameSeat(cfg.Seat, dirs, a); serr != nil {
+			return "", "", newSeatError(ErrCodeV2RequiresRoot, ErrorKindUsage,
+				fmt.Sprintf("checking sibling root state for %s failed: %v", cfg.Seat, serr), serr)
+		} else if hasSibClaim {
+			return "", "", newSeatError(ErrCodeV2RequiresRoot, ErrorKindUsage,
+				fmt.Sprintf("seat %q has an active sibling pending claim (operation %s); non-root v1 register is refused", cfg.Seat, sibClaim.OperationID), nil)
+		} else if hasSibMan && sibMan.IsV2() {
+			return "", "", newSeatError(ErrCodeV2RequiresRoot, ErrorKindUsage,
+				fmt.Sprintf("seat %q is managed as seat-config/v2 in sibling root; non-root v1 register is refused", cfg.Seat), nil)
 		}
 	}
 

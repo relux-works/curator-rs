@@ -3,11 +3,19 @@ version: 2
 project_name: curator-rs
 
 builds:
-  - id: curator-seat
+  - id: curator-seat-darwin
+    main: ./cmd/curator-seat
+    binary: curator-seat
+    env: [CGO_ENABLED=1]
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X github.com/relux-works/curator-rs/internal/version.value=v{{ .Version }}
+  - id: curator-seat-linux
     main: ./cmd/curator-seat
     binary: curator-seat
     env: [CGO_ENABLED=0]
-    goos: [darwin, linux]
+    goos: [linux]
     goarch: [amd64, arm64]
     ldflags:
       - -s -w -X github.com/relux-works/curator-rs/internal/version.value=v{{ .Version }}
@@ -47,7 +55,7 @@ sboms:
 notarize:
   macos:
     - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
-      ids: [curator-seat, curator-proxy, curator-firewall]
+      ids: [curator-seat-darwin, curator-proxy, curator-firewall]
       sign:
         certificate: "{{ .Env.MACOS_SIGN_P12 }}"
         password: "{{ .Env.MACOS_SIGN_P12_PASSWORD }}"

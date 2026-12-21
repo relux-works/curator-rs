@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/relux-works/curator-rs/internal/launchspec"
 )
 
 func TestResolveSanctuaryHomePrecedenceMatchesRust(t *testing.T) {
@@ -52,5 +54,61 @@ func TestResolveSanctuaryHomePrecedenceMatchesRust(t *testing.T) {
 	t.Setenv("CURATOR_HOST_HOME", "/tmp/ch")
 	if got := ResolveSanctuaryHome(""); got != "/tmp/ch" {
 		t.Fatalf("got %q want /tmp/ch", got)
+	}
+}
+
+func TestSaveSpecAndRuntimeDecoupledFromLegacyReadDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"CURATOR_HOST_HOME", "CURATOR_SESSION_HOST_HOME", "HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME"} {
+		t.Setenv(k, "")
+	}
+
+	// Only legacy ~/.haligward/sanctuary exists initially with a saved spec.
+	legacyDir := filepath.Join(home, ".haligward", "sanctuary")
+	legacySpecPath := filepath.Join(legacyDir, "sessions", "alpha", launchspec.SpecFilename)
+	if err := launchspec.SaveSpec(legacySpecPath, launchspec.LaunchSpec{
+		Version: launchspec.CurrentVersion,
+		Seat:    "alpha",
+		Harness: "codex_cli",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read discovery still finds legacy ~/.haligward/sanctuary.
+	if got := ResolveSanctuaryHome(""); got != legacyDir {
+		t.Fatalf("ResolveSanctuaryHome = %q, want legacy %q", got, legacyDir)
+	}
+	loaded, err := LoadSpec("", "alpha")
+	if err != nil || loaded.Seat != "alpha" {
+		t.Fatalf("LoadSpec from legacy failed: loaded=%+v err=%v", loaded, err)
+	}
+
+	// SaveSpec and SaveRuntime MUST write to primary ~/.curator/host (never legacy ~/.haligward/sanctuary)!
+	wantPrimary := filepath.Join(home, ".curator", "host")
+	if got := ResolveWriteSanctuaryHome(""); got != wantPrimary {
+		t.Fatalf("ResolveWriteSanctuaryHome = %q, want primary %q", got, wantPrimary)
+	}
+	if err := SaveSpec("", launchspec.LaunchSpec{
+		Version: launchspec.CurrentVersion,
+		Seat:    "beta",
+		Harness: "codex_cli",
+	}); err != nil {
+		t.Fatalf("SaveSpec failed: %v", err)
+	}
+	if err := SaveRuntime("", launchspec.RuntimeSnapshot{
+		Version: launchspec.CurrentRuntimeVersion,
+		Seat:    "beta",
+	}); err != nil {
+		t.Fatalf("SaveRuntime failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wantPrimary, "sessions", "beta", launchspec.SpecFilename)); err != nil {
+		t.Fatalf("expected beta launch.json under primary root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wantPrimary, "sessions", "beta", launchspec.RuntimeFilename)); err != nil {
+		t.Fatalf("expected beta runtime.json under primary root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "sessions", "beta", launchspec.SpecFilename)); !os.IsNotExist(err) {
+		t.Fatalf("SaveSpec unexpectedly wrote into legacy directory: %v", err)
 	}
 }

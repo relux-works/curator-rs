@@ -360,13 +360,21 @@ type socketPolicy struct {
 // Used both during pure zero-write seat preflight and during Seatbelt profile
 // compilation for UnixSocketDirs and UnixSocketEndpoints.
 func ValidateProtectedRootOwnership(field, rawPath, seatName, execution string) error {
+	seatLow := strings.ToLower(strings.TrimSpace(seatName))
+	execLow := strings.ToLower(strings.TrimSpace(execution))
+	if execLow != "" && seatLow != "" && execLow != seatLow && execLow != seatLow+"-lead" && !strings.HasPrefix(execLow, seatLow+"-") {
+		return fmt.Errorf("seatfirewall: execution %q does not belong to seat %q", execution, seatName)
+	}
 	clean := filepath.Clean(strings.TrimSpace(rawPath))
 	if clean == "" || clean == "." {
 		return nil
 	}
 	low := strings.ToLower(clean)
-	seatLow := strings.ToLower(strings.TrimSpace(seatName))
-	execLow := strings.ToLower(strings.TrimSpace(execution))
+	for _, installRoot := range []string{"/", "/opt", "/opt/curator", "/opt/haligward"} {
+		if low == installRoot {
+			return fmt.Errorf("seatfirewall: %s %q cannot target shared installation root %s", field, clean, installRoot)
+		}
+	}
 	for _, forbiddenRoot := range []string{"/opt/curator/bin", "/opt/curator/etc", "/opt/haligward/bin", "/opt/haligward/etc"} {
 		if low == forbiddenRoot || strings.HasPrefix(low, forbiddenRoot+"/") {
 			return fmt.Errorf("seatfirewall: %s %q cannot reside under protected root %s", field, clean, forbiddenRoot)

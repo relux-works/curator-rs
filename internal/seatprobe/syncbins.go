@@ -174,7 +174,7 @@ func SyncBins(opts SyncBinsOptions) (SyncBinsReport, error) {
 	// Validate explicit RequiredBins and ApprovedPlatformDigests before acquiring any lock.
 	pinnedDigests := map[string]string{}
 	for name, digest := range opts.ApprovedPlatformDigests {
-		if !validBinNameRe.MatchString(name) || strings.Contains(name, "..") || forbiddenSharedBinaries[name] {
+		if !validBinNameRe.MatchString(name) || strings.Contains(name, "..") || isForbiddenSharedBinary(name) {
 			return SyncBinsReport{}, newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage,
 				fmt.Sprintf("approved_platform_digests binary %q is invalid or forbidden", name), nil)
 		}
@@ -182,10 +182,10 @@ func SyncBins(opts SyncBinsOptions) (SyncBinsReport, error) {
 			return SyncBinsReport{}, newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage,
 				fmt.Sprintf("approved_platform_digests[%q] requires 64-hex sha256", name), nil)
 		}
-		pinnedDigests[name] = digest
+		pinnedDigests[strings.ToLower(name)] = digest
 	}
 	for _, rb := range opts.RequiredBins {
-		if !validBinNameRe.MatchString(rb.Name) || strings.Contains(rb.Name, "..") || forbiddenSharedBinaries[rb.Name] {
+		if !validBinNameRe.MatchString(rb.Name) || strings.Contains(rb.Name, "..") || isForbiddenSharedBinary(rb.Name) {
 			return SyncBinsReport{}, newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage,
 				fmt.Sprintf("shared_bins binary %q is invalid or host-only forbidden", rb.Name), nil)
 		}
@@ -193,11 +193,12 @@ func SyncBins(opts SyncBinsOptions) (SyncBinsReport, error) {
 			return SyncBinsReport{}, newSeatError(ErrCodeUnpinnedSharedBin, ErrorKindUsage,
 				fmt.Sprintf("shared_bins binary %q requires pinned 64-hex sha256", rb.Name), nil)
 		}
-		if prev, ok := pinnedDigests[rb.Name]; ok && prev != rb.SHA256 {
+		normName := strings.ToLower(rb.Name)
+		if prev, ok := pinnedDigests[normName]; ok && prev != rb.SHA256 {
 			return SyncBinsReport{}, newSeatError(ErrCodeSharedBinConflict, ErrorKindUsage,
 				fmt.Sprintf("conflicting sha256 pins for shared binary %q", rb.Name), nil)
 		}
-		pinnedDigests[rb.Name] = rb.SHA256
+		pinnedDigests[normName] = rb.SHA256
 	}
 
 	// Build deduplicated ordered list of binary plans.
@@ -333,7 +334,7 @@ func syncOneBinary(name, destDir string, sharedDirs []string, operatorHome strin
 
 func syncOneBinaryPlan(plan syncBinPlan, destDir string, sharedDirs []string, operatorHome string, apply, asRoot, requireDestOnly bool, opLookPath func(string) string) (SyncBinItem, error) {
 	name := plan.name
-	if forbiddenSharedBinaries[name] {
+	if isForbiddenSharedBinary(name) {
 		msg := fmt.Sprintf("host-only binary %q is forbidden in shared seat binaries", name)
 		return SyncBinItem{Name: name, Status: "error", Detail: msg}, newSeatError(ErrCodeForbiddenSharedBin, ErrorKindUsage, msg, nil)
 	}

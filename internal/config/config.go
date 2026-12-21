@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"testing"
 	"unicode"
 	"unicode/utf8"
 
@@ -103,6 +104,8 @@ var managerKeys = map[string]bool{
 	"extensions":             true,
 	"runtimes":               true,
 	"providers":              true,
+	"attachments":            true,
+	"presets":                true,
 }
 
 // ScriptInterpreterIDs is the closed identifier set the operator may bind to
@@ -324,35 +327,92 @@ func defaultConfigPath(paths ...string) string {
 	return paths[0]
 }
 
-// SystemPath resolves the enforced system config path, honoring primary and
-// legacy overrides; returns "" when no default system config exists.
-func SystemPath() string {
-	candidate := SystemCandidatePath()
-	if os.Getenv(EnvSystemConfig) != "" || os.Getenv(ArchonEnvSystemConfig) != "" || os.Getenv(LegacyEnvSystemConfig) != "" {
-		return candidate
-	}
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
-	}
-	return ""
-}
+// Test seams (package-internal only).
+var (
+	fixedSystemPathsOverride []string
+	allowSystemEnvOverride   = testing.Testing
+)
 
-// SystemCandidatePath includes a currently absent default system policy.
-// Transactional consumers freeze its absence as well as existing policy bytes.
-func SystemCandidatePath() string {
-	for _, key := range []string{EnvSystemConfig, LegacyEnvSystemConfig, ArchonEnvSystemConfig} {
-		if override := os.Getenv(key); override != "" {
-			return expandHome(override)
-		}
+func fixedSystemPolicyPaths() []string {
+	if len(fixedSystemPathsOverride) > 0 {
+		return fixedSystemPathsOverride
 	}
 	if runtime.GOOS == "windows" {
 		programData := os.Getenv("ProgramData")
 		if programData == "" {
 			programData = `C:\ProgramData`
 		}
-		return defaultConfigPath(filepath.Join(programData, "curator", "config.json"), filepath.Join(programData, "haligward", "config.json"), filepath.Join(programData, "archon", "config.json"))
+		return []string{
+			filepath.Join(programData, "curator", "config.json"),
+			filepath.Join(programData, "haligward", "config.json"),
+			filepath.Join(programData, "archon", "config.json"),
+		}
 	}
-	return defaultConfigPath("/etc/curator/config.json", "/etc/haligward/config.json", "/etc/archon/config.json")
+	return []string{
+		"/etc/curator/config.json",
+		"/etc/haligward/config.json",
+		"/etc/archon/config.json",
+	}
+}
+
+func envSystemConfigOverride() string {
+	for _, key := range []string{EnvSystemConfig, LegacyEnvSystemConfig, ArchonEnvSystemConfig} {
+		if override := os.Getenv(key); override != "" {
+			return expandHome(override)
+		}
+	}
+	return ""
+}
+
+// inspectFixedSystemPolicies walks the compile-time fixed system policy paths
+// in migration order (/etc/curator -> /etc/haligward -> /etc/archon).
+// Any non-ENOENT inspection error fails closed immediately instead of silently
+// downgrading to a lower-precedence path or returning absence.
+func inspectFixedSystemPolicies() (path string, present bool, err error) {
+	for _, candidate := range fixedSystemPolicyPaths() {
+		if _, statErr := os.Stat(candidate); statErr == nil {
+			return candidate, true, nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return candidate, false, statErr
+		}
+	}
+	return "", false, nil
+}
+
+// SystemPath resolves the enforced system config path. Compile-time fixed
+// system policies always take precedence over environment overrides, non-ENOENT
+// inspection errors stay pinned to the failing path (fail-closed), and
+// production builds never select environment-overridden system policy paths.
+// Returns "" only when all fixed paths are proven absent and no permitted test
+// override is configured.
+func SystemPath() string {
+	fixedPath, fixedPresent, fixedErr := inspectFixedSystemPolicies()
+	if fixedErr != nil || fixedPresent {
+		return fixedPath
+	}
+	if override := envSystemConfigOverride(); override != "" && allowSystemEnvOverride() {
+		return override
+	}
+	return ""
+}
+
+// SystemCandidatePath includes a currently absent default system policy.
+// Transactional consumers freeze its absence as well as existing policy bytes.
+// Fixed system policies and inspection failures always take precedence over
+// test environment overrides.
+func SystemCandidatePath() string {
+	fixedPath, fixedPresent, fixedErr := inspectFixedSystemPolicies()
+	if fixedErr != nil || fixedPresent {
+		return fixedPath
+	}
+	if override := envSystemConfigOverride(); override != "" && allowSystemEnvOverride() {
+		return override
+	}
+	paths := fixedSystemPolicyPaths()
+	if len(paths) == 0 {
+		return ""
+	}
+	return paths[0]
 }
 
 // Load reads the user config, overlays the system config, and parses the
@@ -368,6 +428,26 @@ func Load(path string, warn func(string)) (*Config, error) {
 	return loadObject(path, userData, warn)
 }
 
+// LoadDefault resolves the active machine config for operator tools that must
+// work on an unconfigured HOME while still enforcing system policy and failing
+// closed on explicit selection errors, inspection failures, or malformed JSON.
+func LoadDefault(warn func(string)) (*Config, error) {
+	path := UserPath()
+	userData, err := readObject(path)
+	if err != nil {
+		if UserPathSource() == "default" && errors.Is(err, ErrConfigNotFound) {
+			minimalUser := map[string]any{
+				"schema_version": float64(SchemaVersion),
+				"skills_root":    filepath.Join(filepath.Dir(path), "skills"),
+				"projects":       map[string]any{},
+			}
+			return loadObject(path, minimalUser, warn)
+		}
+		return nil, err
+	}
+	return loadObject(path, userData, warn)
+}
+
 // loadObject is the ordinary loader's shared overlay/parser path. A metadata
 // transaction can validate its in-memory candidate without publishing a file.
 func loadObject(path string, userData map[string]any, warn func(string)) (*Config, error) {
@@ -376,8 +456,22 @@ func loadObject(path string, userData map[string]any, warn func(string)) (*Confi
 	locked := map[string]bool{}
 	systemPath := ""
 	var systemDataForSources map[string]any
-	if resolved := SystemPath(); resolved != "" {
-		systemPath = resolved
+
+	fixedPath, fixedPresent, fixedErr := inspectFixedSystemPolicies()
+	if fixedErr != nil {
+		return nil, fmt.Errorf("policy_path_untrusted: inspecting fixed system config %s: %w", fixedPath, fixedErr)
+	}
+	envOverride := envSystemConfigOverride()
+	if envOverride != "" && !allowSystemEnvOverride() {
+		return nil, verr.New("system_config", "policy_path_untrusted: environment override of system policy path is refused in production")
+	}
+	switch {
+	case fixedPresent:
+		systemPath = fixedPath
+	case envOverride != "":
+		systemPath = envOverride
+	}
+	if systemPath != "" {
 		systemData, err := readObject(systemPath)
 		if err != nil {
 			return nil, err
@@ -433,12 +527,9 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 	if _, present := systemData["runtimes"]; present {
 		return nil, nil, verr.New("runtimes", "is user-owned and cannot be set by system config")
 	}
-	if _, present := systemData["providers"]; present {
-		return nil, nil, verr.New("providers", "is user-owned and cannot be set by system config")
-	}
 	systemSchema, ok := integerValue(systemData["schema_version"])
-	if !ok || (systemSchema != SchemaVersion && (systemSchema != SchemaVersion2 && systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12)) {
-		return nil, nil, verr.New("schema_version", "system config %s requires schema_version 1, 2, 11, or 12", systemPath)
+	if !ok || (systemSchema != SchemaVersion && systemSchema != SchemaVersion2 && systemSchema != SchemaVersion5 && systemSchema != SchemaVersion7 && systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12) {
+		return nil, nil, verr.New("schema_version", "system config %s requires schema_version 1, 2, 5, 7, 11, or 12", systemPath)
 	}
 	if raw, present := systemData["startup_verification"]; present {
 		if systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12 {
@@ -454,7 +545,7 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 		}
 	}
 	if rawPosture, present := systemData["security_posture"]; present {
-		if systemSchema != SchemaVersion2 && systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12 {
+		if systemSchema == SchemaVersion {
 			return nil, nil, verr.New("security_posture", "system config %s requires schema_version 2 for security_posture", systemPath)
 		}
 		if posture, ok := rawPosture.(string); !ok || posture != SecurityPostureHardened {
@@ -472,16 +563,16 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 			return nil, nil, verr.New("locked", "system config %s field 'locked' must be a list of strings", systemPath)
 		}
 		if strings.HasPrefix(key, "environments.") {
-			if systemSchema != SchemaVersion2 && systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12 {
+			if systemSchema == SchemaVersion {
 				return nil, nil, verr.New("locked", "system config %s cannot lock %q under schema_version 1", systemPath, key)
 			}
 		} else if strings.HasPrefix(key, "environments") {
 			return nil, nil, verr.New("locked", "system config %s cannot lock %q: lock the environments.<key> knob", systemPath, key)
 		}
-		if key == "security_posture" && (systemSchema != SchemaVersion2 && systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12) {
+		if key == "security_posture" && systemSchema == SchemaVersion {
 			return nil, nil, verr.New("locked", "system config %s cannot lock security_posture under schema_version 1", systemPath)
 		}
-		if !LockableKeys[key] {
+		if !isLockableConfigKey(key) {
 			return nil, nil, verr.New("locked", "system config %s cannot lock %q", systemPath, key)
 		}
 		if locked[key] {
@@ -495,7 +586,7 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 	// A system file carries only the lockable environments subset with the
 	// §12.1 value grammars; isolation is lockable in either direction (§12.2).
 	if rawEnv, present := systemData["environments"]; present && rawEnv != nil {
-		if systemSchema != SchemaVersion2 && systemSchema != StartupVerificationSchemaVersion && systemSchema != SchemaVersion12 {
+		if systemSchema == SchemaVersion {
 			return nil, nil, verr.New("environments", "system config %s carries environments under schema_version 1", systemPath)
 		}
 		if _, err := parseSystemEnvironments(rawEnv); err != nil {
@@ -522,6 +613,17 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 			merged["environments"] = mergeSystemEnvironments(systemData, userData, locked, systemPath, warn)
 			continue
 		}
+		if key == "providers" || key == "attachments" || key == "presets" {
+			if locked[key] {
+				if userValue, present := userData[key]; present && !jsonEqual(userValue, value) && warn != nil {
+					warn(fmt.Sprintf("config key %q is locked by %s; the user override is ignored", key, systemPath))
+				}
+				merged[key] = value
+			} else {
+				merged[key] = mergeSystemObjectSubkeys(key, value, userData[key], locked, systemPath, warn)
+			}
+			continue
+		}
 		if locked[key] {
 			if userValue, present := userData[key]; present && !jsonEqual(userValue, value) && warn != nil {
 				warn(fmt.Sprintf("config key %q is locked by %s; the user override is ignored", key, systemPath))
@@ -535,6 +637,16 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 		if strings.HasPrefix(key, "environments.") {
 			continue
 		}
+		if head, tail, ok := strings.Cut(key, "."); ok && (head == "providers" || head == "attachments" || head == "presets") {
+			sub, _ := systemData[head].(map[string]any)
+			if sub == nil {
+				return nil, nil, verr.New("locked", "system config %s locks %q but does not set it", systemPath, key)
+			}
+			if _, present := sub[tail]; !present {
+				return nil, nil, verr.New("locked", "system config %s locks %q but does not set it", systemPath, key)
+			}
+			continue
+		}
 		if _, present := systemData[key]; !present {
 			return nil, nil, verr.New("locked", "system config %s locks %q but does not set it", systemPath, key)
 		}
@@ -546,15 +658,28 @@ func applySystem(systemData, userData map[string]any, systemPath string, warn fu
 	// schema-2 content in the effective configuration: the locked and
 	// defaulted knobs still apply (manager §1 rule 3) under the schema-2
 	// parse. The file on disk keeps its declared version.
+	effSchema := userSchema
 	if userSchema == SchemaVersion {
 		if _, userHas := userData["environments"]; !userHas {
 			if _, mergedHas := merged["environments"]; mergedHas {
-				merged["schema_version"] = float64(SchemaVersion2)
+				effSchema = SchemaVersion2
 			}
 		}
 	}
-	if _, present := merged["startup_verification"]; present && userSchema != SchemaVersion12 {
-		merged["schema_version"] = StartupVerificationSchemaVersion
+	if _, hasProviders := merged["providers"]; hasProviders && effSchema < SchemaVersion5 {
+		effSchema = SchemaVersion5
+	}
+	if _, hasAttachments := merged["attachments"]; hasAttachments && effSchema < SchemaVersion5 {
+		effSchema = SchemaVersion5
+	}
+	if _, present := merged["startup_verification"]; present && effSchema < StartupVerificationSchemaVersion {
+		effSchema = StartupVerificationSchemaVersion
+	}
+	if _, hasPresets := merged["presets"]; hasPresets && effSchema < SchemaVersion12 {
+		effSchema = SchemaVersion12
+	}
+	if effSchema != userSchema {
+		merged["schema_version"] = float64(effSchema)
 	}
 	return merged, locked, nil
 }
@@ -660,13 +785,29 @@ func parseConfig(data map[string]any, path string, locked map[string]bool, machi
 		}
 	}
 	var providers map[string]ProviderConfig
-	if raw, present := data["providers"]; present {
+	if raw, present := data["providers"]; present && raw != nil {
 		if schema != SchemaVersion5 && schema != SchemaVersion7 && schema != StartupVerificationSchemaVersion && schema != SchemaVersion12 {
 			return nil, verr.New("providers", "requires manager-config schema_version 5 or higher")
 		}
 		var err error
 		providers, err = parseProviders(raw)
 		if err != nil {
+			return nil, err
+		}
+	}
+	if raw, present := data["attachments"]; present && raw != nil {
+		if schema != SchemaVersion5 && schema != SchemaVersion7 && schema != StartupVerificationSchemaVersion && schema != SchemaVersion12 {
+			return nil, verr.New("attachments", "requires manager-config schema_version 5 or higher")
+		}
+		if err := validateAttachments(raw); err != nil {
+			return nil, err
+		}
+	}
+	if raw, present := data["presets"]; present && raw != nil {
+		if schema != SchemaVersion12 {
+			return nil, verr.New("presets", "requires manager-config schema_version 12")
+		}
+		if err := validatePresets(raw); err != nil {
 			return nil, err
 		}
 	}

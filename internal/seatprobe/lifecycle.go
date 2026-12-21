@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -246,13 +247,25 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 	}
 
 	// Safety guard (P0-1 / P1-2):
-	// 1. If the OS account already exists, its actual home directory MUST match
-	//    cfg.Home and carry a valid matching seat marker (never create a second
-	//    inconsistent seat identity under a different home path).
+	// 1. If the OS account already exists, its reported OS home MUST be non-empty,
+	//    match cfg.Home exactly, and carry a valid matching seat marker (never create
+	//    a second inconsistent seat identity under a different home path).
 	// 2. Even if the OS account does not exist yet, NEVER chown -R or adopt an
-	//    already-existing non-seat directory lacking a valid matching seat marker.
+	//    already-existing non-seat directory lacking a valid matching seat marker,
+	//    and NEVER provision beneath an existing seat's home directory!
+	if err := refuseSeatMarkerAncestor(filepath.Dir(cfg.Home)); err != nil {
+		rep.OK = false
+		rep.Error = err.Error()
+		return rep, err
+	}
 	if acct.Exists {
-		if strings.TrimSpace(acct.HomeDir) != "" && !strings.EqualFold(filepath.Clean(acct.HomeDir), filepath.Clean(cfg.Home)) {
+		if strings.TrimSpace(acct.HomeDir) == "" {
+			err := fmt.Errorf("seatprobe: refusing existing account %q with empty reported OS home (cannot verify identity)", cfg.User)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
+		}
+		if filepath.Clean(acct.HomeDir) != filepath.Clean(cfg.Home) {
 			err := fmt.Errorf("seatprobe: refusing existing account %q whose OS home %s disagrees with requested home %s (migrate explicitly first)", cfg.User, acct.HomeDir, cfg.Home)
 			rep.OK = false
 			rep.Error = err.Error()
@@ -270,8 +283,7 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 			rep.OK = false
 			rep.Error = err.Error()
 			return rep, err
-		} else if strings.TrimSpace(acct.HomeDir) != "" {
-			// Existing account whose home is absent cannot skip marker verification safely unless migrated explicitly.
+		} else {
 			err := fmt.Errorf("seatprobe: refusing to adopt existing user %q with missing home %s lacking valid seat marker", cfg.User, cfg.Home)
 			rep.OK = false
 			rep.Error = err.Error()
@@ -441,7 +453,9 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		return rep, err
 	}
 
-	// 5. Write Curator seat marker (.curator-seat.json, 0644, root-owned).
+	// 5. Write Curator seat marker (.curator-seat.json, 0644, root-owned) and retire
+	//    any verified legacy .haligward-seat.json so renamed default IPC groups never
+	//    leave conflicting dual markers behind (P1-9).
 	marker := SeatMarker{
 		Version:   SeatMarkerSchemaVersion,
 		User:      cfg.User,
@@ -450,11 +464,27 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		CreatedBy: operatorMember,
 	}
+	if legM, legErr := verifySingleSeatMarkerFile(LegacyMarkerPath(cfg.Home), cfg.User, cfg.Home); legErr == nil {
+		if legM.CreatedAt != "" {
+			marker.CreatedAt = legM.CreatedAt
+		}
+		if legM.CreatedBy != "" {
+			marker.CreatedBy = legM.CreatedBy
+		}
+	}
 	if err := writeMarker(markerPath, marker); err != nil {
 		rep.OK = false
 		rep.Error = fmt.Sprintf("write_seat_marker failed: %v", err)
 		rep.Steps = append(rep.Steps, LifecycleStep{Name: "write_seat_marker", Status: "failed", Detail: err.Error()})
 		return rep, err
+	}
+	if _, lerr := os.Lstat(LegacyMarkerPath(cfg.Home)); lerr == nil {
+		if rerr := os.Remove(LegacyMarkerPath(cfg.Home)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			rep.OK = false
+			rep.Error = fmt.Sprintf("remove_legacy_seat_marker failed: %v", rerr)
+			rep.Steps = append(rep.Steps, LifecycleStep{Name: "write_seat_marker", Status: "failed", Detail: rerr.Error()})
+			return rep, rerr
+		}
 	}
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "write_seat_marker", Status: "applied", Detail: markerPath})
 
@@ -626,11 +656,19 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 		rep.Error = markerErr.Error()
 		return rep, markerErr
 	}
-	if acct.Exists && strings.TrimSpace(acct.HomeDir) != "" && !strings.EqualFold(filepath.Clean(acct.HomeDir), filepath.Clean(cfg.Home)) {
-		err := fmt.Errorf("seatprobe: refusing to delete account %q whose OS home %s disagrees with target home %s", cfg.User, acct.HomeDir, cfg.Home)
-		rep.OK = false
-		rep.Error = err.Error()
-		return rep, err
+	if acct.Exists {
+		if strings.TrimSpace(acct.HomeDir) == "" {
+			err := fmt.Errorf("seatprobe: refusing to delete account %q with empty reported OS home", cfg.User)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
+		}
+		if filepath.Clean(acct.HomeDir) != filepath.Clean(cfg.Home) {
+			err := fmt.Errorf("seatprobe: refusing to delete account %q whose OS home %s disagrees with target home %s", cfg.User, acct.HomeDir, cfg.Home)
+			rep.OK = false
+			rep.Error = err.Error()
+			return rep, err
+		}
 	}
 
 	euidFn := opts.GetEUID
@@ -717,8 +755,42 @@ func Destroy(ctx context.Context, opts DestroyOptions) (DestroyReport, error) {
 	return rep, nil
 }
 
+func refuseSeatMarkerAncestor(dir string) error {
+	cur := filepath.Clean(dir)
+	for cur != "" && cur != "." {
+		for _, mpath := range []string{MarkerPath(cur), LegacyMarkerPath(cur)} {
+			if _, err := os.Lstat(mpath); err == nil {
+				return fmt.Errorf("seatprobe: refusing to operate inside existing seat home directory %s (contains %s)", cur, filepath.Base(mpath))
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("seatprobe: inspecting parent directory %s: %w", cur, err)
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return nil
+}
+
 func ensureRootOwnedDir(dir string, mode os.FileMode) error {
 	clean := filepath.Clean(dir)
+	if err := refuseSeatMarkerAncestor(clean); err != nil {
+		return err
+	}
+	if info, lerr := os.Lstat(clean); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("seatprobe: directory %s must be a real directory (not symlink/file)", clean)
+		}
+		if os.Geteuid() == 0 {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && effectiveOwnerUID(clean, *st) != 0 {
+				return fmt.Errorf("seatprobe: refusing to take root ownership of existing non-root directory %s (uid=%d)", clean, st.Uid)
+			}
+		}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return lerr
+	}
 	if filepath.Dir(clean) == "/opt/curator" {
 		if err := os.MkdirAll("/opt/curator", 0o755); err != nil {
 			return err
@@ -770,14 +842,48 @@ func writeSeatMarkerFile(path string, marker SeatMarker) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	dir := filepath.Dir(path)
+	tf, err := os.CreateTemp(dir, ".curator-seat.json.tmp.*")
+	if err != nil {
+		return err
+	}
+	tmp := tf.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := tf.Write(raw); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Chmod(0o644); err != nil {
+		_ = tf.Close()
 		return err
 	}
 	if os.Geteuid() == 0 {
-		_ = os.Chown(tmp, 0, 0)
+		if err := tf.Chown(0, 0); err != nil {
+			_ = tf.Close()
+			return err
+		}
 	}
-	return os.Rename(tmp, path)
+	if err := tf.Sync(); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // RenderProvisionReport formats ProvisionReport cleanly for operators.

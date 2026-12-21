@@ -417,6 +417,9 @@ func (f *nativeFixture) liveOptions() SeatUpOptions {
 			if ov, ok := f.ownerOverrides[np]; ok {
 				return ov
 			}
+			if np == normalizeTestPath(MarkerPath(f.home)) || np == normalizeTestPath(LegacyMarkerPath(f.home)) {
+				return 0
+			}
 			if np == normHome || strings.HasPrefix(np, normHome+"/") || np == normSockDir || strings.HasPrefix(np, normSockDir+"/") {
 				return uint32(f.uid)
 			}

@@ -678,6 +678,9 @@ func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess)
 	if err != nil {
 		return cfg, err
 	}
+	// Preserve the exact discovered session root so resolveRuntimeDefaults and
+	// bringup fixture validation agree with PlanFile during legacy migration (P1-9).
+	rt.SanctuaryHome = filepath.Dir(sessions)
 	defer d.Close()
 	entries, err := d.ReadDir(-1)
 	if err != nil {

@@ -135,3 +135,60 @@ func TestDefaultResolverHonorsCuratorPrecedenceAndPropagatesInvalidConfig(t *tes
 		t.Fatalf("expected config_invalid from Resolve, got %v", err)
 	}
 }
+
+func TestDefaultResolverUnconfiguredHomeAndSchema12PresetsAndExplicitMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"CURATOR_CONFIG", "CURATOR_HOME", "HALIGWARD_CONFIG", "HALIGWARD_HOME", "ARCHON_CONFIG", "ARCHON_HOME", "CURATOR_SYSTEM_CONFIG", "HALIGWARD_SYSTEM_CONFIG", "ARCHON_SYSTEM_CONFIG", "CURATOR_SESSION_HOST"} {
+		t.Setenv(k, "")
+	}
+
+	// 1. Unconfigured HOME (no config.json) MUST succeed with LoadErr == nil and resolve default host binary.
+	rEmpty := DefaultResolver()
+	if rEmpty.LoadErr != nil {
+		t.Fatalf("unconfigured HOME should not fail DefaultResolver, got %v", rEmpty.LoadErr)
+	}
+	binDir := t.TempDir()
+	hostBin := writeMockScript(t, binDir, "curator-host", "echo ok")
+	rEmpty.LookPath = func(file string) (string, error) {
+		if file == "curator-host" {
+			return hostBin, nil
+		}
+		return "", os.ErrNotExist
+	}
+	res, err := rEmpty.Resolve(config.ProviderRoleSessionHost)
+	if err != nil || res.Executable != hostBin {
+		t.Fatalf("expected default curator-host on unconfigured HOME, got exe=%q err=%v", res.Executable, err)
+	}
+
+	// 2. Explicit CURATOR_CONFIG pointing to absent file MUST still fail closed!
+	t.Setenv("CURATOR_CONFIG", filepath.Join(home, "absent-explicit.json"))
+	rMissingExplicit := DefaultResolver()
+	if rMissingExplicit.LoadErr == nil {
+		t.Fatalf("expected LoadErr when explicit CURATOR_CONFIG does not exist")
+	}
+	t.Setenv("CURATOR_CONFIG", "")
+
+	// 3. Valid schema-12 Rust config containing presets & attachments MUST load cleanly!
+	curDir := filepath.Join(home, ".curator")
+	_ = os.MkdirAll(curDir, 0o700)
+	schema12 := `{
+		"schema_version": 12,
+		"skills_root": "` + filepath.Join(curDir, "skills") + `",
+		"projects": {},
+		"presets": {"core": {"seats": ["alpha", "beta"], "description": "Core fleet"}},
+		"attachments": {"chat": {"executable": "` + hostBin + `", "timeout_seconds": 5}},
+		"providers": {"session_host": {"executable": "` + hostBin + `"}}
+	}`
+	if err := os.WriteFile(filepath.Join(curDir, "config.json"), []byte(schema12), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rS12 := DefaultResolver()
+	if rS12.LoadErr != nil {
+		t.Fatalf("valid schema-12 config with presets/attachments failed DefaultResolver: %v", rS12.LoadErr)
+	}
+	res, err = rS12.Resolve(config.ProviderRoleSessionHost)
+	if err != nil || res.Executable != hostBin {
+		t.Fatalf("schema-12 provider resolution failed: exe=%q err=%v", res.Executable, err)
+	}
+}

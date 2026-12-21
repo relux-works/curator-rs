@@ -132,6 +132,12 @@ BEGIN {
 		sub("/.*$", "", base)
 		subtest = (base != test)
 
+		# Legacy Go CLI package cmd/curator was retired to relux-works/curator-go;
+		# keep historical ledger rows intact for synthetic gate self-tests while
+		# still failing closed on any unknown or deleted active package.
+		if (pkg == "cmd/curator") {
+			continue
+		}
 		if (!(pkg in pkgseen)) {
 			printf "FAIL  ledger row names a package that is not in the module: %s :: %s\n", pkg, test
 			fail = 1

@@ -70,7 +70,67 @@ func ResolveSanctuaryHome(curatorHome string) string {
 	return filepath.Join(os.TempDir(), "curator-host")
 }
 
-// SeatDir returns the unified directory for seat (<sanctuaryHome>/sessions/<seat>).
+// ResolveWriteSanctuaryHome resolves the primary destination root for writes
+// (SaveSpec / SaveRuntime), decoupled from legacy read discovery so new or
+// updated state never writes into legacy ~/.haligward/sanctuary or
+// ~/.archon/sanctuary directories unless explicitly overridden by environment.
+func ResolveWriteSanctuaryHome(curatorHome string) string {
+	for _, key := range []string{"CURATOR_HOST_HOME", "CURATOR_SESSION_HOST_HOME", "HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	userHome, _ := os.UserHomeDir()
+	cleanHome := filepath.Clean(strings.TrimSpace(curatorHome))
+	isUserRoot := false
+	if userHome != "" && cleanHome != "" {
+		for _, sub := range []string{".curator", ".haligward", ".archon"} {
+			if cleanHome == filepath.Clean(filepath.Join(userHome, sub)) {
+				isUserRoot = true
+				break
+			}
+		}
+	}
+	if cleanHome != "" && cleanHome != "." && !isUserRoot {
+		return filepath.Join(cleanHome, "host")
+	}
+	if userHome != "" {
+		return filepath.Join(userHome, ".curator", "host")
+	}
+	if cleanHome != "" && cleanHome != "." {
+		return filepath.Join(cleanHome, "host")
+	}
+	return filepath.Join(os.TempDir(), "curator-host")
+}
+
+// WriteSeatDir returns the primary write directory for seat
+// (<writeSanctuaryHome>/sessions/<seat>).
+func WriteSeatDir(curatorHome, seat string) (string, error) {
+	if err := launchspec.ValidateSeatName(seat); err != nil {
+		return "", err
+	}
+	return filepath.Join(ResolveWriteSanctuaryHome(curatorHome), "sessions", strings.TrimSpace(seat)), nil
+}
+
+// WriteSpecPath returns the primary write path <writeSeatDir>/launch.json.
+func WriteSpecPath(curatorHome, seat string) (string, error) {
+	dir, err := WriteSeatDir(curatorHome, seat)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, launchspec.SpecFilename), nil
+}
+
+// WriteRuntimePath returns the primary write path <writeSeatDir>/runtime.json.
+func WriteRuntimePath(curatorHome, seat string) (string, error) {
+	dir, err := WriteSeatDir(curatorHome, seat)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, launchspec.RuntimeFilename), nil
+}
+
+// SeatDir returns the discovered directory for seat (<sanctuaryHome>/sessions/<seat>).
 func SeatDir(haligwardHome, seat string) (string, error) {
 	if err := launchspec.ValidateSeatName(seat); err != nil {
 		return "", err
@@ -105,9 +165,10 @@ func LoadSpec(haligwardHome, seat string) (launchspec.LaunchSpec, error) {
 	return launchspec.LoadSpec(p)
 }
 
-// SaveSpec writes seats/<seat>/launch.json atomically with 0600 permissions.
+// SaveSpec writes seats/<seat>/launch.json atomically with 0600 permissions
+// under the primary write root (never writing back into legacy roots).
 func SaveSpec(haligwardHome string, spec launchspec.LaunchSpec) error {
-	p, err := SpecPath(haligwardHome, spec.Seat)
+	p, err := WriteSpecPath(haligwardHome, spec.Seat)
 	if err != nil {
 		return err
 	}
@@ -130,9 +191,10 @@ func LoadRuntime(haligwardHome, seat string) (*launchspec.RuntimeSnapshot, error
 	return &rt, nil
 }
 
-// SaveRuntime writes seats/<seat>/runtime.json atomically with 0600 permissions.
+// SaveRuntime writes seats/<seat>/runtime.json atomically with 0600 permissions
+// under the primary write root (never writing back into legacy roots).
 func SaveRuntime(haligwardHome string, rt launchspec.RuntimeSnapshot) error {
-	p, err := RuntimePath(haligwardHome, rt.Seat)
+	p, err := WriteRuntimePath(haligwardHome, rt.Seat)
 	if err != nil {
 		return err
 	}

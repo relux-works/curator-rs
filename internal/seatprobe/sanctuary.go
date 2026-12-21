@@ -250,8 +250,27 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	}
 
 	sessionHostName := "curator-host"
-	if resolved, rerr := providers.DefaultResolver().Resolve(config.ProviderRoleSessionHost); rerr == nil && resolved.Executable != "" {
+	resolver := providers.DefaultResolver()
+	if resolver.LoadErr != nil {
+		return SanctuaryStartResult{}, fmt.Errorf("seatprobe: %w", resolver.LoadErr)
+	}
+	if resolved, rerr := resolver.Resolve(config.ProviderRoleSessionHost); rerr == nil && resolved.Executable != "" {
 		sessionHostName = filepath.Base(resolved.Executable)
+	} else if rerr != nil {
+		var pe *providers.Error
+		if errors.As(rerr, &pe) && (pe.Code == "config_invalid" || pe.Code == "provider_disabled" || pe.Code == "invalid_provider_executable") {
+			return SanctuaryStartResult{}, fmt.Errorf("seatprobe: %w", rerr)
+		}
+		if envExe := strings.TrimSpace(os.Getenv("CURATOR_SESSION_HOST")); envExe != "" {
+			if err := config.ValidateProviderExecutable(envExe); err != nil {
+				return SanctuaryStartResult{}, fmt.Errorf("seatprobe: invalid_provider_executable (session_host): %w", err)
+			}
+			sessionHostName = filepath.Base(envExe)
+		} else if resolver.Config != nil {
+			if pc, ok := resolver.Config.Providers[config.ProviderRoleSessionHost]; ok && pc.Executable != "" {
+				sessionHostName = filepath.Base(pc.Executable)
+			}
+		}
 	}
 	sanctuaryBin := filepath.Join(SharedBinDir, sessionHostName)
 
@@ -427,10 +446,15 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 // (default curator-host; override via CURATOR_SESSION_HOST or
 // config.json providers.session_host) for operator-side cross-UID invocations.
 func FindOperatorSanctuaryBinary() (string, error) {
-	// 1. Honor explicit provider override (CURATOR_SESSION_HOST or config.json providers.session_host).
+	// 1. Honor explicit provider configuration/disablement (CURATOR_SESSION_HOST or config.json providers.session_host).
 	r := providers.DefaultResolver()
 	if r.LoadErr != nil {
 		return "", fmt.Errorf("seatprobe: %w", r.LoadErr)
+	}
+	if r.Config != nil {
+		if pc, configured := r.Config.Providers[config.ProviderRoleSessionHost]; configured && !pc.IsEnabled() {
+			return "", errors.New("seatprobe: provider_disabled (session_host): provider is disabled in machine configuration")
+		}
 	}
 	if strings.TrimSpace(os.Getenv("CURATOR_SESSION_HOST")) != "" || (r.Config != nil && r.Config.Providers[config.ProviderRoleSessionHost].Executable != "") {
 		resolved, err := r.Resolve(config.ProviderRoleSessionHost)
@@ -446,6 +470,11 @@ func FindOperatorSanctuaryBinary() (string, error) {
 	}
 	if resolved, err := r.Resolve(config.ProviderRoleSessionHost); err == nil {
 		return resolved.Executable, nil
+	} else {
+		var pe *providers.Error
+		if errors.As(err, &pe) && pe.Code != "provider_not_found" {
+			return "", fmt.Errorf("seatprobe: %w", err)
+		}
 	}
 	return "", errors.New("seatprobe: session_host binary (curator-host) not found in /opt/curator/bin, PATH, or ~/.local/bin")
 }

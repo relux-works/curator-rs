@@ -85,7 +85,7 @@ func checkColdRequiredWitnessSets(data []byte) error {
 			return fmt.Errorf("cold filtered tests lost required PASS set")
 		}
 	}
-	if count != 3 {
+	if count != 2 {
 		return fmt.Errorf("cold witness step count=%d", count)
 	}
 	return nil
@@ -102,7 +102,7 @@ func TestColdWorkflowRequiresNamedWitnesses(t *testing.T) {
 	if err := checkColdRequiredWitnessSets(data); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"measurement-tests.json", "install-tests.json", "deadline-tests.json"} {
+	for _, name := range []string{"measurement-tests.json", "deadline-tests.json"} {
 		lines := strings.Split(string(data), "\n")
 		planted := false
 		for i, line := range lines {

@@ -193,6 +193,8 @@ type SeatStatusOptions struct {
 	SandboxDir         string
 	LockDir            string
 	ClaimsDir          string
+	PFTokenDir         string
+	LegacyPFTokenDir   string
 	SharedBinDir       string
 	AllowedOperatorUID int
 	Timeout            time.Duration

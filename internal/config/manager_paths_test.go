@@ -212,3 +212,109 @@ func TestWindowsSystemDefaultMigration(t *testing.T) {
 		t.Fatal("primary policy not selected")
 	}
 }
+
+func TestFixedSystemPolicyPrecedenceAndProductionOverrideRefusal(t *testing.T) {
+	home := isolateManagerPaths(t)
+	root := t.TempDir()
+	fixedCurator := filepath.Join(root, "etc-curator", "config.json")
+	fixedLegacy := filepath.Join(root, "etc-haligward", "config.json")
+	envPolicy := filepath.Join(root, "env-system.json")
+	userCfg := filepath.Join(home, "config.json")
+
+	if err := os.MkdirAll(filepath.Dir(fixedCurator), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userCfg, []byte(`{"schema_version":12,"skills_root":"/tmp/skills","projects":{},"security_posture":"permissive","presets":{"team":{"seats":["alpha"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixedCurator, []byte(`{"schema_version":2,"security_posture":"hardened","locked":["security_posture"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envPolicy, []byte(`{"schema_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origFixed := fixedSystemPathsOverride
+	origAllow := allowSystemEnvOverride
+	t.Cleanup(func() {
+		fixedSystemPathsOverride = origFixed
+		allowSystemEnvOverride = origAllow
+	})
+	fixedSystemPathsOverride = []string{fixedCurator, fixedLegacy}
+
+	// 1. With fixed Curator policy present, env override MUST NOT replace it!
+	t.Setenv("CURATOR_SYSTEM_CONFIG", envPolicy)
+	if got := SystemPath(); got != fixedCurator {
+		t.Fatalf("SystemPath = %q, want fixed %q", got, fixedCurator)
+	}
+	if got := SystemCandidatePath(); got != fixedCurator {
+		t.Fatalf("SystemCandidatePath = %q, want fixed %q", got, fixedCurator)
+	}
+	cfg, err := Load(userCfg, nil)
+	if err != nil {
+		t.Fatalf("Load with fixed policy failed: %v", err)
+	}
+	if cfg.SystemConfigPath != fixedCurator || cfg.EffectiveSecurityPosture() != SecurityPostureHardened {
+		t.Fatalf("expected fixed hardened policy enforced, got path=%q posture=%q", cfg.SystemConfigPath, cfg.EffectiveSecurityPosture())
+	}
+
+	// 2. Production mode (!allowSystemEnvOverride) MUST reject env overrides even when no fixed policy exists.
+	allowSystemEnvOverride = func() bool { return false }
+	fixedSystemPathsOverride = []string{filepath.Join(root, "absent-curator.json"), filepath.Join(root, "absent-haligward.json")}
+	if _, err := Load(userCfg, nil); err == nil || !strings.Contains(err.Error(), "policy_path_untrusted") {
+		t.Fatalf("expected production env system override refusal, got %v", err)
+	}
+	t.Setenv("CURATOR_SYSTEM_CONFIG", "")
+
+	// 3. Non-ENOENT inspection error on fixed policy path MUST fail closed (never downgrade or return "").
+	blockedFile := filepath.Join(root, "blocked-file")
+	if err := os.WriteFile(blockedFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badFixed := filepath.Join(blockedFile, "config.json")
+	if _, statErr := os.Stat(badFixed); statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		fixedSystemPathsOverride = []string{badFixed, envPolicy}
+		if got := SystemPath(); got != badFixed {
+			t.Fatalf("SystemPath swallowed inspection error: got %q want %q", got, badFixed)
+		}
+		if _, err := Load(userCfg, nil); err == nil || !strings.Contains(err.Error(), "policy_path_untrusted") {
+			t.Fatalf("expected policy_path_untrusted on fixed inspection error, got %v", err)
+		}
+	}
+}
+
+func TestSchema12PresetsAndAttachmentsValidationAndLoadDefault(t *testing.T) {
+	home := isolateManagerPaths(t)
+	// LoadDefault succeeds on unconfigured HOME.
+	cfg, err := LoadDefault(nil)
+	if err != nil || cfg == nil {
+		t.Fatalf("LoadDefault on empty HOME failed: cfg=%v err=%v", cfg, err)
+	}
+	// Invalid presets (schema_version < 12 or duplicate seat) MUST fail closed.
+	if _, err := Parse(map[string]any{
+		"schema_version": float64(11),
+		"skills_root":    filepath.Join(home, "skills"),
+		"projects":       map[string]any{},
+		"presets":        map[string]any{"team": map[string]any{"seats": []any{"alpha"}}},
+	}, "config.json"); err == nil {
+		t.Fatalf("expected presets under schema_version 11 to fail")
+	}
+	if _, err := Parse(map[string]any{
+		"schema_version": float64(12),
+		"skills_root":    filepath.Join(home, "skills"),
+		"projects":       map[string]any{},
+		"presets":        map[string]any{"team": map[string]any{"seats": []any{"alpha", "ALPHA"}}},
+	}, "config.json"); err == nil {
+		t.Fatalf("expected duplicate case-insensitive preset seats to fail")
+	}
+	// Valid schema-12 presets & attachments parse cleanly.
+	if _, err := Parse(map[string]any{
+		"schema_version": float64(12),
+		"skills_root":    filepath.Join(home, "skills"),
+		"projects":       map[string]any{},
+		"presets":        map[string]any{"team": map[string]any{"seats": []any{"alpha", "beta"}, "description": "Core"}},
+		"attachments":    map[string]any{"chat": map[string]any{"executable": "/opt/curator/bin/tool", "timeout_seconds": float64(5)}},
+	}, "config.json"); err != nil {
+		t.Fatalf("valid schema-12 presets/attachments failed: %v", err)
+	}
+}
