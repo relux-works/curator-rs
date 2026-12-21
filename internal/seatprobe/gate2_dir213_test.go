@@ -1321,3 +1321,59 @@ func TestGate2Dir213_R4_P0_4_ZshenvSymlinkHardlinkFifoAndPredictableTmpRefused(t
 		t.Fatalf("UpsertSeatZshenv did not publish managed block cleanly: %v %q", err, string(gotZshenv))
 	}
 }
+
+func TestGate2Dir213_R5_P0_4_UpsertSeatZshenvOwnedPreRenameOwnershipAndNoPostChown(t *testing.T) {
+	root := nativeTemp(t)
+	home := filepath.Join(root, "seat-owned")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Positive: UpsertSeatZshenvOwned atomically publishes .zshenv with Fchown before Renameat.
+	zPath, err := UpsertSeatZshenvOwned(home, os.Geteuid(), os.Getegid(), true)
+	if err != nil {
+		t.Fatalf("UpsertSeatZshenvOwned failed: %v", err)
+	}
+	info, err := os.Lstat(zPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+		t.Fatalf("unexpected .zshenv metadata: info=%v err=%v", info, err)
+	}
+	raw, err := os.ReadFile(zPath)
+	if err != nil || !strings.Contains(string(raw), zshenvBeginMarker) {
+		t.Fatalf("unexpected .zshenv content: err=%v raw=%q", err, string(raw))
+	}
+
+	// 2. Negative: Symlinked .zshenv is rejected by UpsertSeatZshenvOwned even with asRoot=true,
+	//    ensuring target ownership is never modified via symlink traversal.
+	target := filepath.Join(root, "root-target.txt")
+	if err := os.WriteFile(target, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	homeSym := filepath.Join(root, "seat-owned-sym")
+	_ = os.MkdirAll(homeSym, 0o700)
+	if err := os.Symlink(target, filepath.Join(homeSym, ".zshenv")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertSeatZshenvOwned(homeSym, 555, 555, true); err == nil {
+		t.Fatalf("UpsertSeatZshenvOwned followed symlink .zshenv")
+	}
+	if _, err := os.Lstat(filepath.Join(homeSym, ".zshenv")); err != nil {
+		t.Fatalf("symlink fixture disappeared unexpectedly: %v", err)
+	}
+	if gotTarget, _ := os.ReadFile(target); string(gotTarget) != "keep\n" {
+		t.Fatalf("target content modified after symlink refusal: %q", string(gotTarget))
+	}
+
+	// 3. Structural guard: apply.go must use UpsertSeatZshenvOwned and never issue a
+	//    post-publish pathname os.Chown on <seatHome>/.zshenv.
+	applySrc, err := os.ReadFile("apply.go")
+	if err != nil {
+		t.Fatalf("reading apply.go: %v", err)
+	}
+	if !strings.Contains(string(applySrc), "UpsertSeatZshenvOwned(pol.Config.Home, acct.UID, acct.GID, true)") {
+		t.Fatalf("apply.go missing UpsertSeatZshenvOwned call")
+	}
+	if strings.Contains(string(applySrc), `os.Chown(filepath.Join(pol.Config.Home, ".zshenv")`) {
+		t.Fatalf("apply.go still contains unsafe post-publish pathname os.Chown on .zshenv")
+	}
+}

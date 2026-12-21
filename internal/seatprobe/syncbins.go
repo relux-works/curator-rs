@@ -660,8 +660,15 @@ func atomicCopyExecutable(src, dst string, asRoot bool) error {
 // descriptor-pinned O_NOFOLLOW|O_NONBLOCK reads and unpredictable O_CREAT|O_EXCL
 // atomic temp publication (P0-4).
 func UpsertSeatZshenv(seatHome string) (string, error) {
+	return UpsertSeatZshenvOwned(seatHome, 0, 0, false)
+}
+
+// UpsertSeatZshenvOwned idempotently updates <seatHome>/.zshenv and applies
+// Fchown(seatUID, seatGID) on the pinned temporary file descriptor BEFORE
+// Renameat when asRoot is true, eliminating post-publish pathname os.Chown (P0-4).
+func UpsertSeatZshenvOwned(seatHome string, seatUID, seatGID int, asRoot bool) (string, error) {
 	block := zshenvBeginMarker + "\n" + managedZshenvLine + "\n" + zshenvEndMarker + "\n"
-	path, _, err := updateSeatZshenvAt(seatHome, 0, 0, false, func(existing string, existed bool) (string, bool, error) {
+	path, _, err := updateSeatZshenvAt(seatHome, seatUID, seatGID, asRoot, func(existing string, existed bool) (string, bool, error) {
 		if !existed {
 			return block, true, nil
 		}

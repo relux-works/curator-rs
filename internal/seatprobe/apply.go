@@ -1767,13 +1767,8 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	if _, err := EnsureSeatWorkspaceAndPlan(pol, acct.UID, acct.GID, resolvedEnv, true); err != nil {
 		return fail(rep, err)
 	}
-	if _, err := UpsertSeatZshenv(pol.Config.Home); err != nil {
+	if _, err := UpsertSeatZshenvOwned(pol.Config.Home, acct.UID, acct.GID, true); err != nil {
 		return fail(rep, err)
-	}
-	if os.Geteuid() == 0 {
-		if cerr := os.Chown(filepath.Join(pol.Config.Home, ".zshenv"), acct.UID, acct.GID); cerr != nil {
-			return fail(rep, cerr)
-		}
 	}
 	if _, err := UpsertSeatZshenvEnv(pol.Config.Home, resolvedEnv, acct.UID, acct.GID, true); err != nil {
 		return fail(rep, err)
