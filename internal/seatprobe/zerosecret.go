@@ -180,8 +180,8 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 		Detail: gitCfgPath,
 	})
 
-	// 4. Upsert zero-secret dummy env block into .zshenv.
-	if err := upsertZeroSecretZshenv(zshenvPath, signSock, opts.ProxyURL, opts.CABundlePath); err != nil {
+	// 4. Upsert zero-secret dummy env block into .zshenv (descriptor-safe O_NOFOLLOW|O_NONBLOCK + atomic Renameat).
+	if err := upsertZeroSecretZshenvOwned(zshenvPath, signSock, opts.ProxyURL, opts.CABundlePath, seatUID, seatGID, euidFn() == 0 && seatUID > 0); err != nil {
 		rep.OK = false
 		rep.Error = err.Error()
 		return rep, err
@@ -193,7 +193,7 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 	})
 
 	if euidFn() == 0 && seatUID > 0 {
-		for _, p := range []string{sshDir, allowedSignersPath, gitCfgPath, zshenvPath} {
+		for _, p := range []string{sshDir, allowedSignersPath, gitCfgPath} {
 			_ = os.Chown(p, seatUID, seatGID)
 		}
 		// Keep signing public key root-owned 0444 (or seat-readable 0444) so seat cannot alter its pin.
@@ -244,9 +244,14 @@ func renderZeroSecretGitConfig(gitName, gitEmail, pubPath, allowedSignersPath, p
 }
 
 func upsertZeroSecretZshenv(zshenvPath, signSock, proxyURL, caBundlePath string) error {
-	existing := ""
-	if raw, err := os.ReadFile(zshenvPath); err == nil {
-		existing = string(raw)
+	return upsertZeroSecretZshenvOwned(zshenvPath, signSock, proxyURL, caBundlePath, 0, 0, false)
+}
+
+func upsertZeroSecretZshenvOwned(zshenvPath, signSock, proxyURL, caBundlePath string, seatUID, seatGID int, asRoot bool) error {
+	clean := filepath.Clean(zshenvPath)
+	if filepath.Base(clean) != ".zshenv" {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("unexpected zshenv target %q", zshenvPath), nil)
 	}
 	var block strings.Builder
 	block.WriteString(zeroSecretEnvBegin + "\n")
@@ -271,33 +276,33 @@ func upsertZeroSecretZshenv(zshenvPath, signSock, proxyURL, caBundlePath string)
 	}
 	block.WriteString(zeroSecretEnvEnd + "\n")
 
-	updated, err := replaceManagedZshenvBlock(existing, zeroSecretEnvBegin, zeroSecretEnvEnd, legacyZeroSecretEnvBegin, legacyZeroSecretEnvEnd, block.String())
-	if err != nil {
-		return err
-	}
-	return atomicWriteSeatFile(zshenvPath, []byte(updated), 0o644, 0, 0, false)
+	_, _, err := updateSeatZshenvAt(filepath.Dir(clean), seatUID, seatGID, asRoot, func(existing string, _ bool) (string, bool, error) {
+		updated, err := replaceManagedZshenvBlock(existing, zeroSecretEnvBegin, zeroSecretEnvEnd, legacyZeroSecretEnvBegin, legacyZeroSecretEnvEnd, block.String())
+		if err != nil {
+			return "", false, err
+		}
+		return updated, true, nil
+	})
+	return err
 }
 
 // RemoveZeroSecretZshenv atomically removes any current or legacy ZERO-SECRET
-// managed block from <seatHome>/.zshenv when zero-secret configuration is disabled (P1-14).
+// managed block from <seatHome>/.zshenv when zero-secret configuration is disabled (P0-4 / P1-14).
 func RemoveZeroSecretZshenv(seatHome string, seatUID, seatGID int, asRoot bool) error {
-	path := filepath.Join(filepath.Clean(seatHome), ".zshenv")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	_, _, err := updateSeatZshenvAt(seatHome, seatUID, seatGID, asRoot, func(existing string, existed bool) (string, bool, error) {
+		if !existed {
+			return "", false, nil
 		}
-		return err
-	}
-	existing := string(raw)
-	updated, err := replaceManagedZshenvBlock(existing, zeroSecretEnvBegin, zeroSecretEnvEnd, legacyZeroSecretEnvBegin, legacyZeroSecretEnvEnd, "")
-	if err != nil {
-		return err
-	}
-	if updated == existing {
-		return nil
-	}
-	return atomicWriteSeatFile(path, []byte(updated), 0o644, seatUID, seatGID, asRoot)
+		updated, err := replaceManagedZshenvBlock(existing, zeroSecretEnvBegin, zeroSecretEnvEnd, legacyZeroSecretEnvBegin, legacyZeroSecretEnvEnd, "")
+		if err != nil {
+			return "", false, err
+		}
+		if updated == existing {
+			return "", false, nil
+		}
+		return updated, true, nil
+	})
+	return err
 }
 
 func purgeLegacySeatPrivateKeys(sshDir string) int {

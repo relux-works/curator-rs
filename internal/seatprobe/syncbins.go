@@ -656,33 +656,22 @@ func atomicCopyExecutable(src, dst string, asRoot bool) error {
 }
 
 // UpsertSeatZshenv idempotently writes or updates the managed PATH block in
-// <seatHome>/.zshenv (0644) without disturbing any existing lines.
+// <seatHome>/.zshenv (0644) without disturbing any existing lines, using
+// descriptor-pinned O_NOFOLLOW|O_NONBLOCK reads and unpredictable O_CREAT|O_EXCL
+// atomic temp publication (P0-4).
 func UpsertSeatZshenv(seatHome string) (string, error) {
-	path := filepath.Join(filepath.Clean(seatHome), ".zshenv")
 	block := zshenvBeginMarker + "\n" + managedZshenvLine + "\n" + zshenvEndMarker + "\n"
-
-	var content string
-	if raw, err := os.ReadFile(path); err == nil {
-		updated, rerr := replaceManagedZshenvBlock(string(raw), zshenvBeginMarker, zshenvEndMarker, legacyZshenvBeginMarker, legacyZshenvEndMarker, block)
-		if rerr != nil {
-			return path, rerr
+	path, _, err := updateSeatZshenvAt(seatHome, 0, 0, false, func(existing string, existed bool) (string, bool, error) {
+		if !existed {
+			return block, true, nil
 		}
-		content = updated
-	} else if errors.Is(err, os.ErrNotExist) {
-		content = block
-	} else {
-		return path, err
-	}
-
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return path, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return path, err
-	}
-	return path, nil
+		updated, rerr := replaceManagedZshenvBlock(existing, zshenvBeginMarker, zshenvEndMarker, legacyZshenvBeginMarker, legacyZshenvEndMarker, block)
+		if rerr != nil {
+			return "", false, rerr
+		}
+		return updated, true, nil
+	})
+	return path, err
 }
 
 // RenderSyncBinsReport formats SyncBinsReport cleanly for operators.

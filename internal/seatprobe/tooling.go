@@ -2,6 +2,7 @@ package seatprobe
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,8 +23,9 @@ import (
 const (
 	maxSkillFiles               = 64
 	maxSkillFileBytes           = 1 << 20 // 1 MiB
-	maxSkillTotalBytes          = 4 << 20 // 4 MiB
-	maxAgentsMDBytes            = 256 << 10
+	maxSkillTotalBytes           = 4 << 20 // 4 MiB
+	maxAgentsMDBytes             = 256 << 10
+	maxSeatZshenvBytes           = 256 << 10
 	maxProxyArtifactFiles       = 32
 	maxProxyArtifactFileBytes   = 1 << 20
 	managedInventoryRelDir       = ".curator-managed"
@@ -591,6 +593,291 @@ func validateManagedHashMap(label string, m map[string]string) error {
 	return nil
 }
 
+func openPinnedSeatHomeFD(seatHome string) (int, error) {
+	home := filepath.Clean(seatHome)
+	if err := checkNoSymlinkAncestors(home); err != nil {
+		return -1, err
+	}
+	fd, err := unix.Open(home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+			return -1, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("seat home %s must be a real directory (not symlink/file)", home), err)
+		}
+		return -1, err
+	}
+	return fd, nil
+}
+
+func verifyPinnedInventoryDirStat(dirLabel string, fd int, asRoot bool) (syscall.Stat_t, error) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return st, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return st, fmt.Errorf("inventory directory %s must be a real directory (not symlink/file)", dirLabel)
+	}
+	if st.Mode&0o022 != 0 {
+		return st, fmt.Errorf("inventory directory %s has unsafe writable mode %04o", dirLabel, st.Mode&0o7777)
+	}
+	uid := effectiveOwnerUID(dirLabel, st)
+	if ((asRoot && verifyMarkerRequireRoot()) && uid != 0) || (uid != 0 && uid != uint32(os.Geteuid())) {
+		return st, fmt.Errorf("inventory directory %s must be root-owned (got uid=%d)", dirLabel, uid)
+	}
+	return st, nil
+}
+
+// openExistingTrustedInventoryDirFD opens an existing inventory subdirectory
+// strictly relative to a pinned seatHome descriptor and verifies its custody via
+// Fstat before returning the pinned dirfd (-1, false, nil if absent).
+func openExistingTrustedInventoryDirFD(homeFD int, homePath, relName string, asRoot bool) (int, syscall.Stat_t, bool, error) {
+	dirLabel := filepath.Join(homePath, relName)
+	fd, err := unix.Openat(homeFD, relName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return -1, syscall.Stat_t{}, false, nil
+		}
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+			return -1, syscall.Stat_t{}, false, fmt.Errorf("inventory directory %s must be a real directory (not symlink/file)", dirLabel)
+		}
+		return -1, syscall.Stat_t{}, false, err
+	}
+	st, serr := verifyPinnedInventoryDirStat(dirLabel, fd, asRoot)
+	if serr != nil {
+		_ = unix.Close(fd)
+		return -1, syscall.Stat_t{}, false, serr
+	}
+	return fd, st, true, nil
+}
+
+// ensureTrustedInventoryDirFD creates (or opens existing) relName relative to
+// homeFD, validates custody via Fstat on the pinned descriptor, and applies
+// Fchmod/Fchown strictly to the pinned dirfd while propagating every error (P0-3).
+func ensureTrustedInventoryDirFD(homeFD int, homePath, relName string, asRoot bool) (int, error) {
+	dirLabel := filepath.Join(homePath, relName)
+	if err := unix.Mkdirat(homeFD, relName, 0o755); err != nil && !errors.Is(err, syscall.EEXIST) {
+		return -1, fmt.Errorf("creating inventory directory %s: %w", dirLabel, err)
+	}
+	fd, err := unix.Openat(homeFD, relName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+			return -1, fmt.Errorf("inventory directory %s must be a real directory (not symlink/file)", dirLabel)
+		}
+		return -1, err
+	}
+	if _, serr := verifyPinnedInventoryDirStat(dirLabel, fd, asRoot); serr != nil {
+		_ = unix.Close(fd)
+		return -1, serr
+	}
+	if err := unix.Fchmod(fd, 0o755); err != nil {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("chmod inventory directory %s: %w", dirLabel, err)
+	}
+	if asRoot && os.Geteuid() == 0 {
+		if err := unix.Fchown(fd, 0, 0); err != nil {
+			_ = unix.Close(fd)
+			return -1, fmt.Errorf("chown inventory directory %s: %w", dirLabel, err)
+		}
+	}
+	return fd, nil
+}
+
+func readTrustedInventoryJSONAt(dirFD int, dirPath, name string, maxBytes int64, asRoot bool, dst any) (bool, error) {
+	if dirFD < 0 {
+		return false, nil
+	}
+	path := filepath.Join(dirPath, name)
+	fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return false, nil
+		}
+		return false, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return false, fmt.Errorf("refusing non-regular or hard-linked inventory file %s", path)
+	}
+	if st.Mode&0o022 != 0 {
+		return false, fmt.Errorf("inventory file %s has unsafe writable mode %04o", path, st.Mode&0o7777)
+	}
+	uid := effectiveOwnerUID(path, st)
+	if ((asRoot && verifyMarkerRequireRoot()) && uid != 0) || (uid != 0 && uid != uint32(os.Geteuid())) {
+		return false, fmt.Errorf("inventory file %s must be root-owned (got uid=%d)", path, uid)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return false, fmt.Errorf("inventory file %s exceeds %d bytes", path, maxBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return false, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("trailing data in inventory file %s", path)
+	}
+	return true, nil
+}
+
+// atomicWriteFileAt writes data into an unpredictable O_CREAT|O_EXCL (0600) temp
+// file inside the pinned dirFD, applies Fchown/Fchmod/Fsync on the fd, and commits
+// atomically via Renameat+Fsync(dirFD) with zero pathname TOCTOU (P0-3 / P0-4).
+func atomicWriteFileAt(dirFD int, name string, data []byte, mode os.FileMode, uid, gid int, chown bool) error {
+	var randBytes [12]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		return fmt.Errorf("generating temp filename for %s: %w", name, err)
+	}
+	tmpName := fmt.Sprintf(".%s.tmp-%s", name, hex.EncodeToString(randBytes[:]))
+	fd, err := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), tmpName)
+	closed := false
+	cleanup := true
+	defer func() {
+		if cleanup {
+			if !closed {
+				_ = f.Close()
+			}
+			_ = unix.Unlinkat(dirFD, tmpName, 0)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if chown && os.Geteuid() == 0 {
+		if err := unix.Fchown(fd, uid, gid); err != nil {
+			return err
+		}
+	}
+	if err := unix.Fchmod(fd, uint32(mode)); err != nil {
+		return err
+	}
+	if err := unix.Fsync(fd); err != nil {
+		return err
+	}
+	closed = true
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := unix.Renameat(dirFD, tmpName, dirFD, name); err != nil {
+		return err
+	}
+	_ = unix.Fsync(dirFD)
+	cleanup = false
+	return nil
+}
+
+func unlinkAtIgnoreNotExist(dirFD int, name string) error {
+	if err := unix.Unlinkat(dirFD, name, 0); err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removePinnedEmptyDirAt unlinks relName inside parentFD ONLY if Fstatat confirms
+// relName still refers to the exact (Dev, Ino) previously validated in pinnedFD.
+func removePinnedEmptyDirAt(parentFD int, relName string, expected syscall.Stat_t) error {
+	var cur unix.Stat_t
+	if err := unix.Fstatat(parentFD, relName, &cur, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if cur.Mode&unix.S_IFMT != unix.S_IFDIR || uint64(cur.Dev) != uint64(expected.Dev) || uint64(cur.Ino) != uint64(expected.Ino) {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("inventory directory %s was substituted before cleanup", relName), nil)
+	}
+	if err := unix.Unlinkat(parentFD, relName, unix.AT_REMOVEDIR); err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// readSeatZshenvNoFollow reads <seatHome>/.zshenv strictly via pinned O_NOFOLLOW|O_NONBLOCK
+// regular-file descriptor with Nlink==1 and bounded size cap (refusing symlinks, FIFOs,
+// hardlinks, and oversized files; P0-4).
+func readSeatZshenvNoFollow(homeFD int, homePath string) (string, bool, error) {
+	path := filepath.Join(homePath, ".zshenv")
+	fd, err := unix.Openat(homeFD, ".zshenv", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return "", false, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("refusing symlink %s", path), err)
+		}
+		return "", false, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return "", false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return "", false, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("refusing non-regular or hard-linked %s", path), nil)
+	}
+	if st.Size > maxSeatZshenvBytes {
+		return "", false, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("%s exceeds maximum size (%d bytes)", path, maxSeatZshenvBytes), nil)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSeatZshenvBytes+1))
+	if err != nil {
+		return "", false, err
+	}
+	if len(raw) > maxSeatZshenvBytes {
+		return "", false, newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("%s exceeds maximum size (%d bytes)", path, maxSeatZshenvBytes), nil)
+	}
+	return string(raw), true, nil
+}
+
+// updateSeatZshenvAt performs a descriptor-pinned, symlink-safe read-modify-write
+// of <seatHome>/.zshenv using an unpredictable O_CREAT|O_EXCL (0600) temp file
+// committed via Renameat (P0-4).
+func updateSeatZshenvAt(seatHome string, seatUID, seatGID int, asRoot bool, transform func(existing string, existed bool) (next string, write bool, err error)) (string, bool, error) {
+	home := filepath.Clean(seatHome)
+	path := filepath.Join(home, ".zshenv")
+	homeFD, err := openPinnedSeatHomeFD(home)
+	if err != nil {
+		return path, false, err
+	}
+	defer unix.Close(homeFD)
+	existing, existed, err := readSeatZshenvNoFollow(homeFD, home)
+	if err != nil {
+		return path, false, err
+	}
+	next, write, err := transform(existing, existed)
+	if err != nil {
+		return path, false, err
+	}
+	if !write {
+		return path, false, nil
+	}
+	if err := atomicWriteFileAt(homeFD, ".zshenv", []byte(next), 0o644, seatUID, seatGID, asRoot); err != nil {
+		return path, false, err
+	}
+	return path, true, nil
+}
+
 func verifyTrustedInventoryDir(dir string, asRoot bool) (bool, error) {
 	if err := checkNoSymlinkAncestors(dir); err != nil {
 		return false, err
@@ -896,6 +1183,8 @@ func ensureSeatSubdir(seatHome, relDir string, mode os.FileMode, uid, gid int, a
 
 // ApplyToolingPlan materializes managed skills and AGENTS.md into seatHome with
 // unmanaged-destination refusal, local-edit preservation, and .inventory.pending crash recovery.
+// All inventory directory validation, creation, Fchmod/Fchown, publication, and cleanup
+// stay pinned to verified O_NOFOLLOW|O_DIRECTORY|O_NONBLOCK descriptors (P0-3).
 func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMaterializationPlan, asRoot bool) (ToolingApplyResult, error) {
 	home := filepath.Clean(seatHome)
 	invDir := filepath.Join(home, managedInventoryRelDir)
@@ -905,19 +1194,37 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	legacyInvPath := filepath.Join(legacyInvDir, managedInventoryFile)
 	legacyPendingPath := filepath.Join(legacyInvDir, managedInventoryPendingFile)
 
-	// Verify custody & non-symlink ancestors on both current and legacy inventory dirs.
-	if _, err := verifyTrustedInventoryDir(invDir, asRoot); err != nil {
+	homeFD, err := openPinnedSeatHomeFD(home)
+	if err != nil {
+		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("opening seat home %s: %v", home, err), err)
+	}
+	defer unix.Close(homeFD)
+
+	// Open & verify existing current and legacy inventory dirs via pinned descriptors.
+	invFD, _, _, err := openExistingTrustedInventoryDirFD(homeFD, home, managedInventoryRelDir, asRoot)
+	if err != nil {
 		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 			fmt.Sprintf("verifying managed inventory dir %s: %v", invDir, err), err)
 	}
-	legacyDirExists, err := verifyTrustedInventoryDir(legacyInvDir, asRoot)
+	defer func() {
+		if invFD >= 0 {
+			_ = unix.Close(invFD)
+		}
+	}()
+	legacyInvFD, legacyDirStat, legacyDirExists, err := openExistingTrustedInventoryDirFD(homeFD, home, legacyManagedInventoryRelDir, asRoot)
 	if err != nil {
 		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 			fmt.Sprintf("verifying legacy managed inventory dir %s: %v", legacyInvDir, err), err)
 	}
+	defer func() {
+		if legacyInvFD >= 0 {
+			_ = unix.Close(legacyInvFD)
+		}
+	}()
 
 	var currentInv ManagedInventory
-	invExists, err := readTrustedInventoryJSON(invPath, 1<<20, asRoot, &currentInv)
+	invExists, err := readTrustedInventoryJSONAt(invFD, invDir, managedInventoryFile, 1<<20, asRoot, &currentInv)
 	if err != nil {
 		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 			fmt.Sprintf("reading managed inventory %s: %v", invPath, err), err)
@@ -936,7 +1243,7 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	}
 
 	var pendingInv PendingInventory
-	pendingExists, err := readTrustedInventoryJSON(pendingPath, 1<<20, asRoot, &pendingInv)
+	pendingExists, err := readTrustedInventoryJSONAt(invFD, invDir, managedInventoryPendingFile, 1<<20, asRoot, &pendingInv)
 	if err != nil {
 		return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 			fmt.Sprintf("reading pending inventory %s: %v", pendingPath, err), err)
@@ -962,7 +1269,7 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	legacyInvExists := false
 	legacyPendingExists := false
 	if legacyDirExists {
-		legacyInvExists, err = readTrustedInventoryJSON(legacyInvPath, 1<<20, asRoot, &legacyInv)
+		legacyInvExists, err = readTrustedInventoryJSONAt(legacyInvFD, legacyInvDir, managedInventoryFile, 1<<20, asRoot, &legacyInv)
 		if err != nil {
 			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 				fmt.Sprintf("reading legacy managed inventory %s: %v", legacyInvPath, err), err)
@@ -976,7 +1283,7 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 				return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime, err.Error(), err)
 			}
 		}
-		legacyPendingExists, err = readTrustedInventoryJSON(legacyPendingPath, 1<<20, asRoot, &legacyPendingInv)
+		legacyPendingExists, err = readTrustedInventoryJSONAt(legacyInvFD, legacyInvDir, managedInventoryPendingFile, 1<<20, asRoot, &legacyPendingInv)
 		if err != nil {
 			return ToolingApplyResult{}, newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 				fmt.Sprintf("reading legacy pending inventory %s: %v", legacyPendingPath, err), err)
@@ -1085,13 +1392,21 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 	}
 	sort.Strings(retired)
 
-	// Ensure .curator-managed directory exists (root-owned 0755 so seat cannot tamper with inventory).
-	if err := os.MkdirAll(invDir, 0o755); err != nil {
-		return ToolingApplyResult{}, err
-	}
-	_ = os.Chmod(invDir, 0o755)
-	if asRoot && os.Geteuid() == 0 {
-		_ = os.Chown(invDir, 0, 0)
+	// Ensure .curator-managed directory exists via pinned dirfd (root-owned 0755; zero TOCTOU, P0-3).
+	if invFD < 0 {
+		invFD, err = ensureTrustedInventoryDirFD(homeFD, home, managedInventoryRelDir, asRoot)
+		if err != nil {
+			return ToolingApplyResult{}, newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime, err.Error(), err)
+		}
+	} else {
+		if err := unix.Fchmod(invFD, 0o755); err != nil {
+			return ToolingApplyResult{}, fmt.Errorf("chmod inventory directory %s: %w", invDir, err)
+		}
+		if asRoot && os.Geteuid() == 0 {
+			if err := unix.Fchown(invFD, 0, 0); err != nil {
+				return ToolingApplyResult{}, fmt.Errorf("chown inventory directory %s: %w", invDir, err)
+			}
+		}
 	}
 
 	// Phase 2: Compute verified current on-disk baseline before renewing .inventory.pending
@@ -1133,7 +1448,7 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		return ToolingApplyResult{}, err
 	}
 	pendingRaw = append(pendingRaw, '\n')
-	if err := atomicWriteSeatFile(pendingPath, pendingRaw, 0o644, 0, 0, asRoot); err != nil {
+	if err := atomicWriteFileAt(invFD, managedInventoryPendingFile, pendingRaw, 0o644, 0, 0, asRoot); err != nil {
 		return ToolingApplyResult{}, err
 	}
 
@@ -1191,20 +1506,22 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		return res, err
 	}
 	invRaw = append(invRaw, '\n')
-	if err := atomicWriteSeatFile(invPath, invRaw, 0o644, 0, 0, asRoot); err != nil {
+	if err := atomicWriteFileAt(invFD, managedInventoryFile, invRaw, 0o644, 0, 0, asRoot); err != nil {
 		return res, err
 	}
-	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := unlinkAtIgnoreNotExist(invFD, managedInventoryPendingFile); err != nil {
 		return res, fmt.Errorf("removing pending inventory %s: %w", pendingPath, err)
 	}
-	if legacyInvExists || legacyPendingExists {
-		if err := os.Remove(legacyInvPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if legacyInvFD >= 0 && (legacyInvExists || legacyPendingExists) {
+		if err := unlinkAtIgnoreNotExist(legacyInvFD, managedInventoryFile); err != nil {
 			return res, fmt.Errorf("removing legacy inventory %s: %w", legacyInvPath, err)
 		}
-		if err := os.Remove(legacyPendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := unlinkAtIgnoreNotExist(legacyInvFD, managedInventoryPendingFile); err != nil {
 			return res, fmt.Errorf("removing legacy pending inventory %s: %w", legacyPendingPath, err)
 		}
-		_ = os.Remove(legacyInvDir)
+		if err := removePinnedEmptyDirAt(homeFD, legacyManagedInventoryRelDir, legacyDirStat); err != nil && !errors.Is(err, syscall.ENOTEMPTY) {
+			return res, fmt.Errorf("removing legacy inventory directory %s: %w", legacyInvDir, err)
+		}
 	}
 	return res, nil
 }
@@ -1369,19 +1686,24 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 	// .proxy-artifacts.pending and journal the pending set BEFORE copying any new artifacts
 	// so an interrupted copy can never leave untracked stale files, while unrelated harness
 	// files (e.g. CODEX_HOME/config.toml, sessions/) are always preserved!
-	invDir := filepath.Join(filepath.Clean(seatHome), managedInventoryRelDir)
-	if err := os.MkdirAll(invDir, 0o755); err != nil {
-		return err
+	home := filepath.Clean(seatHome)
+	homeFD, err := openPinnedSeatHomeFD(home)
+	if err != nil {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("opening seat home %s: %v", home, err), err)
 	}
-	_ = os.Chmod(invDir, 0o755)
-	if asRoot && os.Geteuid() == 0 {
-		_ = os.Chown(invDir, 0, 0)
+	defer unix.Close(homeFD)
+	invDir := filepath.Join(home, managedInventoryRelDir)
+	invFD, err := ensureTrustedInventoryDirFD(homeFD, home, managedInventoryRelDir, asRoot)
+	if err != nil {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime, err.Error(), err)
 	}
+	defer unix.Close(invFD)
 	artInvPath := filepath.Join(invDir, managedProxyArtifactsFile)
 	artPendPath := filepath.Join(invDir, managedProxyPendingFile)
 
 	var prevArtInv ManagedInventory
-	prevExists, perr := readJSONFileNoFollow(artInvPath, 1<<20, &prevArtInv)
+	prevExists, perr := readTrustedInventoryJSONAt(invFD, invDir, managedProxyArtifactsFile, 1<<20, asRoot, &prevArtInv)
 	if perr != nil {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("reading managed proxy artifacts inventory %s: %v", artInvPath, perr), perr)
@@ -1391,7 +1713,7 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 			fmt.Sprintf("unsupported proxy artifacts inventory schema %q in %s", prevArtInv.SchemaVersion, artInvPath), nil)
 	}
 	var prevArtPend PendingInventory
-	prevPendExists, pperr := readJSONFileNoFollow(artPendPath, 1<<20, &prevArtPend)
+	prevPendExists, pperr := readTrustedInventoryJSONAt(invFD, invDir, managedProxyPendingFile, 1<<20, asRoot, &prevArtPend)
 	if pperr != nil {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("reading pending proxy artifacts journal %s: %v", artPendPath, pperr), pperr)
@@ -1447,7 +1769,7 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 		return pmerr
 	}
 	pendRaw = append(pendRaw, '\n')
-	if err := atomicWriteSeatFile(artPendPath, pendRaw, 0o644, 0, 0, asRoot); err != nil {
+	if err := atomicWriteFileAt(invFD, managedProxyPendingFile, pendRaw, 0o644, 0, 0, asRoot); err != nil {
 		return err
 	}
 
@@ -1517,10 +1839,10 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 		return merr
 	}
 	invRaw = append(invRaw, '\n')
-	if err := atomicWriteSeatFile(artInvPath, invRaw, 0o644, 0, 0, asRoot); err != nil {
+	if err := atomicWriteFileAt(invFD, managedProxyArtifactsFile, invRaw, 0o644, 0, 0, asRoot); err != nil {
 		return err
 	}
-	if rerr := os.Remove(artPendPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+	if rerr := unlinkAtIgnoreNotExist(invFD, managedProxyPendingFile); rerr != nil {
 		return rerr
 	}
 	return nil
@@ -1740,10 +2062,9 @@ func posixSingleQuote(s string) string {
 }
 
 // UpsertSeatZshenvEnv idempotently updates (or removes when env is empty) the
-// POSIX single-quoted managed environment block in <seatHome>/.zshenv.
-// Skips rewrite when rendered bytes are identical.
+// POSIX single-quoted managed environment block in <seatHome>/.zshenv using
+// bounded O_NOFOLLOW|O_NONBLOCK regular-file reads and atomic Renameat publication (P0-4).
 func UpsertSeatZshenvEnv(seatHome string, env map[string]string, seatUID, seatGID int, asRoot bool) (bool, error) {
-	path := filepath.Join(filepath.Clean(seatHome), ".zshenv")
 	var block string
 	if len(env) > 0 {
 		keys := make([]string, 0, len(env))
@@ -1762,30 +2083,20 @@ func UpsertSeatZshenvEnv(seatHome string, env map[string]string, seatUID, seatGI
 		block = b.String()
 	}
 
-	var existing string
-	existed := false
-	if raw, err := os.ReadFile(path); err == nil {
-		existing = string(raw)
-		existed = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-
-	next, err := replaceManagedZshenvBlock(existing, zshenvEnvBeginMarker, zshenvEnvEndMarker, legacyZshenvEnvBeginMarker, legacyZshenvEnvEndMarker, block)
-	if err != nil {
-		return false, err
-	}
-
-	if existed && next == existing {
-		return false, nil
-	}
-	if !existed && next == "" {
-		return false, nil
-	}
-	if err := atomicWriteSeatFile(path, []byte(next), 0o644, seatUID, seatGID, asRoot); err != nil {
-		return false, err
-	}
-	return true, nil
+	_, wrote, err := updateSeatZshenvAt(seatHome, seatUID, seatGID, asRoot, func(existing string, existed bool) (string, bool, error) {
+		next, err := replaceManagedZshenvBlock(existing, zshenvEnvBeginMarker, zshenvEnvEndMarker, legacyZshenvEnvBeginMarker, legacyZshenvEnvEndMarker, block)
+		if err != nil {
+			return "", false, err
+		}
+		if existed && next == existing {
+			return "", false, nil
+		}
+		if !existed && next == "" {
+			return "", false, nil
+		}
+		return next, true, nil
+	})
+	return wrote, err
 }
 
 // replaceManagedZshenvBlock validates and atomically replaces or removes both

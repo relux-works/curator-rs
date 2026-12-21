@@ -640,26 +640,194 @@ func reconcileSeatIdentityV2(
 	return acct, nil
 }
 
-func ensureOwnedDirNoFollow(path string, mode os.FileMode, uid, gid int) error {
-	clean := filepath.Clean(path)
-	if err := os.MkdirAll(clean, mode); err != nil {
-		return err
+func isUntrustedRootDirOwner(path string, st syscall.Stat_t) bool {
+	uid := effectiveOwnerUID(path, st)
+	if verifyMarkerRequireRoot() {
+		return uid != 0
 	}
-	info, err := os.Lstat(clean)
+	return uid != 0 && uid != uint32(os.Geteuid())
+}
+
+// validateExistingRootDirCustody walks existing components of dirPath strictly via
+// O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK descriptors from "/" and fails closed if any
+// existing ancestor or target is a symlink, owned by an untrusted non-root UID,
+// or has unsafe writable permissions. Stops cleanly at the first absent segment.
+func validateExistingRootDirCustody(field, dirPath string, allowStickyGroupWrite bool) error {
+	clean := canonicalizeDarwinPrefix(filepath.Clean(strings.TrimSpace(dirPath)))
+	if clean == "" || !filepath.IsAbs(clean) {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("%s %q must be an absolute path", field, dirPath), nil)
+	}
+	rootFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("opening root dir while validating %s: %v", field, err), err)
+	}
+	curFD := rootFD
+	defer func() {
+		if curFD >= 0 {
+			_ = unix.Close(curFD)
+		}
+	}()
+	curPath := "/"
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	for i, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("%s %q contains invalid '..' segment", field, dirPath), nil)
+		}
+		nextPath := filepath.Join(curPath, seg)
+		nextFD, oerr := unix.Openat(curFD, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if oerr != nil {
+			if errors.Is(oerr, syscall.ENOENT) || errors.Is(oerr, os.ErrNotExist) {
+				return nil
+			}
+			if errors.Is(oerr, syscall.ELOOP) || errors.Is(oerr, syscall.ENOTDIR) {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("%s ancestor %s must be a real directory (not a symlink/file)", field, nextPath), oerr)
+			}
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("inspecting %s ancestor %s: %v", field, nextPath, oerr), oerr)
+		}
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(nextFD, &st); ferr != nil {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("fstat %s ancestor %s: %v", field, nextPath, ferr), ferr)
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("%s ancestor %s is not a directory", field, nextPath), nil)
+		}
+		if isUntrustedRootDirOwner(nextPath, st) {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("refusing to adopt existing non-root %s directory %s (uid=%d)", field, nextPath, effectiveOwnerUID(nextPath, st)), nil)
+		}
+		isFinal := i == len(parts)-1
+		isSticky := st.Mode&syscall.S_ISVTX != 0
+		if st.Mode&0o002 != 0 && !isSticky {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("%s directory %s has unsafe world-writable mode %04o", field, nextPath, st.Mode&0o7777), nil)
+		}
+		if st.Mode&0o020 != 0 && !isSticky {
+			if !(isFinal && allowStickyGroupWrite && st.Mode&syscall.S_ISGID != 0) {
+				_ = unix.Close(nextFD)
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("%s directory %s has unsafe group-writable mode %04o", field, nextPath, st.Mode&0o7777), nil)
+			}
+		}
+		_ = unix.Close(curFD)
+		curFD = nextFD
+		curPath = nextPath
+	}
+	return nil
+}
+
+// ensureOwnedDirNoFollow traverses/creates path component-by-component via pinned
+// O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK descriptors and applies Fchmod/Fchown strictly
+// on the pinned target fd. When root ownership (uid == 0) is requested, existing
+// non-root ancestors or targets fail closed instead of silently stealing ownership.
+func ensureOwnedDirNoFollow(path string, mode os.FileMode, uid, gid int) error {
+	clean := canonicalizeDarwinPrefix(filepath.Clean(path))
+	if clean == "" || !filepath.IsAbs(clean) {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("directory path %q must be absolute", path), nil)
+	}
+	rootFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
-			fmt.Sprintf("directory path %s must be a real directory (not a symlink)", clean), nil)
-	}
-	if err := os.Chmod(clean, mode); err != nil {
-		return err
-	}
-	if os.Geteuid() == 0 {
-		if err := os.Chown(clean, uid, gid); err != nil {
-			return err
+	curFD := rootFD
+	defer func() {
+		if curFD >= 0 {
+			_ = unix.Close(curFD)
 		}
+	}()
+	curPath := "/"
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	var nonEmpty []string
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("directory path %q contains '..'", path), nil)
+		}
+		nonEmpty = append(nonEmpty, seg)
+	}
+	if len(nonEmpty) == 0 {
+		return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+			fmt.Sprintf("refusing to modify root directory %q", path), nil)
+	}
+	requireRoot := uid == 0
+	for i, seg := range nonEmpty {
+		isFinal := i == len(nonEmpty)-1
+		nextPath := filepath.Join(curPath, seg)
+		createMode := uint32(0o755)
+		if isFinal {
+			createMode = uint32(mode)
+		}
+		created := false
+		if merr := unix.Mkdirat(curFD, seg, createMode); merr == nil {
+			created = true
+		} else if !errors.Is(merr, syscall.EEXIST) {
+			return merr
+		}
+		nextFD, oerr := unix.Openat(curFD, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if oerr != nil {
+			if errors.Is(oerr, syscall.ELOOP) || errors.Is(oerr, syscall.ENOTDIR) {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("directory path %s must be a real directory (not a symlink)", nextPath), oerr)
+			}
+			return oerr
+		}
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(nextFD, &st); ferr != nil {
+			_ = unix.Close(nextFD)
+			return ferr
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("directory path %s must be a real directory (not a symlink)", nextPath), nil)
+		}
+		if requireRoot && isUntrustedRootDirOwner(nextPath, st) {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("refusing to adopt existing non-root directory %s (uid=%d)", nextPath, effectiveOwnerUID(nextPath, st)), nil)
+		}
+		if requireRoot && !isFinal && st.Mode&0o022 != 0 && st.Mode&syscall.S_ISVTX == 0 {
+			_ = unix.Close(nextFD)
+			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+				fmt.Sprintf("refusing unsafe writable ancestor directory %s (mode=%04o)", nextPath, st.Mode&0o7777), nil)
+		}
+		if isFinal {
+			if err := unix.Fchmod(nextFD, uint32(mode)); err != nil {
+				_ = unix.Close(nextFD)
+				return err
+			}
+			if os.Geteuid() == 0 {
+				if err := unix.Fchown(nextFD, uid, gid); err != nil {
+					_ = unix.Close(nextFD)
+					return err
+				}
+			}
+		} else if created && os.Geteuid() == 0 && requireRoot {
+			if err := unix.Fchown(nextFD, 0, 0); err != nil {
+				_ = unix.Close(nextFD)
+				return err
+			}
+		}
+		_ = unix.Close(curFD)
+		curFD = nextFD
+		curPath = nextPath
 	}
 	return nil
 }
@@ -740,10 +908,19 @@ func validateEffectiveDirRole(field, rawPath string, pol ResolvedSeatPolicy) err
 			"/opt/curator/seats", "/opt/haligward/seats",
 			"/opt/curator/etc", "/opt/haligward/etc",
 			"/opt/curator/bin", "/opt/haligward/bin",
+			"/opt/curator/voxloom", "/opt/haligward/voxloom",
 		} {
 			if low == bad || strings.HasPrefix(low, bad+"/") {
 				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
 					fmt.Sprintf("run_dir %q cannot reside under %s", clean, bad), nil)
+			}
+		}
+		// Under protected /opt/{curator,haligward}/run, ONLY the exact shared run root
+		// is valid as run_dir — never a per-seat subdirectory such as /opt/curator/run/beta (P0-2).
+		for _, runRoot := range []string{"/opt/curator/run", "/opt/haligward/run"} {
+			if strings.HasPrefix(low, runRoot+"/") {
+				return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
+					fmt.Sprintf("run_dir %q cannot target subdirectory under protected shared runtime root %s", clean, runRoot), nil)
 			}
 		}
 		if pathsOverlapCaseInsensitive(clean, pol.Config.Home) || pathsOverlapCaseInsensitive(clean, pol.Runtime.Workspace) {
@@ -808,10 +985,12 @@ func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, 
 			return err
 		}
 	}
+	derivedSeatRunBase := filepath.Join(filepath.Clean(pol.Dirs.RunDir), pol.Config.Seat)
 	checks := []struct {
 		field, path string
 	}{
 		{"seat.home", pol.Config.Home},
+		{"run_dir.seat_base", derivedSeatRunBase},
 		{"runtime.socket", pol.ResolvedHostSocket},
 		{"runtime.sanctuary_home", pol.ResolvedSanctuaryHome},
 		{"runtime.workspace", pol.Runtime.Workspace},
@@ -828,12 +1007,16 @@ func validateAllRootDestinations(pol ResolvedSeatPolicy, opID OperatorIdentity, 
 		field, path string
 	}{
 		{"seat.home", pol.Config.Home},
+		{"run_dir.seat_base", derivedSeatRunBase},
 		{"runtime.workspace", pol.Runtime.Workspace},
 		{"runtime.socket", pol.ResolvedHostSocket},
 		{"runtime.socket parent", filepath.Dir(pol.ResolvedHostSocket)},
 		{"runtime.sanctuary_home", pol.ResolvedSanctuaryHome},
 		{"runtime.proxy_ready_file", pol.Runtime.ProxyReadyFile},
 		{"runtime.proxy_ready_file parent", filepath.Dir(pol.Runtime.ProxyReadyFile)},
+	}
+	if strings.TrimSpace(pol.ReservedProxyDir) != "" {
+		ownedChecks = append(ownedChecks, struct{ field, path string }{"runtime.reserved_proxy_dir", pol.ReservedProxyDir})
 	}
 	for _, d := range pol.SeatUnixSocketDirs {
 		ownedChecks = append(ownedChecks, struct{ field, path string }{"runtime.unix_socket_dirs", d})
@@ -986,6 +1169,17 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	if err := refuseSeatMarkerAncestor(filepath.Dir(pol.Config.Home)); err != nil {
 		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs},
 			newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err))
+	}
+	// P0-1 & P0-2: Validate custody of existing seat home parent and shared run root
+	// BEFORE acquiring any lock or publishing claims/ops records so unmarked non-root
+	// directories (e.g. /opt/curator/custom) fail closed with zero mutations.
+	if !isUnderDir(pol.Config.Home, "/Users") {
+		if err := validateExistingRootDirCustody("seat.home parent", filepath.Dir(pol.Config.Home), false); err != nil {
+			return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
+		}
+	}
+	if err := validateExistingRootDirCustody("run_dir", dirs.RunDir, true); err != nil {
+		return fail(ApplyReport{Seat: pol.Config.Seat, Operator: opID, Dirs: dirs}, err)
 	}
 
 	a := newManifestAccess(euid, &sctx)

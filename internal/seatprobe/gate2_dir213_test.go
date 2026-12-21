@@ -1,6 +1,7 @@
 package seatprobe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1013,5 +1014,310 @@ func TestGate2Dir213_R3_Rows10And12And14And17To23_RemainingSecurityClosures(t *t
 	zAfter, _ := os.ReadFile(zPath)
 	if strings.Contains(string(zAfter), "HTTPS_PROXY") || !strings.Contains(string(zAfter), "# keep me") {
 		t.Fatalf("RemoveZeroSecretZshenv did not cleanly remove legacy block:\n%s", string(zAfter))
+	}
+}
+
+func TestGate2Dir213_R4_P0_1_NonRootSeatParentRefusedBeforeLocksOrMutation(t *testing.T) {
+	root := nativeTemp(t)
+	customParent := filepath.Join(root, "custom")
+	if err := os.MkdirAll(customParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	normCustom := normalizeTestPath(customParent)
+	prevOwner := effectiveOwnerUID
+	t.Cleanup(func() { effectiveOwnerUID = prevOwner })
+	effectiveOwnerUID = func(path string, st syscall.Stat_t) uint32 {
+		if normalizeTestPath(path) == normCustom {
+			return 502 // distinct non-root owner
+		}
+		return st.Uid
+	}
+
+	// 1. Direct descriptor-relative helper refuses adopting non-root directory.
+	if err := ensureOwnedDirNoFollow(customParent, 0o755, 0, 0); err == nil || !strings.Contains(err.Error(), "non-root") {
+		t.Fatalf("ensureOwnedDirNoFollow unexpectedly adopted non-root parent: %v", err)
+	}
+
+	// 2. Full V2 ApplySeatV2 refuses in Stage 0 BEFORE creating locks, claims, or ops dirs!
+	lockDir := filepath.Join(root, "etc", ".locks")
+	claimsDir := filepath.Join(root, "etc", "claims")
+	opsDir := filepath.Join(root, "etc", ".ops")
+	cfg := SeatConfig{
+		Version:   SeatConfigSchemaVersionV2,
+		Seat:      "alpha",
+		User:      "hw-alpha",
+		Home:      filepath.Join(customParent, "alpha"),
+		Harnesses: []string{"codex"},
+		Proxy:     &SeatProxyConfig{ListenPort: 43221, BlockUnknown: boolPtrDir213(true)},
+		Runtime: &SeatRuntimeConfig{
+			Execution:      "alpha-lead",
+			Workspace:      filepath.Join(customParent, "alpha", "ws"),
+			ProxyReadyFile: filepath.Join(root, "run", "alpha", "proxy", "proxy-ready.json"),
+			Socket:         filepath.Join(root, "run", "alpha", "sanctuary", "host.sock"),
+			Command:        []string{"/opt/curator/bin/curator-host", "serve"},
+		},
+	}
+	_, err := ApplySeatV2(context.Background(), ApplyOptions{
+		Config:              &cfg,
+		AllowedRootPrefixes: []string{root, "/opt/curator", "/opt/haligward"},
+		Dirs: EffectiveDirs{
+			RegistryDir:  filepath.Join(root, "etc", "seats"),
+			SandboxDir:   filepath.Join(root, "etc", "sandbox"),
+			SharedBinDir: filepath.Join(root, "bin"),
+			RunDir:       filepath.Join(root, "run"),
+			LockDir:      lockDir,
+			OpsDir:       opsDir,
+			ClaimsDir:    claimsDir,
+		},
+		GetEUID: func() int { return 0 },
+		Safety: &SafetyContext{
+			CurrentUser:  "root",
+			SudoUser:     "op",
+			OperatorHome: "/Users/op",
+			LookupUser: func(name string) UserAccount {
+				if name == "op" {
+					return UserAccount{Exists: true, Username: "op", UID: 501, GID: 20, HomeDir: "/Users/op"}
+				}
+				return UserAccount{Exists: false, Username: name}
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "non-root") {
+		t.Fatalf("ApplySeatV2 must refuse unmarked non-root seat parent in Stage 0, got %v", err)
+	}
+	for _, untouched := range []string{lockDir, claimsDir, opsDir} {
+		if _, serr := os.Lstat(untouched); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("Stage 0 refusal must not create %s (stat err=%v)", untouched, serr)
+		}
+	}
+
+	// 3. Group-writable seat parent is also refused even when owner matches.
+	effectiveOwnerUID = prevOwner
+	writableParent := filepath.Join(root, "writable-parent")
+	if err := os.MkdirAll(writableParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(writableParent, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateExistingRootDirCustody("seat.home parent", writableParent, false); err == nil || !strings.Contains(err.Error(), "unsafe group-writable") {
+		t.Fatalf("expected group-writable seat parent refusal, got %v", err)
+	}
+
+	// Positive control: clean 0755 parent passes custody check.
+	cleanParent := filepath.Join(root, "clean-parent")
+	if err := os.MkdirAll(cleanParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateExistingRootDirCustody("seat.home parent", cleanParent, false); err != nil {
+		t.Fatalf("expected clean parent to pass custody check, got %v", err)
+	}
+}
+
+func TestGate2Dir213_R4_P0_2_ForeignRunDirOverrideRefusedInStage0(t *testing.T) {
+	root := nativeTemp(t)
+	basePol := ResolvedSeatPolicy{
+		Config: SeatConfig{
+			Version: SeatConfigSchemaVersionV2,
+			Seat:    "alpha",
+			User:    "hw-alpha",
+			Home:    "/opt/curator/seats/alpha",
+		},
+		ReservedProxyDir: "/opt/curator/run/alpha/proxy",
+		Runtime: SeatRuntimeConfig{
+			Execution:      "alpha-lead",
+			Workspace:      "/opt/curator/seats/alpha/ws",
+			Socket:         "/opt/curator/run/alpha/sanctuary/host.sock",
+			ProxyReadyFile: "/opt/curator/run/alpha/proxy/proxy-ready.json",
+		},
+		ResolvedHostSocket:    "/opt/curator/run/alpha/sanctuary/host.sock",
+		ResolvedSanctuaryHome: "/opt/curator/seats/alpha/.curator/host",
+		Dirs: EffectiveDirs{
+			RegistryDir:  filepath.Join(root, "etc/seats"),
+			SandboxDir:   filepath.Join(root, "etc/sandbox"),
+			SharedBinDir: filepath.Join(root, "bin"),
+			RunDir:       "/opt/curator/run",
+			LockDir:      filepath.Join(root, "etc/.locks"),
+			OpsDir:       filepath.Join(root, "etc/.ops"),
+			ClaimsDir:    filepath.Join(root, "etc/claims"),
+		},
+	}
+
+	// Positive control: exact shared /opt/curator/run passes.
+	if err := validateAllRootDestinations(basePol, OperatorIdentity{UID: 501, HomeDir: "/Users/op"}, []string{root, "/opt/curator", "/opt/haligward"}); err != nil {
+		t.Fatalf("expected valid shared /opt/curator/run to pass Stage 0, got %v", err)
+	}
+
+	// Negative: foreign seat runtime dirs under /opt/{curator,haligward}/run or voxloom MUST fail Stage 0!
+	for _, badRunDir := range []string{
+		"/opt/curator/run/beta",
+		"/opt/haligward/run/beta",
+		"/opt/curator/run/alpha",
+		"/opt/curator/voxloom/beta",
+	} {
+		pol := basePol
+		pol.Dirs.RunDir = badRunDir
+		if err := validateAllRootDestinations(pol, OperatorIdentity{UID: 501, HomeDir: "/Users/op"}, []string{root, "/opt/curator", "/opt/haligward"}); err == nil {
+			t.Fatalf("validateAllRootDestinations unexpectedly admitted RunDir=%q", badRunDir)
+		}
+	}
+}
+
+func TestGate2Dir213_R4_P0_3_PinnedInventoryDirFDRejectsUntrustedSymlinkAndSubstitution(t *testing.T) {
+	root := nativeTemp(t)
+	home := filepath.Join(root, "seat-p03")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := ToolingMaterializationPlan{
+		Files: []PlannedManagedFile{{
+			RelPath: "AGENTS.md",
+			Content: []byte("# Managed\n"),
+			SHA256:  strings.TrimPrefix(seatproxy.BytesSHA256([]byte("# Managed\n")), "sha256:"),
+			Mode:    0o644,
+		}},
+	}
+
+	// 1. Symlinked .curator-managed directory MUST fail closed.
+	decoyDir := filepath.Join(root, "decoy-inv")
+	_ = os.MkdirAll(decoyDir, 0o755)
+	invLink := filepath.Join(home, managedInventoryRelDir)
+	if err := os.Symlink(decoyDir, invLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyToolingPlan(home, 0, 0, plan, false); err == nil {
+		t.Fatalf("ApplyToolingPlan must refuse symlinked %s", managedInventoryRelDir)
+	}
+	_ = os.Remove(invLink)
+
+	// 2. Group-writable .curator-managed directory MUST fail closed without silently chmod-ing.
+	if err := os.MkdirAll(invLink, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(invLink, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyToolingPlan(home, 0, 0, plan, false); err == nil || !strings.Contains(err.Error(), "unsafe writable mode") {
+		t.Fatalf("ApplyToolingPlan must refuse group-writable %s, got %v", managedInventoryRelDir, err)
+	}
+	_ = os.Chmod(invLink, 0o755)
+
+	// 3. Untrusted non-root owner on .curator-managed MUST fail closed.
+	normInv := normalizeTestPath(invLink)
+	prevOwner := effectiveOwnerUID
+	t.Cleanup(func() { effectiveOwnerUID = prevOwner })
+	effectiveOwnerUID = func(path string, st syscall.Stat_t) uint32 {
+		if normalizeTestPath(path) == normInv {
+			return 502
+		}
+		return st.Uid
+	}
+	if _, err := ApplyToolingPlan(home, 0, 0, plan, true); err == nil || !strings.Contains(err.Error(), "must be root-owned") {
+		t.Fatalf("ApplyToolingPlan must refuse untrusted non-root %s, got %v", managedInventoryRelDir, err)
+	}
+	effectiveOwnerUID = prevOwner
+
+	// 4. Directory substitution before cleanup is caught by removePinnedEmptyDirAt (Dev/Ino check).
+	homeFD, err := openPinnedSeatHomeFD(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(homeFD)
+	legDir := filepath.Join(home, legacyManagedInventoryRelDir)
+	_ = os.MkdirAll(legDir, 0o755)
+	legFD, legStat, exists, err := openExistingTrustedInventoryDirFD(homeFD, home, legacyManagedInventoryRelDir, false)
+	if err != nil || !exists {
+		t.Fatalf("openExistingTrustedInventoryDirFD failed: exists=%v err=%v", exists, err)
+	}
+	defer syscall.Close(legFD)
+	// Simulate attacker swapping .haligward-managed with a different empty directory.
+	_ = os.Rename(legDir, filepath.Join(home, "moved-away"))
+	_ = os.Mkdir(legDir, 0o755)
+	if err := removePinnedEmptyDirAt(homeFD, legacyManagedInventoryRelDir, legStat); err == nil || !strings.Contains(err.Error(), "substituted") {
+		t.Fatalf("removePinnedEmptyDirAt must detect substituted directory, got %v", err)
+	}
+	if _, serr := os.Stat(legDir); serr != nil {
+		t.Fatalf("substituted directory should not have been unlinked: %v", serr)
+	}
+}
+
+func TestGate2Dir213_R4_P0_4_ZshenvSymlinkHardlinkFifoAndPredictableTmpRefused(t *testing.T) {
+	root := nativeTemp(t)
+	secretFile := filepath.Join(root, "root-secret.txt")
+	if err := os.WriteFile(secretFile, []byte("TOP_SECRET_VALUE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlinked .zshenv MUST be refused by ALL 4 managed .zshenv writers (zero secret disclosure!).
+	homeSym := filepath.Join(root, "seat-sym")
+	_ = os.MkdirAll(homeSym, 0o700)
+	symZshenv := filepath.Join(homeSym, ".zshenv")
+	if err := os.Symlink(secretFile, symZshenv); err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertZeroSecretZshenv(symZshenv, "/opt/curator/run/alpha/sign.sock", "", ""); err == nil {
+		t.Fatalf("upsertZeroSecretZshenv followed symlink .zshenv")
+	}
+	if err := RemoveZeroSecretZshenv(homeSym, 0, 0, false); err == nil {
+		t.Fatalf("RemoveZeroSecretZshenv followed symlink .zshenv")
+	}
+	if _, err := UpsertSeatZshenv(homeSym); err == nil {
+		t.Fatalf("UpsertSeatZshenv followed symlink .zshenv")
+	}
+	if _, err := UpsertSeatZshenvEnv(homeSym, map[string]string{"FOO": "bar"}, 0, 0, false); err == nil {
+		t.Fatalf("UpsertSeatZshenvEnv followed symlink .zshenv")
+	}
+	info, err := os.Lstat(symZshenv)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink .zshenv should remain untouched after refusal, info=%v err=%v", info, err)
+	}
+
+	// 2. Hardlinked .zshenv (Nlink == 2) MUST be refused.
+	homeHard := filepath.Join(root, "seat-hard")
+	_ = os.MkdirAll(homeHard, 0o700)
+	if err := os.Link(secretFile, filepath.Join(homeHard, ".zshenv")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertSeatZshenv(homeHard); err == nil || !strings.Contains(err.Error(), "hard-linked") {
+		t.Fatalf("UpsertSeatZshenv must refuse hard-linked .zshenv, got %v", err)
+	}
+
+	// 3. FIFO at .zshenv MUST fail immediately without blocking (O_NONBLOCK + S_IFREG check).
+	homeFIFO := filepath.Join(root, "seat-fifo")
+	_ = os.MkdirAll(homeFIFO, 0o700)
+	fifoPath := filepath.Join(homeFIFO, ".zshenv")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertZeroSecretZshenv(fifoPath, "/opt/curator/run/alpha/sign.sock", "", ""); err == nil || !strings.Contains(err.Error(), "non-regular") {
+		t.Fatalf("upsertZeroSecretZshenv must refuse FIFO .zshenv without blocking, got %v", err)
+	}
+
+	// 4. Oversized .zshenv (> 256 KiB) MUST fail closed.
+	homeBig := filepath.Join(root, "seat-big")
+	_ = os.MkdirAll(homeBig, 0o700)
+	_ = os.WriteFile(filepath.Join(homeBig, ".zshenv"), bytes.Repeat([]byte("a"), maxSeatZshenvBytes+16), 0o644)
+	if _, err := UpsertSeatZshenv(homeBig); err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+		t.Fatalf("UpsertSeatZshenv must refuse oversized .zshenv, got %v", err)
+	}
+
+	// 5. Pre-planted symlink at predictable .zshenv.tmp MUST NOT be touched by UpsertSeatZshenv!
+	homeTmp := filepath.Join(root, "seat-tmp")
+	_ = os.MkdirAll(homeTmp, 0o700)
+	victim := filepath.Join(root, "victim.txt")
+	_ = os.WriteFile(victim, []byte("untouched\n"), 0o600)
+	if err := os.Symlink(victim, filepath.Join(homeTmp, ".zshenv.tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertSeatZshenv(homeTmp); err != nil {
+		t.Fatalf("UpsertSeatZshenv failed with pre-planted .zshenv.tmp symlink: %v", err)
+	}
+	gotVictim, _ := os.ReadFile(victim)
+	if string(gotVictim) != "untouched\n" {
+		t.Fatalf("UpsertSeatZshenv clobbered symlink target via predictable .zshenv.tmp: %q", string(gotVictim))
+	}
+	gotZshenv, err := os.ReadFile(filepath.Join(homeTmp, ".zshenv"))
+	if err != nil || !strings.Contains(string(gotZshenv), zshenvBeginMarker) {
+		t.Fatalf("UpsertSeatZshenv did not publish managed block cleanly: %v %q", err, string(gotZshenv))
 	}
 }
