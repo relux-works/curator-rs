@@ -14,7 +14,7 @@ use curator_shell::{
     homes::{CATALOG, HomeMaterializeReport, WorkspaceTrustReport, canonicalize_trusted_workspace, check_workspace_trust_plan, harness_env_spec, harness_launch_env, inspect_managed_homes, pre_trust_workspace_with_policy, seat_antigravity_home, sync_antigravity_seat_home},
     launch::{SeatStore, build_launch_compile_request, render_drift_report, render_runtime_guide},
     mcp_native::McpBatchReport,
-    profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity},
+    profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity, validate_codex_vendor_skills_dir},
     providers::ProviderRunner,
 };
 use curator_wire::{
@@ -2557,9 +2557,18 @@ fn is_mcp_ownership_path(home: &Path, p: &Path) -> bool {
     let mut c = rel.components();
     matches!((c.next(), c.next()), (Some(std::path::Component::Normal(a)), Some(std::path::Component::Normal(b))) if a.as_encoded_bytes().eq_ignore_ascii_case(b"mcp-native-v1") && b.as_encoded_bytes().eq_ignore_ascii_case(b"ownership"))
 }
+fn codex_vendor_skills_root(home: &Path, p: &Path) -> Option<PathBuf> {
+    let mut c = p.strip_prefix(home).ok()?.components();
+    match (c.next(), c.next(), c.next(), c.next(), c.next()) {
+        (Some(std::path::Component::Normal(e)), Some(std::path::Component::Normal(prof)), Some(std::path::Component::Normal(h)), Some(std::path::Component::Normal(s)), Some(std::path::Component::Normal(v)))
+            if e == "environments" && h == "codex_cli" && s == "skills" && v == ".system" => Some(home.join(e).join(prof).join(h).join(s).join(v)),
+        _ => None,
+    }
+}
 struct PreviewCopyCtx<'a> { home: &'a Path, links: &'a BTreeSet<PathBuf>, secrets: &'a BTreeSet<PathBuf>, links_folded: &'a BTreeSet<String>, secrets_folded: &'a BTreeSet<String>, link_ids: &'a BTreeSet<FileId>, secret_ids: &'a BTreeSet<FileId> }
 fn preview_copy_tree(ctx: &PreviewCopyCtx<'_>, src: &Path, dst: &Path, depth: u32, b: &mut PreviewBudget) -> Result<()> {
     if depth > 64 { return Err(CoreError::PathDepthExceeded.into()); }
+    if let Some(vr) = codex_vendor_skills_root(ctx.home, src) { shared(validate_codex_vendor_skills_dir(&vr, true))?; return Ok(()); }
     for anc in src.ancestors().skip(1).take_while(|a| in_harness_env(ctx.home, a)) {
         if ctx.links.contains(anc) || ctx.secrets.contains(anc) || is_cred_basename(anc)
             || fold_rel(ctx.home, anc).is_some_and(|f| ctx.links_folded.contains(&f) || ctx.secrets_folded.contains(&f))
@@ -2659,6 +2668,7 @@ fn preview_populate_surfaces(home: &Path, scratch: &Path, name: &str, mask: u32,
         let (rel_env, live_env) = (PathBuf::from(&rel_str), home.join(&rel_str));
         match shared(inspect_managed_entry(&live_env, false, None))?.0 { ManagedEntry::Absent => continue, ManagedEntry::Dir => {} _ => return Err(CoreError::PathEscapeRefused.into()) }
         env_dirs.insert(rel_env.clone());
+        if matches!(h, Harness::CodexCli) { shared(validate_codex_vendor_skills_dir(&live_env.join("skills/.system"), true))?; }
         for e in preview_harness_entries(h) { env_paths.insert(rel_env.join(e)); }
         let marker = live_env.join(".agent-environment.json");
         if matches!(shared(inspect_managed_entry(&marker, false, None))?.0, ManagedEntry::File) {

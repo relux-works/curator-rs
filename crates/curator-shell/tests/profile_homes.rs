@@ -2506,3 +2506,51 @@ fn transitive_context_startup_verification_enforces_floor_and_persists_max() -> 
     }
     Ok(())
 }
+
+// Claim (BUG-045 / SPEC-006): Codex vendor-owned `skills/.system` is tolerated ONLY for `codex_cli`
+// top-level real dirs with zero symlinks/hardlinks; tampering & non-Codex paths fail closed.
+#[test]
+fn codex_vendor_system_skills_namespace_ownership_and_fail_closed() -> Result {
+    use curator_core::{HARNESS_ALL_MASK, Harness};
+    use curator_shell::profiles::validate_codex_vendor_skills_dir;
+    let f = Fixture::new()?;
+    let mut req = f.request()?; req.enabled_mask = HARNESS_ALL_MASK;
+    f.manager().install_profile(req)?;
+    let is_clean = || -> Result<bool> { Ok(f.manager().profile_status("starter")?.homes.homes.iter().all(|h| h.drift.is_empty())) };
+    assert!(is_clean()? && curator_wire::ident::ProfileId::parse(".system").is_err());
+    let (skills, sys) = (f.home.join("environments/starter/codex_cli/skills"), f.home.join("environments/starter/codex_cli/skills/.system"));
+    write(&sys, ".codex-system-skills.marker", "1c4a52356a7ca1c0\n")?;
+    write(&sys, "skill-creator/SKILL.md", "---\nname: skill-creator\n---\n")?;
+    assert!(is_clean()?);
+    f.manager().sync_profile("starter", f.config()?)?;
+    assert!(sys.join(".codex-system-skills.marker").exists() && is_clean()?);
+    let helper = skills.join("helper/SKILL.md"); let orig = fs::read(&helper)?;
+    fs::write(&helper, "tampered\n")?; assert!(!is_clean()?);
+    fs::write(&helper, &orig)?; assert!(is_clean()?);
+    fs::remove_dir_all(skills.join("helper"))?; assert!(!is_clean()?);
+    f.manager().sync_profile("starter", f.config()?)?; assert!(sys.join(".codex-system-skills.marker").exists() && is_clean()?);
+    for (p, is_dir) in [(skills.join(".other/SKILL.md"), false), (skills.join(".evil"), true), (skills.join("stray.txt"), false), (skills.join("helper/.system/x"), false)] {
+        if is_dir { fs::create_dir_all(&p)?; } else { write(&skills, p.strip_prefix(&skills)?.to_str().unwrap_or_default(), "x")?; }
+        assert!(!is_clean()?, "expected drift for {}", p.display());
+        if p.is_dir() { fs::remove_dir_all(&p)?; } else { let _ = fs::remove_file(&p); if let Some(par) = p.parent().filter(|q| *q != skills && *q != skills.join("helper")) { let _ = fs::remove_dir_all(par); } }
+    }
+    for h in [Harness::Antigravity, Harness::ClaudeCode, Harness::KimiCode] {
+        let h_sys = f.home.join("environments/starter").join(h.canonical()).join(curator_shell::homes::harness_env_spec(h).skills_path).join(".system");
+        fs::create_dir_all(&h_sys)?; assert!(!is_clean()?, "non-codex {} must fail on .system", h.canonical()); fs::remove_dir_all(&h_sys)?;
+    }
+    let ext = f._temp.path().join("outside.txt"); fs::write(&ext, "x")?;
+    std::os::unix::fs::symlink(&ext, sys.join("escape"))?; assert!(!is_clean()? && f.manager().sync_profile("starter", f.config()?).is_err());
+    fs::remove_file(sys.join("escape"))?;
+    fs::hard_link(&ext, sys.join("hard"))?; assert!(!is_clean()? && validate_codex_vendor_skills_dir(&sys, true).is_err());
+    fs::remove_file(sys.join("hard"))?; fs::remove_dir_all(&sys)?; fs::write(&sys, "not-a-dir")?;
+    assert!(!is_clean()? && validate_codex_vendor_skills_dir(&sys, true).is_err());
+    fs::remove_file(&sys)?; std::os::unix::fs::symlink(f._temp.path().join("dangling"), &sys)?;
+    assert!(!is_clean()? && matches!(validate_codex_vendor_skills_dir(&sys, true), Err(ProfileError::Core(curator_core::CoreError::PathEscapeRefused))) && f.manager().sync_profile("starter", f.config()?).is_err());
+    fs::remove_file(&sys)?;
+    // Depth > 64 inside `.system` fails closed (`PathDepthExceeded`), and marker-only `.evil` fails `inspect_managed_homes`.
+    let mut deep = sys.clone(); for i in 0..66 { deep.push(format!("d{i}")); }
+    fs::create_dir_all(&deep)?; assert!(matches!(validate_codex_vendor_skills_dir(&sys, true), Err(ProfileError::Core(curator_core::CoreError::PathDepthExceeded))));
+    fs::remove_dir_all(&sys)?; fs::create_dir_all(skills.join(".evil"))?;
+    assert!(homes::inspect_managed_homes(&f.home.join("environments/starter"), curator_core::HARNESS_CODEX_CLI_BIT)?.homes[0].drift.iter().any(|d| d.contains("unexpected entries")));
+    Ok(())
+}

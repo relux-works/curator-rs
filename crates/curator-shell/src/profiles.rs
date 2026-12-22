@@ -325,17 +325,24 @@ pub fn read_managed_file_checked(path: &Path, max_bytes: u64, skip_ids: &BTreeSe
     if bytes.len() as u64 > max_bytes { return Err(CoreError::ClosureBudgetExceeded.into()); }
     Ok(ManagedFileRead::Bytes { raw: bytes, mode, id })
 }
+fn open_dir_nofollow(dir: &impl std::os::fd::AsFd, dir_raw: std::os::fd::RawFd, name: &std::ffi::OsStr, allow_absent: bool) -> Result<Option<std::os::fd::OwnedFd>, ProfileError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    match openat(dir, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty()) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(rustix::io::Errno::NOENT) if allow_absent => Ok(None),
+        Err(rustix::io::Errno::LOOP) => Err(CoreError::PathEscapeRefused.into()),
+        Err(rustix::io::Errno::NOTDIR) if nix::sys::stat::fstatat(Some(dir_raw), Path::new(name), nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).is_ok_and(|m| m.st_mode & nix::libc::S_IFMT == nix::libc::S_IFLNK) => Err(CoreError::PathEscapeRefused.into()),
+        Err(rustix::io::Errno::NOTDIR) => Err(ProfileError::Invalid("expected directory")),
+        Err(e) => Err(e.into()),
+    }
+}
 pub fn read_managed_dir_names(path: &Path, max_entries: usize, skip_ids: &BTreeSet<FileId>) -> Result<Option<Vec<std::ffi::OsString>>, ProfileError> {
-    use rustix::fs::{Mode, OFlags, openat}; use std::os::unix::ffi::OsStringExt;
+    use std::os::{fd::AsRawFd, unix::ffi::OsStringExt};
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let Some(pdir) = directory_stop(parent, false, Some(skip_ids))? else { return Ok(None); };
     let name = path.file_name().ok_or(ProfileError::Invalid("dir name"))?;
-    let fd = match openat(&pdir.0, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty()) {
-        Ok(fd) => fd, Err(rustix::io::Errno::LOOP) => return Err(CoreError::PathEscapeRefused.into()),
-        Err(rustix::io::Errno::NOTDIR) if nix::sys::stat::fstatat(Some(pdir.raw()), Path::new(name), nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).is_ok_and(|m| m.st_mode & nix::libc::S_IFMT == nix::libc::S_IFLNK) => return Err(CoreError::PathEscapeRefused.into()),
-        Err(e) => return Err(e.into()),
-    };
-    let meta = nix::sys::stat::fstat(std::os::fd::AsRawFd::as_raw_fd(&fd))?;
+    let Some(fd) = open_dir_nofollow(&pdir.0, pdir.raw(), name, false)? else { return Ok(None); };
+    let meta = nix::sys::stat::fstat(fd.as_raw_fd())?;
     if meta.st_uid != nix::unistd::Uid::effective().as_raw() { return Err(CoreError::PathEscapeRefused.into()); }
     if skip_ids.contains(&(meta.st_dev as u64, meta.st_ino)) { return Ok(None); }
     let mut names = Vec::new();
@@ -344,6 +351,39 @@ pub fn read_managed_dir_names(path: &Path, max_entries: usize, skip_ids: &BTreeS
         if raw != b"." && raw != b".." { if names.len() >= max_entries { return Err(CoreError::ClosureBudgetExceeded.into()); } names.push(std::ffi::OsString::from_vec(raw)); }
     }
     names.sort(); Ok(Some(names))
+}
+/// Strictly validate `$CODEX_HOME/skills/.system` on a pinned `openat(..., O_NOFOLLOW)` chain.
+pub fn validate_codex_vendor_skills_dir(path: &Path, allow_absent: bool) -> Result<(), ProfileError> {
+    use nix::{fcntl::AtFlags, sys::stat::{fstat, fstatat}, unistd::Uid};
+    use std::os::{fd::AsRawFd, unix::ffi::{OsStrExt, OsStringExt}};
+    fn walk(fd: std::os::fd::OwnedFd, uid: u32, entries: &mut usize, depth: u32) -> Result<(), ProfileError> {
+        if depth > 64 { return Err(CoreError::PathDepthExceeded.into()); }
+        let meta = fstat(fd.as_raw_fd())?;
+        if meta.st_mode & nix::libc::S_IFMT != nix::libc::S_IFDIR || meta.st_uid != uid { return Err(CoreError::PathEscapeRefused.into()); }
+        let (dir_fd, mut subdirs) = (fd.try_clone()?, Vec::new());
+        let dir_raw = dir_fd.as_raw_fd();
+        for item in nix::dir::Dir::from(fd)?.iter() {
+            let raw = item?.file_name().to_bytes().to_vec();
+            if raw == b"." || raw == b".." { continue; }
+            if raw.contains(&b'/') || raw.contains(&b'\\') || raw.contains(&0) { return Err(CoreError::PathInvalidComponent.into()); }
+            *entries += 1; if *entries > 16_384 { return Err(CoreError::ClosureBudgetExceeded.into()); }
+            let m = fstatat(Some(dir_raw), Path::new(<std::ffi::OsStr as OsStrExt>::from_bytes(&raw)), AtFlags::AT_SYMLINK_NOFOLLOW)?;
+            if m.st_uid != uid { return Err(CoreError::PathEscapeRefused.into()); }
+            match m.st_mode & nix::libc::S_IFMT {
+                nix::libc::S_IFLNK => return Err(CoreError::PathEscapeRefused.into()),
+                nix::libc::S_IFREG if m.st_nlink != 1 => return Err(CoreError::PathEscapeRefused.into()),
+                nix::libc::S_IFREG => {}
+                nix::libc::S_IFDIR => subdirs.push(std::ffi::OsString::from_vec(raw)),
+                _ => return Err(ProfileError::Invalid("special file refused")),
+            }
+        }
+        for sub in subdirs { if let Some(child) = open_dir_nofollow(&dir_fd, dir_raw, sub.as_os_str(), false)? { walk(child, uid, entries, depth + 1)?; } }
+        Ok(())
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let pdir = match directory(parent, false) { Ok(d) => d, Err(ProfileError::Io(e)) if allow_absent && e.kind() == std::io::ErrorKind::NotFound => return Ok(()), Err(e) => return Err(e) };
+    let Some(fd) = open_dir_nofollow(&pdir.0, pdir.raw(), path.file_name().ok_or(ProfileError::Invalid("vendor skills dir"))?, allow_absent)? else { return Ok(()); };
+    walk(fd, Uid::effective().as_raw(), &mut 0, 0)
 }
 pub struct ResolvedInstallSource { pub name: String, repo: PathBuf, commit: String, proof: Option<VerifiedObjectProof>, source: String, source_id: String, ref_spec: String, directory: String, policy_key: String }
 fn install_policy_key(config: &MachineConfig, source: &SourceId) -> Result<String, ProfileError> {
@@ -2630,10 +2670,11 @@ impl ProfileManager {
                     _ => false,
                 };
                 if !context_matches { inspection.drift.push("root-context: differs from installed lock and store".into()); }
-                let skills_match = match homes::read_surface_tree(&home.join(skills_path)) {
-                    Ok(files) => &files == expected_skills,
-                    Err(ProfileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound && expected_skills.is_empty() => true,
-                    Err(_) => false,
+                let sroot = home.join(skills_path);
+                let skills_match = match inspect_managed_entry(&sroot, false, None) {
+                    Ok((ManagedEntry::Absent, _)) => expected_skills.is_empty(),
+                    Ok((ManagedEntry::Dir, _)) => homes::read_skills_surface_tree_with_dirs(h, &sroot).is_ok_and(|t| &t.files == expected_skills && t.dirs == homes::expected_skill_dirs(expected_skills)),
+                    _ => false,
                 };
                 if !skills_match { inspection.drift.push("skills: differ from installed lock and store".into()); }
             }

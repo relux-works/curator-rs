@@ -2356,3 +2356,38 @@ fn up_fresh_refuses_legacy_session_root_without_mutation() -> Result {
     assert_eq!(f.ok(&["seat", "list"])?.pointer("/seats/0/seat"), Some(&json!("alpha")));
     Ok(())
 }
+
+// Claim (BUG-045): Real Codex `skills/.system` survives status/resolve/run/up/dry-run-sync/sync/restart
+// without budget blowup, while symlink/.evil/tamper fail closed across CLI entry points.
+#[test]
+fn codex_system_skills_cli_lifecycle_resolve_run_up_dry_run_sync() -> Result {
+    let f = Fixture::new()?; f.signed(&["codex_cli"])?; f.providers()?; f.install()?;
+    let ws = f.root.join("ws"); fs::create_dir(&ws)?;
+    curator_shell::launch::SeatStore::new(f.state().join("host")).write_launch(&curator_wire::providers_wire::LaunchSpec::parse(
+        &serde_json::to_vec(&json!({"version":"launch-spec/v1","seat":"desk","harness":"codex_cli","environment":"starter","cwd":utf8(&ws)?}))?)?)?;
+    assert_eq!(f.ok(&["profile", "status", "starter", "--check"])?.get("ok"), Some(&json!(true)));
+    let skills = f.state().join("environments/starter/codex_cli/skills"); let sys = skills.join(".system");
+    fs::create_dir_all(sys.join("skill-creator"))?;
+    fs::write(sys.join(".codex-system-skills.marker"), "1c4a52356a7ca1c0\n")?;
+    fs::write(sys.join("skill-creator/SKILL.md"), "---\nname: skill-creator\n---\n")?;
+    fs::File::create(sys.join("large.bin"))?.set_len(70 * 1024 * 1024)?;
+    for cmd in [&["profile", "status", "starter", "--check"][..], &["env", "resolve", "--profile", "starter", "--harness", "codex_cli"][..], &["--dry-run", "run", "codex", "--profile", "starter"][..], &["--dry-run", "up", "desk"][..], &["--dry-run", "profile", "sync", "starter", "--resolve"][..], &["profile", "sync", "starter", "--resolve"][..], &["profile", "status", "starter", "--check"][..], &["env", "resolve", "--profile", "starter", "--harness", "codex_cli"][..], &["--dry-run", "up", "desk"][..]] {
+        assert!(f.ok(cmd)?.get("ok").is_none_or(|b| b == &json!(true)), "cmd failed: {cmd:?}");
+    }
+    assert_eq!(fs::read_to_string(sys.join(".codex-system-skills.marker"))?, "1c4a52356a7ca1c0\n");
+    assert_eq!(fs::read_to_string(sys.join("skill-creator/SKILL.md"))?, "---\nname: skill-creator\n---\n");
+    assert_eq!(fs::metadata(sys.join("large.bin"))?.len(), 70 * 1024 * 1024);
+    symlink(f.root.join("absent"), sys.join("escape"))?;
+    let st = f.run(&["profile", "status", "starter", "--check"])?;
+    assert_eq!(st.status.code(), Some(1)); assert!(String::from_utf8_lossy(&st.stdout).contains("skills: differ"));
+    f.refused(&["env", "resolve", "--profile", "starter", "--harness", "codex_cli"], "evidence_unavailable")?;
+    f.refused(&["--dry-run", "up", "desk"], "evidence_unavailable")?;
+    f.refused(&["--dry-run", "profile", "sync", "starter", "--resolve"], "path_escape_refused")?;
+    fs::remove_file(sys.join("escape"))?;
+    let sk = skills.join("helper/SKILL.md"); let orig = fs::read(&sk)?;
+    fs::write(&sk, "tampered\n")?; assert_eq!(f.run(&["profile", "status", "starter", "--check"])?.status.code(), Some(1));
+    fs::write(&sk, &orig)?; fs::create_dir_all(skills.join(".evil"))?; fs::write(skills.join(".evil/SKILL.md"), "rogue\n")?;
+    assert_eq!(f.run(&["profile", "status", "starter", "--check"])?.status.code(), Some(1));
+    f.refused(&["env", "resolve", "--profile", "starter", "--harness", "codex_cli"], "evidence_unavailable")?;
+    Ok(())
+}
