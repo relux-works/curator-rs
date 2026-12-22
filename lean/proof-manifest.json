@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "project": "curator-rs",
-  "axiloom_project_slug": "haligward",
+  "axiloom_project_slug": "curator",
   "core_crate": "crates/curator-core",
   "aeneas_lean": "lean/CuratorCore/CuratorCore.lean",
   "proofs_lean": "lean/CuratorCore/Proofs.lean",

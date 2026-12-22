@@ -1,14 +1,18 @@
 package seatprobe
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -346,15 +350,55 @@ type SecretFinding struct {
 	Kind    string `json:"kind"`
 }
 
+const (
+	secretScanDirectMaxBytes = 512 * 1024
+	secretScanChunkBytes     = 64 * 1024
+	secretScanOverlapBytes   = 4 * 1024
+)
+
 // ScanSeatForSecrets walks seatHome and reports any private key material or
 // real upstream access tokens. Dummy HWPROXY / hwproxy_dummy_* macros and
-// read-only *.pub files are permitted.
+// read-only *.pub files are permitted. Read/stat errors other than transient
+// ENOENT fail closed so callers never report a clean scan on incomplete coverage.
 func ScanSeatForSecrets(seatHome string) ([]SecretFinding, error) {
 	root := filepath.Clean(seatHome)
+	rootInfo, lerr := os.Lstat(root)
+	if lerr != nil {
+		return nil, lerr
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("seat home %q must not be a symlink", root)
+	}
+	if !rootInfo.IsDir() {
+		return nil, fmt.Errorf("seat home %q is not a directory", root)
+	}
+	// Bind traversal and file reads to one validated kernel directory descriptor (os.OpenRoot)
+	// and verify inode identity against os.Lstat so a root swap to a symlink fails closed.
+	rootHandle, oerr := os.OpenRoot(root)
+	if oerr != nil {
+		return nil, oerr
+	}
+	defer rootHandle.Close()
+	fdInfo, serr := rootHandle.Lstat(".")
+	if serr != nil {
+		return nil, serr
+	}
+	if !os.SameFile(rootInfo, fdInfo) || !fdInfo.IsDir() || fdInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("seat home %q identity changed during open", root)
+	}
 	var findings []SecretFinding
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+	err := fs.WalkDir(rootHandle.FS(), ".", func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
+			if p != "." && errors.Is(werr, os.ErrNotExist) {
+				return nil
+			}
 			return werr
+		}
+		if p == "." {
+			if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("seat home %q is not a directory", root)
+			}
+			return nil
 		}
 		if d.IsDir() {
 			name := d.Name()
@@ -366,21 +410,535 @@ func ScanSeatForSecrets(seatHome string) ([]SecretFinding, error) {
 		if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
 			return nil
 		}
-		info, ierr := d.Info()
-		if ierr != nil || info.Size() == 0 || info.Size() > 512*1024 {
+		f, ferr := rootHandle.Open(p)
+		if ferr != nil {
+			if errors.Is(ferr, os.ErrNotExist) {
+				return nil
+			}
+			return ferr
+		}
+		defer f.Close()
+		info, ierr := f.Stat()
+		if ierr != nil {
+			return ierr
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
 			return nil
 		}
-		raw, rerr := os.ReadFile(p)
-		if rerr != nil {
-			return nil
+		var detected []string
+		if info.Size() <= secretScanDirectMaxBytes {
+			raw, rerr := io.ReadAll(io.LimitReader(f, secretScanDirectMaxBytes+1))
+			if rerr != nil {
+				return rerr
+			}
+			if int64(len(raw)) > secretScanDirectMaxBytes {
+				if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+					return seekErr
+				}
+				var lserr error
+				detected, lserr = scanLargeFileForSecrets(f)
+				if lserr != nil {
+					return lserr
+				}
+			} else {
+				detected = detectRealSecrets(raw)
+			}
+		} else {
+			var lserr error
+			detected, lserr = scanLargeFileForSecrets(f)
+			if lserr != nil {
+				return lserr
+			}
 		}
-		rel, _ := filepath.Rel(root, p)
-		for _, kind := range detectRealSecrets(raw) {
-			findings = append(findings, SecretFinding{RelPath: filepath.ToSlash(rel), Kind: kind})
+		for _, kind := range detected {
+			findings = append(findings, SecretFinding{RelPath: filepath.ToSlash(p), Kind: kind})
 		}
 		return nil
 	})
 	return findings, err
+}
+
+type byteRange struct {
+	start int64
+	end   int64
+}
+
+const (
+	maxRetainedJSONRanges = 65536
+	maxStreamingJWTBytes  = 64 * 1024
+	maxJSONScalarBytes    = 4 * 1024 * 1024
+)
+
+const maxJSONContainerDepth = 1024
+
+var (
+	errJSONScalarBudgetExceeded = errors.New("json scalar exceeded scanner budget")
+	errJSONDepthBudgetExceeded  = errors.New("json container depth exceeded scanner budget")
+)
+
+func isJSONValueStarter(b byte) bool {
+	return b == '{' || b == '[' || b == '"' || b == '-' || (b >= '0' && b <= '9')
+}
+
+type jsonScalarCapReader struct {
+	r        io.Reader
+	maxBytes int
+	inStr    bool
+	escaped  bool
+	tokBytes int
+	err      error
+}
+
+func (c *jsonScalarCapReader) Read(p []byte) (int, error) {
+	if c.err != nil {
+		return 0, c.err
+	}
+	n, err := c.r.Read(p)
+	for i := 0; i < n; i++ {
+		b := p[i]
+		if !c.inStr {
+			if b == '"' {
+				c.inStr = true
+				c.escaped = false
+				c.tokBytes = 0
+				continue
+			}
+			if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '{' || b == '}' || b == '[' || b == ']' || b == ':' || b == ',' {
+				c.tokBytes = 0
+				continue
+			}
+			c.tokBytes++
+			if c.tokBytes > c.maxBytes {
+				c.err = errJSONScalarBudgetExceeded
+				return i, c.err
+			}
+			continue
+		}
+		if c.escaped {
+			c.escaped = false
+			c.tokBytes++
+		} else if b == '\\' {
+			c.escaped = true
+			c.tokBytes++
+		} else if b == '"' {
+			c.inStr = false
+			c.tokBytes = 0
+		} else {
+			c.tokBytes++
+		}
+		if c.tokBytes > c.maxBytes {
+			c.err = errJSONScalarBudgetExceeded
+			return i, c.err
+		}
+	}
+	if err != nil && err != io.EOF && c.err == nil {
+		c.err = err
+	}
+	return n, err
+}
+
+func maskByteRanges(buf []byte, bufStart int64, ranges []byteRange) []byte {
+	if len(buf) == 0 || len(ranges) == 0 {
+		return buf
+	}
+	bufEnd := bufStart + int64(len(buf))
+	startIdx := sort.Search(len(ranges), func(i int) bool { return ranges[i].end > bufStart })
+	var out []byte
+	for i := startIdx; i < len(ranges); i++ {
+		r := ranges[i]
+		if r.start >= bufEnd {
+			break
+		}
+		if out == nil {
+			out = append([]byte(nil), buf...)
+		}
+		lo := r.start - bufStart
+		if lo < 0 {
+			lo = 0
+		}
+		hi := r.end - bufStart
+		if hi > int64(len(out)) {
+			hi = int64(len(out))
+		}
+		for j := lo; j < hi; j++ {
+			if out[j] != '\n' {
+				out[j] = ' '
+			}
+		}
+	}
+	if out == nil {
+		return buf
+	}
+	return out
+}
+
+func scanLargeFileForSecrets(f *os.File) ([]string, error) {
+	var kinds []string
+	seen := make(map[string]bool)
+	add := func(k string) {
+		if !seen[k] {
+			seen[k] = true
+			kinds = append(kinds, k)
+		}
+	}
+
+	// Stream JSON / JSONL documents directly via encoding/json.Decoder with UseNumber()
+	// so arbitrarily large JSON objects or JSONL streams preserve full RFC 8259 semantics
+	// (\u002f, \/, nested JSON, >float64 numbers) without chunk-boundary artifacts.
+	jsonComplete, jsonHasRefresh, jerr := scanJSONStreamForGoogleRefresh(f)
+	if jerr != nil {
+		return nil, jerr
+	}
+	if jsonHasRefresh {
+		add("google_refresh_token")
+	}
+	var validJSONRanges []byteRange
+	if !jsonComplete && !jsonHasRefresh {
+		// Mixed text + JSON logs (e.g. plain-text headers followed by >64 KiB JSON lines):
+		// stream each JSON-starting line independently via untilNewlineReader and record
+		// cleanly decoded JSON byte ranges so raw chunk rescanning never overrides decoded semantics.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		var merr error
+		var mixedHasRefresh bool
+		mixedHasRefresh, validJSONRanges, merr = scanMixedLogJSONForGoogleRefresh(f)
+		if merr != nil {
+			return nil, merr
+		}
+		if mixedHasRefresh {
+			add("google_refresh_token")
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+
+	buf := make([]byte, secretScanChunkBytes)
+	var overlap []byte
+	var pendingLong googleRefreshLongPending
+	var pendingJWT jwtStreamPending
+	firstChunk := true
+	var fileOff int64
+	for {
+		n, rerr := f.Read(buf)
+		atEOF := rerr == io.EOF
+		if rerr != nil && !atEOF {
+			return nil, rerr
+		}
+		chunkStart := fileOff
+		fileOff += int64(n)
+		if pendingLong.active {
+			maskedChunk := maskByteRanges(buf[:n], chunkStart, validJSONRanges)
+			if advanceGoogleRefreshLongPending(&pendingLong, maskedChunk, atEOF) {
+				add("google_refresh_token")
+			}
+		}
+		if pendingJWT.active && advanceJWTStreamPending(&pendingJWT, buf[:n], atEOF) {
+			add("real_jwt_token")
+		}
+		if n > 0 || (atEOF && len(overlap) > 0) {
+			window := make([]byte, len(overlap)+n)
+			copy(window, overlap)
+			copy(window[len(overlap):], buf[:n])
+			winStart := chunkStart - int64(len(overlap))
+			for _, k := range detectRealSecretsChunk(window, false, firstChunk, atEOF, nil, &pendingJWT) {
+				add(k)
+			}
+			if !jsonComplete {
+				googleWin := maskByteRanges(window, winStart, validJSONRanges)
+				if hasGoogleRefreshTokenBytes(googleWin, firstChunk, atEOF, &pendingLong) {
+					add("google_refresh_token")
+				}
+			}
+			firstChunk = false
+			if len(window) > secretScanOverlapBytes {
+				overlap = append(overlap[:0], window[len(window)-secretScanOverlapBytes:]...)
+			} else {
+				overlap = append(overlap[:0], window...)
+			}
+		}
+		if atEOF {
+			break
+		}
+	}
+	return kinds, nil
+}
+
+type errTrackingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errTrackingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && err != io.EOF && e.err == nil {
+		e.err = err
+	}
+	return n, err
+}
+
+type untilNewlineReader struct {
+	br       *bufio.Reader
+	pending  []byte
+	done     bool
+	hitNL    bool
+	consumed int64
+	err      error
+}
+
+func (u *untilNewlineReader) Read(p []byte) (int, error) {
+	for len(u.pending) == 0 {
+		if u.done {
+			return 0, io.EOF
+		}
+		slice, err := u.br.ReadSlice('\n')
+		u.consumed += int64(len(slice))
+		if len(slice) > 0 {
+			if slice[len(slice)-1] == '\n' {
+				u.hitNL = true
+				u.done = true
+				slice = slice[:len(slice)-1]
+			}
+			u.pending = append(u.pending[:0], slice...)
+		}
+		if err == io.EOF {
+			u.done = true
+			if len(u.pending) == 0 {
+				return 0, io.EOF
+			}
+		} else if err != nil && err != bufio.ErrBufferFull {
+			u.err = err
+			u.done = true
+			return 0, err
+		}
+	}
+	n := copy(p, u.pending)
+	u.pending = u.pending[n:]
+	return n, nil
+}
+
+func (u *untilNewlineReader) drainLine() error {
+	if u.err != nil {
+		return u.err
+	}
+	if u.hitNL {
+		return nil
+	}
+	for {
+		slice, err := u.br.ReadSlice('\n')
+		u.consumed += int64(len(slice))
+		if len(slice) > 0 && slice[len(slice)-1] == '\n' {
+			u.hitNL = true
+			return nil
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return err
+		}
+	}
+}
+
+func scanMixedLogJSONForGoogleRefresh(r io.Reader) (bool, []byteRange, error) {
+	br := bufio.NewReaderSize(r, secretScanChunkBytes)
+	var off int64
+	var validRanges []byteRange
+	for {
+		lineStart := off
+		var first byte
+		var hasFirst bool
+		for {
+			b, err := br.ReadByte()
+			if err == io.EOF {
+				return false, validRanges, nil
+			}
+			if err != nil {
+				return false, validRanges, err
+			}
+			off++
+			if b == ' ' || b == '\t' || b == '\r' {
+				continue
+			}
+			if b == '\n' {
+				break
+			}
+			first = b
+			hasFirst = true
+			if uerr := br.UnreadByte(); uerr != nil {
+				return false, validRanges, uerr
+			}
+			off--
+			break
+		}
+		if !hasFirst {
+			continue
+		}
+		lr := &untilNewlineReader{br: br}
+		lineCleanJSON := false
+		if isJSONValueStarter(first) {
+			capR := &jsonScalarCapReader{r: lr, maxBytes: maxJSONScalarBytes}
+			dec := json.NewDecoder(capR)
+			dec.UseNumber()
+			toks := 0
+			depth := 0
+			for {
+				tok, err := dec.Token()
+				if err == io.EOF {
+					lineCleanJSON = lr.err == nil && capR.err == nil && toks > 0 && depth == 0
+					break
+				}
+				if err != nil {
+					if capR.err != nil {
+						return false, validRanges, capR.err
+					}
+					if lr.err != nil {
+						return false, validRanges, lr.err
+					}
+					break
+				}
+				toks++
+				if d, ok := tok.(json.Delim); ok {
+					switch d {
+					case '{', '[':
+						depth++
+						if depth > maxJSONContainerDepth {
+							return false, validRanges, errJSONDepthBudgetExceeded
+						}
+					case '}', ']':
+						depth--
+					}
+					continue
+				}
+				str, ok := tok.(string)
+				if !ok || len(str) < 35 {
+					continue
+				}
+				if checkDecodedJSONStringForGoogleRefresh(str, 0) {
+					return true, validRanges, nil
+				}
+			}
+		}
+		if err := lr.drainLine(); err != nil {
+			return false, validRanges, err
+		}
+		off += lr.consumed
+		if lineCleanJSON {
+			if n := len(validRanges); n > 0 && validRanges[n-1].end == lineStart {
+				validRanges[n-1].end = off
+			} else if n < maxRetainedJSONRanges {
+				validRanges = append(validRanges, byteRange{start: lineStart, end: off})
+			} else {
+				return false, validRanges, fmt.Errorf("mixed log exceeded %d disjoint JSON ranges", maxRetainedJSONRanges)
+			}
+		}
+	}
+}
+
+type googleRefreshLongPending struct {
+	active bool
+	tail   []byte
+}
+
+func advanceGoogleRefreshLongPending(p *googleRefreshLongPending, chunk []byte, atEOF bool) bool {
+	i := 0
+	if len(p.tail) == 0 {
+		for i < len(chunk) && isGoogleRefreshChar(chunk[i]) {
+			i++
+		}
+	}
+	for i < len(chunk) && len(p.tail) < 7 {
+		p.tail = append(p.tail, chunk[i])
+		i++
+	}
+	if len(p.tail) >= 7 || atEOF {
+		matched := isGoogleRefreshTrailingBoundary(string(p.tail), 0, true)
+		p.active = false
+		p.tail = nil
+		return matched
+	}
+	return false
+}
+
+// scanJSONStreamForGoogleRefresh streams one JSON value or a JSONL sequence of JSON
+// container values from r. Returns (complete, found, ioErr): complete is true only when
+// the entire stream consisted of valid JSON containers parsed cleanly to io.EOF.
+func scanJSONStreamForGoogleRefresh(r io.Reader) (bool, bool, error) {
+	er := &errTrackingReader{r: r}
+	br := bufio.NewReaderSize(er, secretScanChunkBytes)
+	// Skip leading JSON whitespace incrementally without any fixed prefix cap.
+	var first byte
+	for {
+		b, err := br.ReadByte()
+		if err == io.EOF {
+			if er.err != nil {
+				return false, false, er.err
+			}
+			return false, false, nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+			continue
+		}
+		first = b
+		if uerr := br.UnreadByte(); uerr != nil {
+			return false, false, uerr
+		}
+		break
+	}
+	if !isJSONValueStarter(first) {
+		return false, false, nil
+	}
+	capR := &jsonScalarCapReader{r: br, maxBytes: maxJSONScalarBytes}
+	dec := json.NewDecoder(capR)
+	dec.UseNumber()
+	found := false
+	toks := 0
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			if capR.err != nil {
+				return false, found, capR.err
+			}
+			if er.err != nil {
+				return false, found, er.err
+			}
+			return toks > 0 && depth == 0, found, nil
+		}
+		if err != nil {
+			if capR.err != nil {
+				return false, found, capR.err
+			}
+			if er.err != nil {
+				return false, found, er.err
+			}
+			return false, found, nil
+		}
+		toks++
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+				if depth > maxJSONContainerDepth {
+					return false, found, errJSONDepthBudgetExceeded
+				}
+			case '}', ']':
+				depth--
+			}
+			continue
+		}
+		str, ok := tok.(string)
+		if !ok || len(str) < 35 || found {
+			continue
+		}
+		if checkDecodedJSONStringForGoogleRefresh(str, 0) {
+			found = true
+		}
+	}
 }
 
 func containsPrivateKeyPEM(raw []byte) bool {
@@ -401,6 +959,10 @@ func containsPrivateKeyPEM(raw []byte) bool {
 }
 
 func detectRealSecrets(raw []byte) []string {
+	return detectRealSecretsChunk(raw, true, true, true, nil, nil)
+}
+
+func detectRealSecretsChunk(raw []byte, checkGoogleRefresh bool, atBOF bool, atEOF bool, pendingLong *googleRefreshLongPending, pendingJWT *jwtStreamPending) []string {
 	var kinds []string
 	add := func(k string) {
 		for _, existing := range kinds {
@@ -431,7 +993,6 @@ func detectRealSecrets(raw []byte) []string {
 		{"sk-ant-oat01-", "provider_oauth_token", "sk-ant-oat01-HWPROXY-"},
 		{"sk-ant-api03-", "provider_api_key", ""},
 		{"ya29.", "google_oauth_token", "ya29.HWPROXY_"},
-		{"1//", "google_refresh_token", "1//HWPROXY_REFRESH_"},
 		{"sk-proj-", "provider_api_key", ""},
 		{"sk-svcacct-", "provider_api_key", ""},
 	} {
@@ -439,11 +1000,245 @@ func detectRealSecrets(raw []byte) []string {
 			add(rule.kind)
 		}
 	}
+	if checkGoogleRefresh && hasGoogleRefreshTokenBytes(raw, atBOF, atEOF, pendingLong) {
+		add("google_refresh_token")
+	}
 	// Check JWTs ("eyJ... . eyJ... . ..."): allow ONLY synthetic hwproxy-dummy-seat JWTs!
-	if hasRealNonDummyJWT(s) {
+	if hasRealNonDummyJWTStream(s, atEOF, pendingJWT) {
 		add("real_jwt_token")
 	}
 	return kinds
+}
+
+const maxJSONSecretDepth = 3
+
+func hasGoogleRefreshTokenBytes(raw []byte, atBOF bool, atEOF bool, pendingLong *googleRefreshLongPending) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if atBOF && atEOF && looksLikeJSONContainer(trimmed) && json.Valid(trimmed) {
+		ok, found := hasGoogleRefreshTokenInJSON(trimmed, 0)
+		if ok {
+			return found
+		}
+		return found || hasGoogleRefreshTokenText(string(raw), true, atBOF, atEOF, pendingLong)
+	}
+	// Handle JSONL or mixed text/JSON lines so escaped solidus (1\/\/) and
+	// trailing escaped slashes (\/) are evaluated with full JSON semantics.
+	if bytes.IndexByte(raw, '\n') >= 0 {
+		lines := bytes.Split(raw, []byte{'\n'})
+		for i, line := range lines {
+			lineAtBOF := atBOF || i > 0
+			lineAtEOF := atEOF || i < len(lines)-1
+			lt := bytes.TrimSpace(line)
+			if len(lt) == 0 {
+				continue
+			}
+			if lineAtBOF && lineAtEOF && looksLikeJSONContainer(lt) && json.Valid(lt) {
+				ok, found := hasGoogleRefreshTokenInJSON(lt, 0)
+				if found {
+					return true
+				}
+				if ok {
+					continue
+				}
+			}
+			var linePending *googleRefreshLongPending
+			if !lineAtEOF {
+				linePending = pendingLong
+			}
+			if hasGoogleRefreshTokenText(string(line), true, lineAtBOF, lineAtEOF, linePending) {
+				return true
+			}
+		}
+		return false
+	}
+	return hasGoogleRefreshTokenText(string(raw), true, atBOF, atEOF, pendingLong)
+}
+
+func looksLikeJSONContainer(b []byte) bool {
+	if len(b) < 2 {
+		return false
+	}
+	return (b[0] == '{' && b[len(b)-1] == '}') ||
+		(b[0] == '[' && b[len(b)-1] == ']') ||
+		(b[0] == '"' && b[len(b)-1] == '"')
+}
+
+func checkDecodedJSONStringForGoogleRefresh(str string, depth int) bool {
+	if depth < maxJSONSecretDepth {
+		tb := bytes.TrimSpace([]byte(str))
+		if looksLikeJSONContainer(tb) && json.Valid(tb) {
+			ok, found := hasGoogleRefreshTokenInJSON(tb, depth+1)
+			if found {
+				return true
+			}
+			if ok {
+				return false
+			}
+		}
+	}
+	// Decoded JSON strings already resolved JSON escapes (\n, \/, \u002f); do not
+	// re-interpret literal backslashes (e.g. "C:\\n1//..." -> `C:\n1//...`).
+	return hasGoogleRefreshTokenText(str, false, true, true, nil)
+}
+
+// hasGoogleRefreshTokenInJSON decodes all string tokens using UseNumber() so valid JSON
+// numbers outside float64 range (e.g. 1e400) never abort inspection early.
+// Returns (completedCleanly, found).
+func hasGoogleRefreshTokenInJSON(raw []byte, depth int) (bool, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return true, false
+		}
+		if err != nil {
+			return false, false
+		}
+		str, ok := tok.(string)
+		if !ok || len(str) < 35 {
+			continue
+		}
+		if checkDecodedJSONStringForGoogleRefresh(str, depth) {
+			return true, true
+		}
+	}
+}
+
+func hasGoogleRefreshTokenText(s string, rawEscapes bool, atBOF bool, atEOF bool, pendingLong *googleRefreshLongPending) bool {
+	if hasGoogleRefreshTokenWithPrefix(s, "1//", rawEscapes, atBOF, atEOF, pendingLong) {
+		return true
+	}
+	if rawEscapes {
+		for _, pfx := range []string{`1\/\/`, `1\u002f\u002f`, `1\u002F\u002F`, `1\u002f\u002F`, `1\u002F\u002f`} {
+			if hasGoogleRefreshTokenWithPrefix(s, pfx, true, atBOF, atEOF, pendingLong) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasGoogleRefreshTokenWithPrefix(s, prefix string, rawEscapes bool, atBOF bool, atEOF bool, pendingLong *googleRefreshLongPending) bool {
+	const (
+		excludeHWProxy = "HWPROXY_REFRESH_"
+		excludeCurator = "CURATOR_PROXY_"
+		// Real Google OAuth2 refresh tokens start with `1//0` followed by >= 32
+		// URL-safe base64 chars `[A-Za-z0-9_-]` (total >= 33 chars after `1//`).
+		minLenAfterPrefix = 33
+	)
+	idx := 0
+	for {
+		pos := strings.Index(s[idx:], prefix)
+		if pos < 0 {
+			return false
+		}
+		abs := idx + pos
+		tailStart := abs + len(prefix)
+		tokLen := leadingGoogleRefreshChars(s[tailStart:])
+		end := tailStart + tokLen
+		// When scanning a non-final streaming chunk, defer any candidate whose trailing
+		// boundary could depend on bytes in the next chunk (e.g. /nested, \/nested, \u002f, \u002ejson, .json).
+		if !atEOF && end+7 > len(s) {
+			if len(s)-abs <= secretScanOverlapBytes-16 {
+				return false
+			}
+			// Candidate is longer than overlap: keep trailing-boundary evaluation pending
+			// across the chunk boundary instead of accepting before seeing what follows.
+			if pendingLong != nil &&
+				tokLen >= minLenAfterPrefix &&
+				s[tailStart] == '0' &&
+				isGoogleRefreshLeadingBoundary(s, abs, rawEscapes, atBOF) &&
+				!strings.HasPrefix(s[tailStart:], excludeHWProxy) &&
+				!strings.HasPrefix(s[tailStart:], excludeCurator) {
+				pendingLong.active = true
+				pendingLong.tail = append(pendingLong.tail[:0], s[end:]...)
+			}
+			return false
+		}
+		if tokLen >= minLenAfterPrefix &&
+			s[tailStart] == '0' &&
+			isGoogleRefreshLeadingBoundary(s, abs, rawEscapes, atBOF) &&
+			isGoogleRefreshTrailingBoundary(s, end, rawEscapes) &&
+			!strings.HasPrefix(s[tailStart:], excludeHWProxy) &&
+			!strings.HasPrefix(s[tailStart:], excludeCurator) {
+			return true
+		}
+		idx = tailStart
+	}
+}
+
+func isGoogleRefreshChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+func leadingGoogleRefreshChars(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if isGoogleRefreshChar(s[i]) {
+			n++
+		} else {
+			break
+		}
+	}
+	return n
+}
+
+func isGoogleRefreshLeadingBoundary(s string, pos int, rawEscapes bool, atBOF bool) bool {
+	if pos == 0 {
+		return atBOF
+	}
+	c := s[pos-1]
+	if rawEscapes && (c == 'n' || c == 'r' || c == 't' || c == 'f') {
+		// Allow raw JSON-escaped whitespace (\n, \r, \t, \f) before a token when preceded
+		// by an odd run of backslashes so escaped backslashes (\\n) stay literal.
+		slashes := 0
+		for i := pos - 2; i >= 0 && s[i] == '\\'; i-- {
+			slashes++
+		}
+		return slashes%2 == 1
+	}
+	// Reject base64, identifier, path-prefix, IP/domain, and backslash characters while
+	// admitting all non-base64 delimiters (`=`, quotes, whitespace, `|`, `\f`, `:`, etc.).
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '_' || c == '-' || c == '.' || c == '\\' {
+		return false
+	}
+	return true
+}
+
+func isGoogleRefreshTrailingBoundary(s string, end int, rawEscapes bool) bool {
+	if end >= len(s) {
+		return true
+	}
+	c := s[end]
+	if c == '/' {
+		return false
+	}
+	// Treat JSON-escaped solidus (\/ or \u002f) and escaped dot (\u002e<alnum>) identically
+	// to literal `/` and `.<alnum>` when scanning raw text.
+	if rawEscapes && c == '\\' {
+		if end+1 < len(s) && s[end+1] == '/' {
+			return false
+		}
+		if end+6 <= len(s) && strings.EqualFold(s[end:end+6], `\u002f`) {
+			return false
+		}
+		if end+7 <= len(s) && strings.EqualFold(s[end:end+6], `\u002e`) && isASCIIAlnum(s[end+6]) {
+			return false
+		}
+	}
+	if c == '.' && end+1 < len(s) && isASCIIAlnum(s[end+1]) {
+		return false
+	}
+	return true
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
 func hasNonExcludedPrefix(s, prefix, exclude string) bool {
@@ -478,7 +1273,73 @@ func leadingTokenChars(s string) int {
 	return n
 }
 
+type jwtStreamPending struct {
+	active bool
+	buf    []byte
+}
+
+func isJWTChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+func advanceJWTStreamPending(p *jwtStreamPending, chunk []byte, atEOF bool) bool {
+	i := 0
+	for i < len(chunk) && isJWTChar(chunk[i]) {
+		if len(p.buf) < maxStreamingJWTBytes {
+			p.buf = append(p.buf, chunk[i])
+		} else {
+			// Exceeded streaming JWT buffer: fail closed if header+payload prefix is a non-dummy JWT.
+			matched := hasRealNonDummyJWTPrefix(string(p.buf))
+			p.active = false
+			p.buf = nil
+			return matched
+		}
+		i++
+	}
+	if i < len(chunk) || atEOF {
+		matched := hasRealNonDummyJWT(string(p.buf))
+		p.active = false
+		p.buf = nil
+		return matched
+	}
+	return false
+}
+
+func hasRealNonDummyJWTPrefix(cand string) bool {
+	parts := strings.SplitN(cand, ".", 3)
+	hdrPart := parts[0]
+	if len(hdrPart) < 10 {
+		return false
+	}
+	// Check prefix of encoded header (works even when the header itself overflows 64 KiB
+	// before reaching the first '.' separator).
+	sampleLen := len(hdrPart)
+	if sampleLen > 64 {
+		sampleLen = 64
+	}
+	sampleLen -= sampleLen % 4
+	if sampleLen < 8 {
+		return false
+	}
+	hdr, err := base64.RawURLEncoding.DecodeString(hdrPart[:sampleLen])
+	if err != nil || !bytes.HasPrefix(hdr, []byte("{")) {
+		return false
+	}
+	// Allow synthetic hwproxy dummy JWT only when the complete payload segment ended at the
+	// second '.' separator; otherwise treat indeterminate >64 KiB JWT overflow fail-closed.
+	if len(parts) == 3 && len(parts[1]) >= 10 {
+		if pay, perr := base64.RawURLEncoding.DecodeString(parts[1]); perr == nil && bytes.Contains(pay, []byte("hwproxy-dummy-seat")) {
+			return false
+		}
+	}
+	return true
+}
+
 func hasRealNonDummyJWT(s string) bool {
+	return hasRealNonDummyJWTStream(s, true, nil)
+}
+
+func hasRealNonDummyJWTStream(s string, atEOF bool, pending *jwtStreamPending) bool {
 	idx := 0
 	for {
 		pos := strings.Index(s[idx:], "eyJ")
@@ -487,15 +1348,25 @@ func hasRealNonDummyJWT(s string) bool {
 		}
 		abs := idx + pos
 		end := abs
-		for end < len(s) {
-			c := s[end]
-			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' {
-				end++
-			} else {
-				break
-			}
+		for end < len(s) && isJWTChar(s[end]) {
+			end++
 		}
 		cand := s[abs:end]
+		if len(cand) > maxStreamingJWTBytes {
+			if hasRealNonDummyJWTPrefix(cand[:maxStreamingJWTBytes]) {
+				return true
+			}
+			idx = end
+			if idx <= abs {
+				idx = abs + 3
+			}
+			continue
+		}
+		if !atEOF && end == len(s) && pending != nil && len(cand) > secretScanOverlapBytes-16 {
+			pending.active = true
+			pending.buf = append(pending.buf[:0], cand...)
+			return false
+		}
 		parts := strings.Split(cand, ".")
 		if len(parts) == 3 && len(parts[0]) >= 10 && len(parts[1]) >= 10 && len(parts[2]) >= 8 {
 			if pay, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {

@@ -1125,14 +1125,14 @@ fn dry_run_recovers_staged_and_backup_passthrough_links_only_in_preview() -> Res
             "source":"environment/codex_cli/auth.json","staged_hash":digest}}});
     fs::write(f.state().join(".publication.json"), serde_json::to_vec(&journal)?)?;
     let before = tree_snapshot(&f.state())?;
-    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter"])?.get("dry_run"), Some(&json!(true)));
-    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
+    f.refused(&["--dry-run", "profile", "sync", "starter"], "config_preimage_changed")?;
+    f.refused(&["--confirm", "--dry-run", "profile", "remove", "starter"], "config_preimage_changed")?;
     assert_eq!(tree_snapshot(&f.state())?, before);
     // Interrupted rollback: staged link moved into graveyard/auth before recovery completed.
     fs::rename(staged.join("auth.json"), stage.join("graveyard/auth"))?;
     let grave = tree_snapshot(&f.state())?;
-    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter"])?.get("dry_run"), Some(&json!(true)));
-    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
+    f.refused(&["--dry-run", "profile", "sync", "starter"], "config_preimage_changed")?;
+    f.refused(&["--confirm", "--dry-run", "profile", "remove", "starter"], "config_preimage_changed")?;
     assert_eq!(tree_snapshot(&f.state())?, grave);
     // Orphan stage links after journal removal also preview cleanly without mutating live state.
     fs::remove_file(f.state().join(".publication.json"))?;
@@ -1172,9 +1172,53 @@ fn publication_preview_and_use_fail_without_partial_mutations() -> Result {
     assert!(!f.run(&["--dry-run", "profile", "sync", "starter"])?.status.success());
     assert_eq!(fs::read(f.state().join(".publication.json"))?, journal);
     fs::remove_file(f.state().join(".publication.json"))?;
-    symlink(f.root.join("absent"), f.state().join("environments/starter/codex_cli/escape"))?;
+    symlink(f.root.join("absent"), f.state().join("environments/starter/codex_cli/skills/escape"))?;
     f.refused(&["--dry-run", "profile", "sync", "starter"], "path_escape_refused")?;
     assert_eq!(fs::read(f.config())?, before);
+    Ok(())
+}
+
+#[test]
+fn dry_run_profile_sync_resolve_ignores_heavy_antigravity_runtime_state() -> Result {
+    let f = Fixture::new()?;
+    f.signed(&["antigravity", "claude_code", "codex_cli"])?;
+    f.install()?;
+    let env = f.state().join("environments/starter");
+    let agy_cli = env.join("antigravity/antigravity-cli");
+    fs::create_dir_all(agy_cli.join("brain/session-1/.system_generated/messages"))?;
+    fs::write(agy_cli.join("antigravity-oauth-token"), "SYNTHETIC-LIVE-OAUTH-TOKEN")?;
+    fs::write(agy_cli.join("brain/session-1/.system_generated/messages/001.json"), r#"{"ok":true}"#)?;
+    symlink("log/cli-20261222.log", agy_cli.join("cli.log"))?;
+    for heavy in [agy_cli.join("conversation_summaries.db"), env.join("claude_code/projects/heavy.jsonl"), env.join("codex_cli/logs_2.sqlite")] {
+        fs::create_dir_all(heavy.parent().ok_or_else(|| anyhow::anyhow!("parent"))?)?;
+        fs::File::create(&heavy)?.set_len(70 * 1024 * 1024)?;
+    }
+    let out = f.ok(&["--dry-run", "profile", "sync", "starter", "--resolve"])?;
+    assert_eq!((out.get("ok"), out.get("dry_run"), out.get("resolved")), (Some(&json!(true)), Some(&json!(true)), Some(&json!(true))));
+    assert_eq!(fs::read_to_string(agy_cli.join("antigravity-oauth-token"))?, "SYNTHETIC-LIVE-OAUTH-TOKEN");
+    assert_eq!(fs::metadata(agy_cli.join("conversation_summaries.db"))?.len(), 70 * 1024 * 1024);
+    symlink(f.root.join("absent"), env.join("antigravity/config/skills/escape"))?;
+    f.refused(&["--dry-run", "profile", "sync", "starter", "--resolve"], "path_escape_refused")?;
+    fs::remove_file(env.join("antigravity/config/skills/escape"))?;
+    fs::write(f.state().join(".publication.json"), serde_json::to_vec(&json!({"name":"starter","enabled_mask":curator_core::HARNESS_ANTIGRAVITY_BIT,"committed":true,"preimages":{"antigravity":"present"},"targets":{}}))?)?;
+    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter", "--resolve"])?.get("ok"), Some(&json!(true)));
+    fs::write(f.state().join(".publication.json"), serde_json::to_vec(&json!({"name":"starter","enabled_mask":curator_core::HARNESS_CODEX_CLI_BIT,"committed":false,"preimages":{"bad":null},"targets":{"bad":{"path":"host/sessions/escape.json","source":null}}}))?)?;
+    f.refused(&["--dry-run", "profile", "sync", "starter"], "config_preimage_changed")?;
+    fs::remove_file(f.state().join(".publication.json"))?;
+    let repo = f.root.join("repo");
+    f.refused(&["--dry-run", "profile", "install", utf8(&repo)?], "invalid_knob_value")?;
+    f.refused(&["--dry-run", "profile", "install", utf8(&repo)?, "--replace"], "confirmation_required")?;
+    assert_eq!(f.ok(&["--dry-run", "--confirm", "profile", "install", utf8(&repo)?, "--replace"])?.get("dry_run"), Some(&json!(true)));
+    fs::write(repo.join("ROOT.md"), "Unsigned commit under signed annotated tag.\n")?;
+    f.git(&["commit", "-q", "-a", "--no-gpg-sign", "-m", "unsigned"])?;
+    f.git(&["tag", "-s", "-m", "v2.0.0", "v2.0.0"])?;
+    assert_eq!(f.ok(&["--dry-run", "--confirm", "profile", "install", utf8(&repo)?, "--replace"])?.get("dry_run"), Some(&json!(true)));
+    let mut cfg: Value = serde_json::from_slice(&fs::read(f.config())?)?;
+    cfg["runtimes"]["kimi_code"] = json!({"enabled": true});
+    fs::write(f.config(), serde_json::to_vec(&cfg)?)?;
+    fs::create_dir_all(env.join("kimi_code"))?;
+    symlink(f.root.join("absent"), env.join("kimi_code/AGENTS.md"))?;
+    assert_eq!(f.ok(&["--confirm", "--dry-run", "profile", "remove", "starter"])?.get("dry_run"), Some(&json!(true)));
     Ok(())
 }
 

@@ -554,38 +554,10 @@ func CheckIsolation(ctx context.Context, opts CheckIsolationOptions) (IsolationR
 		}
 		findings, serr := scanFn(rep.SeatHome)
 		if serr != nil && errors.Is(serr, os.ErrPermission) && opts.ScanSecrets == nil {
-			// Non-root operator cannot walk 0700 seat home directly: scan inside
-			// seat UID via sudo using bounded grep for private key / real token markers.
-			sBin, sArgs := wrapIsolationShell(
-				`found=0; for f in $(/usr/bin/find "$1" -maxdepth 4 -type f -not -path "*/.git/*" -not -path "*/node_modules/*" 2>/dev/null); do `+
-					`if /usr/bin/grep -Eq -- '-----BEGIN (OPENSSH |RSA |EC |DSA |PGP )?PRIVATE KEY|(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|gloas-|glrt-|sk-ant-api03-|sk-proj-|sk-svcacct-)[A-Za-z0-9_-]{8}' "$f" 2>/dev/null; then `+
-					`echo "LEAK:$f"; found=1; fi; `+
-					`if /usr/bin/grep -Eo -- '(sk-ant-oat01-|ya29\.)[A-Za-z0-9._-]{8,}' "$f" 2>/dev/null | /usr/bin/grep -vq 'HWPROXY'; then `+
-					`echo "LEAK:$f"; found=1; fi; `+
-					`done; exit $found`,
-				rep.SeatHome,
-			)
-			spec, berr := BuildUserExecSpec(ExecModeSudo, opts.User, "", rep.SeatHome, []string{"PATH=/usr/bin:/bin"}, sBin, sArgs, childInteractiveSudo)
-			if berr == nil {
-				sctx, scancel := context.WithTimeout(ctx, timeout)
-				sres := runner.Run(sctx, spec)
-				scancel()
-				if sres.ExitCode == 0 {
-					findings, serr = nil, nil
-				} else {
-					for _, line := range strings.Split(strings.TrimSpace(sres.Stdout), "\n") {
-						if strings.HasPrefix(line, "LEAK:") {
-							rel, _ := filepath.Rel(rep.SeatHome, strings.TrimPrefix(line, "LEAK:"))
-							findings = append(findings, SecretFinding{RelPath: rel, Kind: "private_key_or_real_token"})
-						}
-					}
-					if len(findings) == 0 {
-						serr = fmt.Errorf("zero_secrets_in_seat probe failed (exit=%d)", sres.ExitCode)
-					} else {
-						serr = nil
-					}
-				}
-			}
+			// HW-SEAT2-006 forbids sharing curator-seat inside /opt/curator/bin, and a
+			// partial shell grep cannot preserve full-depth JSON/streaming semantics:
+			// fail closed and match verifySeatCore's direct host-scanner contract.
+			serr = fmt.Errorf("zero_secrets_in_seat: direct scan hit permission error (%w); re-run curator-seat check-isolation with sudo/root so the host scanner can traverse the 0700 seat home", serr)
 		}
 		if serr != nil {
 			prog.printf("zero_secrets_in_seat -> error (%s)", serr.Error())

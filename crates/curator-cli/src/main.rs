@@ -14,7 +14,7 @@ use curator_shell::{
     homes::{CATALOG, HomeMaterializeReport, WorkspaceTrustReport, canonicalize_trusted_workspace, check_workspace_trust_plan, harness_env_spec, harness_launch_env, inspect_managed_homes, pre_trust_workspace_with_policy, seat_antigravity_home, sync_antigravity_seat_home},
     launch::{SeatStore, build_launch_compile_request, render_drift_report, render_runtime_guide},
     mcp_native::McpBatchReport,
-    profiles::{InstallRequest, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, isolations, skill_declaration, source_identity},
+    profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity},
     providers::ProviderRunner,
 };
 use curator_wire::{
@@ -1085,7 +1085,7 @@ impl Cli {
             let loaded = self.api.store.load_effective()?;
             let enabled_mask = Self::mask_from(&loaded.effective);
             let ref_override = resolve_ref_override(&args)?;
-            let (name, install) = if action == "install" {
+            let (mut name, install) = if action == "install" {
                 if args.has("name") && args.has("as") {
                     return Err(ShellError::from(WireError::DuplicateArgument)
                         .with_detail("conflicting flags '--as' and '--name'"));
@@ -1119,26 +1119,33 @@ impl Cli {
                 (self.current_from(args.get("name"), &loaded)?, None)
             };
             // Keep the live lock while recovering and operating on the private preview.
+            let (was_unnamed, mut pre_resolved) = (install.is_some() && name.is_empty(), None);
             let _preview = if self.options.dry_run {
-                let guard = publication_guard(&manager.home, false)?;
-                let scratch = Scratch::new()?;
-                preview_publication(&manager.home, &scratch.0, &name, enabled_mask, false)?;
+                let (guard, scratch, mut budget) = (publication_guard(&manager.home, false)?, Scratch::new()?, PreviewBudget::default());
+                preview_recover_journal(&manager.home, &scratch.0, &mut budget)?;
+                if let Some((ref src, ref sid, ref dir, _, _)) = install && name.is_empty() {
+                    let rf = ref_override.clone().unwrap_or_else(|| format!("{RANGE_PREFIX}latest"));
+                    let resolved = shared(preview_resolve_install_source(&scratch.0, src, sid, dir, &rf, &loaded.effective))?;
+                    name = resolved.name.clone();
+                    pre_resolved = Some(resolved);
+                }
+                preview_populate_surfaces(&manager.home, &scratch.0, &name, enabled_mask, false, &mut budget)?;
                 manager.home = scratch.0.clone();
                 Some((scratch, guard))
-            } else {
-                None
-            };
+            } else { None };
             let report = if let Some((source, source_id, directory, allow_replace, confirmed)) = install {
                 let request = InstallRequest {
                     name, source, source_id: source_id.into(), directory, enabled_mask, config: loaded.effective.clone(),
                     ref_spec: ref_override.unwrap_or_else(|| format!("{RANGE_PREFIX}latest")),
                 };
-                manager.install_profile_checked_effective(request, &loaded, allow_replace, confirmed)
+                let rep = manager.install_profile_checked_effective_resolved(request, &loaded, allow_replace, confirmed, pre_resolved)
                     .map_err(|e| match e {
                         ProfileError::ConfirmationRequired => ShellError::ConfirmationRequired
                             .with_detail("replacing existing profile requires --confirm"),
                         other => profile_error(other),
-                    })?
+                    })?;
+                if self.options.dry_run && was_unnamed && rep.lock.root != rep.name { return Err(CoreError::ConfigPreimageChanged.into()); }
+                rep
             } else {
                 // Select only the eligible tier here. The manager reads the inputs under its guard.
                 let origin = self.read_manager_from(&name, &manager)?;
@@ -2518,141 +2525,170 @@ fn publication_guard(home: &Path, create: bool) -> Result<Option<fs::File>> {
         .map_err(|_| ShellError::from(CoreError::ConfigPreimageChanged).with_detail("profile publication busy"))?;
     Ok(Some(file))
 }
-/// Managed-home entries that hold credentials or tool-owned secrets.
 const CREDENTIAL_NAMES: [&str; 5] = ["auth.json", ".claude.json", ".credentials.json", "antigravity-oauth-token", "credentials"];
-/// `P0-1`: the dry-run copy of the live publication surfaces. A credential entry (a recorded
-/// passthrough path or a [`CREDENTIAL_NAMES`] name) keeps its presence but never its bytes: a
-/// directory stays empty, a file becomes an empty placeholder (`{}` for `.claude.json`, so the
-/// seed still parses) at `0o600`, and a recorded link stays a link.
-fn preview_publication(home: &Path, scratch: &Path, name: &str, mask: u32, remove: bool) -> Result<()> {
-    fn copy_tree(
-        source: &Path,
-        destination: &Path,
-        depth: u32,
-        budget: &mut (usize, u64),
-        links: &BTreeSet<PathBuf>,
-    ) -> Result<()> {
-        if depth > 64 {
-            return Err(CoreError::PathDepthExceeded.into());
-        }
-        // A marker-recorded credential passthrough link is copied as a link, never followed.
-        if links.contains(source) && fs::symlink_metadata(source).is_ok_and(|m| m.file_type().is_symlink()) {
-            fs::create_dir_all(destination.parent().ok_or(WireError::InvalidKnobValue)?)?;
-            std::os::unix::fs::symlink(fs::read_link(source)?, destination)?;
-            return Ok(());
-        }
-        if !exists_no_links(source)? {
-            return Ok(());
-        }
-        let meta = fs::symlink_metadata(source)?;
-        let secret = links.contains(source)
-            || source.file_name().and_then(|n| n.to_str()).is_some_and(|n| CREDENTIAL_NAMES.contains(&n));
-        if meta.is_dir() {
-            fs::create_dir_all(destination)?;
-            if secret {
-                return Ok(());
-            }
-            for entry in fs::read_dir(source)? {
-                let entry = entry?;
-                copy_tree(&entry.path(), &destination.join(entry.file_name()), depth + 1, budget, links)?;
-            }
-        } else if meta.is_file() {
-            budget.0 += 1;
-            budget.1 += meta.len();
-            if budget.0 > 16384 || budget.1 > 64 * 1024 * 1024 {
-                return Err(CoreError::ClosureBudgetExceeded.into());
-            }
-            fs::create_dir_all(destination.parent().ok_or(WireError::InvalidKnobValue)?)?;
-            let bytes = match (secret, source.ends_with(".claude.json")) {
-                (false, _) => read(source)?,
-                (true, true) => b"{}\n".to_vec(),
-                (true, false) => Vec::new(),
-            };
-            atomic_write_file(destination, &bytes, 0o600)?;
-        } else {
-            return Err(CoreError::PathEscapeRefused.into());
-        }
+fn preview_harness_entries(h: Harness) -> Vec<&'static str> {
+    let s = harness_env_spec(h);
+    let extra: &[&str] = match h { Harness::Antigravity => &["antigravity-cli/antigravity-oauth-token"], Harness::ClaudeCode => &["settings.json", ".claudememory.json", ".claude.json", ".credentials.json"], Harness::CodexCli => &["config.toml", "auth.json"], Harness::KimiCode => &["credentials", "config.toml", "region", "device_id"] };
+    [".agent-environment.json", s.context_path, s.skills_path, s.mcp_path].into_iter().chain(extra.iter().copied()).collect()
+}
+fn preview_harness_secret_entries(h: Harness) -> &'static [&'static str] { if matches!(h, Harness::KimiCode) { &["config.toml", "region", "device_id"] } else { &[] } }
+#[derive(Default)]
+struct PreviewBudget { files: usize, dirs: usize, bytes: u64 }
+impl PreviewBudget {
+    fn rem(&self) -> u64 { (64 * 1024 * 1024u64).saturating_sub(self.bytes) }
+    fn charge_file(&mut self, len: u64) -> Result<()> {
+        self.files += 1; self.bytes = self.bytes.saturating_add(len);
+        if self.files > 16384 || self.bytes > 64 * 1024 * 1024 { return Err(CoreError::ClosureBudgetExceeded.into()); }
         Ok(())
     }
-    let mut paths = BTreeSet::from([PathBuf::from("mcp-native-v1")]);
-    if remove && exists_no_links(&home.join("current"))? {
-        let current = String::from_utf8(read(&home.join("current"))?).map_err(|_| WireError::InvalidKnobValue)?;
-        let active = ProfileId::parse(current.trim())?;
-        paths.insert(PathBuf::from("current"));
-        paths.insert(PathBuf::from("profiles").join(active.as_str()));
+    fn read(&mut self, p: &Path) -> Result<(Vec<u8>, u32, FileId)> {
+        let empty = BTreeSet::new();
+        match shared(read_managed_file_checked(p, self.rem(), &empty, false))? {
+            ManagedFileRead::Bytes { raw, mode, id } => { self.charge_file(raw.len() as u64)?; Ok((raw, mode, id)) }
+            _ => Err(CoreError::PathEscapeRefused.into()),
+        }
     }
-    let mut targets = vec![(name.to_owned(), mask)];
-    let mut links = BTreeSet::new();
-    let mut markers = Vec::new();
-    let journal = home.join(".publication.json");
-    let stage = home.join(".publication");
-    if exists_no_links(&journal)? {
-        paths.insert(PathBuf::from(".publication"));
-        paths.insert(PathBuf::from(".publication.json"));
-        let raw = json_ccj::parse(&read(&journal)?)?;
-        let name = text(&raw, "/name").ok_or(WireError::InvalidKnobValue)?;
-        ProfileId::parse(name)?;
-        let mask = raw.get("enabled_mask").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
-            .ok_or(WireError::InvalidKnobValue)?;
-        targets.push((name.into(), mask));
-        if let Some(entries) = raw.get("targets") {
-            for (key, target) in entries.as_object().ok_or(WireError::InvalidKnobValue)? {
-                ProfileId::parse(key)?;
-                let path = RepoRelPath::parse(text(target, "/path").ok_or(WireError::InvalidKnobValue)?)?;
-                let source = match target.get("source") {
-                    None | Some(Value::Null) => None,
-                    Some(s) => Some(RepoRelPath::parse(s.as_str().ok_or(WireError::InvalidKnobValue)?)?),
-                };
-                if target.get("link").and_then(Value::as_bool) == Some(true) {
-                    links.insert(home.join(path.as_str()));
-                    for dir in ["backup", "graveyard", "trash"] {
-                        links.insert(stage.join(dir).join(key));
-                    }
-                    if let Some(source) = source {
-                        links.insert(stage.join(source.as_str()));
-                    }
-                }
+}
+fn fold_rel(home: &Path, p: &Path) -> Option<String> { p.strip_prefix(home).ok()?.to_str().map(str::to_ascii_lowercase) }
+fn in_harness_env(home: &Path, p: &Path) -> bool { p.strip_prefix(home).ok().is_some_and(|r| r.starts_with("environments") && r.components().count() >= 4) }
+fn is_cred_basename(p: &Path) -> bool { p.file_name().is_some_and(|n| CREDENTIAL_NAMES.iter().any(|c| n.as_encoded_bytes().eq_ignore_ascii_case(c.as_bytes()))) }
+fn is_mcp_ownership_path(home: &Path, p: &Path) -> bool {
+    let Ok(rel) = p.strip_prefix(home) else { return false; };
+    let mut c = rel.components();
+    matches!((c.next(), c.next()), (Some(std::path::Component::Normal(a)), Some(std::path::Component::Normal(b))) if a.as_encoded_bytes().eq_ignore_ascii_case(b"mcp-native-v1") && b.as_encoded_bytes().eq_ignore_ascii_case(b"ownership"))
+}
+struct PreviewCopyCtx<'a> { home: &'a Path, links: &'a BTreeSet<PathBuf>, secrets: &'a BTreeSet<PathBuf>, links_folded: &'a BTreeSet<String>, secrets_folded: &'a BTreeSet<String>, link_ids: &'a BTreeSet<FileId>, secret_ids: &'a BTreeSet<FileId> }
+fn preview_copy_tree(ctx: &PreviewCopyCtx<'_>, src: &Path, dst: &Path, depth: u32, b: &mut PreviewBudget) -> Result<()> {
+    if depth > 64 { return Err(CoreError::PathDepthExceeded.into()); }
+    for anc in src.ancestors().skip(1).take_while(|a| in_harness_env(ctx.home, a)) {
+        if ctx.links.contains(anc) || ctx.secrets.contains(anc) || is_cred_basename(anc)
+            || fold_rel(ctx.home, anc).is_some_and(|f| ctx.links_folded.contains(&f) || ctx.secrets_folded.contains(&f))
+        { return Ok(()); }
+    }
+    let (entry, id) = shared(inspect_managed_entry(src, true, Some(ctx.secret_ids)))?;
+    let folded = fold_rel(ctx.home, src);
+    let allow_link = ctx.links.contains(src) || id.is_some_and(|k| ctx.link_ids.contains(&k));
+    if matches!(entry, ManagedEntry::Symlink(_)) && !allow_link { return Err(CoreError::PathEscapeRefused.into()); }
+    let self_secret = allow_link || ctx.secrets.contains(src) || (in_harness_env(ctx.home, src) && is_cred_basename(src))
+        || folded.as_ref().is_some_and(|f| ctx.links_folded.contains(f) || ctx.secrets_folded.contains(f)) || id.is_some_and(|k| ctx.secret_ids.contains(&k));
+    match entry {
+        ManagedEntry::Absent => Ok(()),
+        ManagedEntry::Symlink(target) => {
+            fs::create_dir_all(dst.parent().ok_or(WireError::InvalidKnobValue)?)?;
+            match std::os::unix::fs::symlink(&target, dst) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && matches!(shared(inspect_managed_entry(dst, true, None))?.0, ManagedEntry::Symlink(cur) if cur == target) => Ok(()),
+                Err(e) => Err(e.into()),
             }
         }
-        markers.extend(CATALOG.into_iter().map(|h| stage.join("environment").join(h.canonical())));
-    } else {
-        // Without a journal, live recovery deletes any orphan stage dir after checking its root.
-        exists_no_links(&stage)?;
+        ManagedEntry::Dir => {
+            let children = if self_secret { Some(Vec::new()) } else { shared(read_managed_dir_names(src, 32769usize.saturating_sub(b.files.saturating_add(b.dirs)), ctx.secret_ids))? };
+            let Some(children) = children else { return Ok(()); };
+            b.dirs += 1; if b.dirs > 16384 { return Err(CoreError::ClosureBudgetExceeded.into()); }
+            fs::create_dir_all(dst)?;
+            for name in children { preview_copy_tree(ctx, &src.join(&name), &dst.join(&name), depth + 1, b)?; }
+            Ok(())
+        }
+        ManagedEntry::File => {
+            let is_own = is_mcp_ownership_path(ctx.home, src);
+            let placeholder = || if src.file_name().is_some_and(|n| n.as_encoded_bytes().eq_ignore_ascii_case(b".claude.json")) { b"{}\n".to_vec() } else { Vec::new() };
+            let bytes = match shared(read_managed_file_checked(src, b.rem(), ctx.secret_ids, self_secret))? {
+                ManagedFileRead::SkippedAncestor => return Ok(()),
+                ManagedFileRead::Redacted { len, mode } => { if is_own && mode & 0o077 != 0 { return Err(CoreError::PathEscapeRefused.into()); } b.charge_file(len)?; placeholder() }
+                ManagedFileRead::Bytes { raw, mode, .. } => { if is_own && mode & 0o077 != 0 { return Err(CoreError::PathEscapeRefused.into()); } b.charge_file(raw.len() as u64)?; raw }
+            };
+            fs::create_dir_all(dst.parent().ok_or(WireError::InvalidKnobValue)?)?; atomic_write_file(dst, &bytes, 0o600)?; Ok(())
+        }
     }
-    for (name, mask) in targets {
-        if !name.is_empty() {
-            paths.insert(PathBuf::from("profiles").join(&name));
-            let parsed = parse_harness_mask(mask)?;
-            for h in CATALOG {
-                if harness_effect_allowed(parsed, h).is_ok() {
-                    paths.insert(PathBuf::from("environments").join(&name).join(h.canonical()));
-                }
+}
+fn filter_prefix_paths(paths: BTreeSet<PathBuf>) -> Vec<PathBuf> { paths.iter().filter(|p| !p.ancestors().skip(1).any(|a| paths.contains(a))).cloned().collect() }
+fn preview_recover_journal(home: &Path, scratch: &Path, b: &mut PreviewBudget) -> Result<()> {
+    let (journal, stage) = (home.join(".publication.json"), home.join(".publication"));
+    let journal_entry = shared(inspect_managed_entry(&journal, false, None))?.0;
+    let raw_committed = match journal_entry {
+        ManagedEntry::Absent => None,
+        ManagedEntry::File => {
+            let raw_bytes = b.read(&journal)?.0;
+            let raw = json_ccj::parse(&raw_bytes)?;
+            if raw.get("committed").and_then(Value::as_bool) != Some(true) {
+                return Err(ShellError::from(CoreError::ConfigPreimageChanged).with_detail("uncommitted publication journal requires live recovery before dry-run"));
             }
+            Some(raw_bytes)
         }
-    }
-    markers.extend(paths.iter().filter(|p| p.starts_with("environments")).map(|p| home.join(p)));
-    for dir in markers {
-        let marker = dir.join(".agent-environment.json");
-        if !exists_no_links(&marker)? {
-            continue;
-        }
-        let marker = json_ccj::parse(&read(&marker)?)?;
-        for record in marker.get("passthrough").and_then(Value::as_array).into_iter().flatten() {
-            if let Some(rel) = record.get("path") {
-                let rel = RepoRelPath::parse(rel.as_str().ok_or(WireError::InvalidKnobValue)?)?;
-                links.insert(dir.join(rel.as_str()));
-            }
-        }
-    }
-    let mut budget = (0, 0);
-    for path in paths {
-        copy_tree(&home.join(&path), &scratch.join(path), 0, &mut budget, &links)?;
-    }
-    if exists_no_links(&scratch.join(".publication.json"))? {
+        _ => return Err(profile_error(ProfileError::Invalid("publication journal"))),
+    };
+    let (stage_entry, _) = shared(inspect_managed_entry(&stage, false, None))?;
+    if !matches!(stage_entry, ManagedEntry::Absent | ManagedEntry::Dir) { return Err(profile_error(ProfileError::Invalid("publication stage"))); }
+    if let Some(raw_bytes) = raw_committed {
+        if matches!(stage_entry, ManagedEntry::Dir) { b.dirs += 1; if b.dirs > 16384 { return Err(CoreError::ClosureBudgetExceeded.into()); } fs::create_dir_all(scratch.join(".publication"))?; }
+        atomic_write_file(&scratch.join(".publication.json"), &raw_bytes, 0o600)?;
         shared(ProfileManager::new(scratch).recover_publication())?;
     }
     Ok(())
 }
+fn preview_populate_surfaces(home: &Path, scratch: &Path, name: &str, mask: u32, remove: bool, b: &mut PreviewBudget) -> Result<()> {
+    let mut meta_paths = BTreeSet::from([PathBuf::from("mcp-native-v1")]);
+    if remove {
+        match shared(inspect_managed_entry(&home.join("current"), false, None))?.0 {
+            ManagedEntry::Absent => {}
+            ManagedEntry::File => { let active = ProfileId::parse(String::from_utf8(b.read(&home.join("current"))?.0).map_err(|_| WireError::InvalidKnobValue)?.trim())?; meta_paths.extend([PathBuf::from("current"), PathBuf::from("profiles").join(active.as_str())]); }
+            _ => return Err(CoreError::PathEscapeRefused.into()),
+        }
+    }
+    if !name.is_empty() { meta_paths.insert(PathBuf::from("profiles").join(name)); }
+    let (ep, ef, ei) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mctx = PreviewCopyCtx { home, links: &ep, secrets: &ep, links_folded: &ef, secrets_folded: &ef, link_ids: &ei, secret_ids: &ei };
+    for p in filter_prefix_paths(meta_paths) { preview_copy_tree(&mctx, &home.join(&p), &scratch.join(&p), 0, b)?; }
+    if name.is_empty() { return Ok(()); }
+    let eff_mask = if remove {
+        let rm = scratch.join("profiles").join(name).join("metadata.json");
+        match shared(inspect_managed_entry(&rm, false, None))?.0 {
+            ManagedEntry::Absent => 0,
+            ManagedEntry::File => {
+                let ManagedFileRead::Bytes { raw, .. } = shared(read_managed_file_checked(&rm, 64 * 1024 * 1024, &ei, false))? else { return Err(CoreError::PathEscapeRefused.into()); };
+                let m = json_ccj::parse(&raw)?.get("enabled_mask").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or(WireError::InvalidKnobValue)?;
+                parse_harness_mask(m)?; m
+            }
+            _ => return Err(CoreError::PathEscapeRefused.into()),
+        }
+    } else { mask };
+    let (parsed, mut env_paths, mut links, mut secrets, mut links_folded, mut secrets_folded, mut link_ids, mut secret_ids, mut env_dirs, mut marker_entries) = (parse_harness_mask(eff_mask)?, BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), 0usize);
+    for h in CATALOG {
+        if harness_effect_allowed(parsed, h).is_err() { continue; }
+        let rel_str = format!("environments/{name}/{}", h.canonical());
+        let (rel_env, live_env) = (PathBuf::from(&rel_str), home.join(&rel_str));
+        match shared(inspect_managed_entry(&live_env, false, None))?.0 { ManagedEntry::Absent => continue, ManagedEntry::Dir => {} _ => return Err(CoreError::PathEscapeRefused.into()) }
+        env_dirs.insert(rel_env.clone());
+        for e in preview_harness_entries(h) { env_paths.insert(rel_env.join(e)); }
+        let marker = live_env.join(".agent-environment.json");
+        if matches!(shared(inspect_managed_entry(&marker, false, None))?.0, ManagedEntry::File) {
+            for rec in json_ccj::parse(&b.read(&marker)?.0)?.get("passthrough").and_then(Value::as_array).into_iter().flatten() {
+                marker_entries += 1; if marker_entries > 16384 { return Err(CoreError::ClosureBudgetExceeded.into()); }
+                let Some(rel_v) = rec.get("path") else { continue; };
+                let rel = RepoRelPath::parse(rel_v.as_str().ok_or(WireError::InvalidKnobValue)?)?;
+                let full = live_env.join(rel.as_str());
+                let (ent, id) = shared(inspect_managed_entry(&full, true, None))?;
+                links.insert(full.clone()); secrets.insert(full.clone());
+                if let Some(f) = fold_rel(home, &full) { links_folded.insert(f.clone()); secrets_folded.insert(f); }
+                if let Some(k) = id { secret_ids.insert(k); if matches!(ent, ManagedEntry::Symlink(_)) { link_ids.insert(k); } }
+                env_paths.insert(rel_env.join(rel.as_str()));
+            }
+        }
+        for e in preview_harness_secret_entries(h) {
+            let p = live_env.join(e); secrets.insert(p.clone());
+            if let Some(f) = fold_rel(home, &p) { secrets_folded.insert(f); }
+            let (ent, id) = shared(inspect_managed_entry(&p, true, None))?;
+            let ok_link = links.contains(&p) || id.is_some_and(|k| link_ids.contains(&k));
+            if matches!(ent, ManagedEntry::Symlink(_)) && !ok_link { return Err(CoreError::PathEscapeRefused.into()); }
+            if let Some(k) = id { secret_ids.insert(k); }
+        }
+    }
+    for env_rel in env_dirs { b.dirs += 1; if b.dirs > 16384 { return Err(CoreError::ClosureBudgetExceeded.into()); } fs::create_dir_all(scratch.join(env_rel))?; }
+    let ectx = PreviewCopyCtx { home, links: &links, secrets: &secrets, links_folded: &links_folded, secrets_folded: &secrets_folded, link_ids: &link_ids, secret_ids: &secret_ids };
+    for p in filter_prefix_paths(env_paths) { preview_copy_tree(&ectx, &home.join(&p), &scratch.join(&p), 0, b)?; }
+    Ok(())
+}
+fn preview_publication(home: &Path, scratch: &Path, name: &str, mask: u32, remove: bool) -> Result<()> { let mut b = PreviewBudget::default(); preview_recover_journal(home, scratch, &mut b)?; preview_populate_surfaces(home, scratch, name, mask, remove, &mut b) }
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Result<Self> {
@@ -2931,6 +2967,152 @@ mod tests {
         }
         assert!(copy.join("kimi_code/credentials").is_dir() && !copy.join("kimi_code/credentials/inner").exists());
         assert_eq!(fs::read_link(copy.join("kimi_code/device_id"))?, Path::new("/nonexistent/native/device_id"));
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preview_publication_excludes_large_runtime_state_and_keeps_managed_checks() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let root = fs::canonicalize(std::env::temp_dir())?.join(format!("curator-preview-runtime-{}", std::process::id()));
+        if root.exists() { fs::remove_dir_all(&root)?; }
+        let (home, scratch) = (root.join("home"), root.join("scratch"));
+        let env = home.join("environments/starter");
+        for (p, body) in [
+            ("antigravity/.agent-environment.json", json!({"passthrough":[]}).to_string()),
+            ("antigravity/config/AGENTS.md", "antigravity-context\n".into()),
+            ("antigravity/config/skills/s1/SKILL.md", "---\nname: s1\n---\n".into()),
+            ("antigravity/antigravity-cli/antigravity-oauth-token", "SYNTHETIC-AGY-SECRET".into()),
+            ("antigravity/antigravity-cli/brain/session/messages.json", r#"{"msg":"runtime"}"#.into()),
+            ("claude_code/CLAUDE.md", "claude-context\n".into()),
+            ("codex_cli/AGENTS.md", "codex-context\n".into()),
+        ] {
+            let full = env.join(p);
+            fs::create_dir_all(full.parent().ok_or("parent")?)?;
+            fs::write(full, body)?;
+        }
+        for heavy in ["antigravity/antigravity-cli/conversation_summaries.db", "claude_code/projects/session.jsonl", "codex_cli/logs_2.sqlite"] {
+            let full = env.join(heavy);
+            fs::create_dir_all(full.parent().ok_or("parent")?)?;
+            fs::File::create(full)?.set_len(70 * 1024 * 1024)?;
+        }
+        symlink("log/cli-latest.log", env.join("antigravity/antigravity-cli/cli.log"))?;
+        preview_publication(&home, &scratch, "starter", curator_core::HARNESS_ALL_MASK, false)?;
+        let copy = scratch.join("environments/starter");
+        assert_eq!(fs::read_to_string(copy.join("antigravity/config/AGENTS.md"))?, "antigravity-context\n");
+        assert_eq!(fs::read_to_string(copy.join("antigravity/config/skills/s1/SKILL.md"))?, "---\nname: s1\n---\n");
+        assert_eq!(fs::read_to_string(copy.join("antigravity/antigravity-cli/antigravity-oauth-token"))?, "");
+        assert!(!copy.join("antigravity/antigravity-cli/conversation_summaries.db").exists() && !copy.join("antigravity/antigravity-cli/brain").exists());
+        assert!(fs::symlink_metadata(copy.join("antigravity/antigravity-cli/cli.log")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+        assert!(!copy.join("claude_code/projects").exists() && !copy.join("codex_cli/logs_2.sqlite").exists());
+        let assert_escape = |s: &Path| -> TestResult {
+            let Err(e) = preview_publication(&home, s, "starter", curator_core::HARNESS_ALL_MASK, false) else { return Err("expected PathEscapeRefused".into()); };
+            assert!(matches!(e.root_cause(), curator_shell::ShellError::Core(curator_core::CoreError::PathEscapeRefused)), "{e:?}");
+            Ok(())
+        };
+        // Managed skills symlink, hardlink (`nlink==2`), 0644 MCP ownership, and nested passthrough ancestor symlink all fail closed.
+        symlink(root.join("absent"), env.join("antigravity/config/skills/escape"))?;
+        assert_escape(&root.join("s2"))?;
+        fs::remove_file(env.join("antigravity/config/skills/escape"))?;
+        fs::hard_link(env.join("codex_cli/AGENTS.md"), root.join("hl"))?;
+        assert_escape(&root.join("s3"))?;
+        fs::remove_file(root.join("hl"))?;
+        let own = home.join("mcp-native-v1/ownership/bad.json");
+        fs::create_dir_all(own.parent().ok_or("parent")?)?;
+        fs::write(&own, "{}\n")?;
+        fs::set_permissions(&own, fs::Permissions::from_mode(0o644))?;
+        assert_escape(&root.join("s4"))?;
+        fs::remove_file(&own)?;
+        let kimi = env.join("kimi_code");
+        fs::create_dir_all(kimi.join("credentials"))?;
+        fs::write(kimi.join(".agent-environment.json"), json!({"passthrough":[{"path":"credentials/sub/tok"}]}).to_string())?;
+        symlink(root.join("absent"), kimi.join("credentials/sub"))?;
+        assert_escape(&root.join("s5"))?;
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+    #[test]
+    fn preview_recovery_fails_closed_on_uncommitted_journals_and_binds_inodes() -> TestResult {
+        use super::{ConfigPaths, ConfigStore, InstallRequest, ProfileError, ProfileManager, preview_resolve_install_source, source_identity};
+        let root = fs::canonicalize(std::env::temp_dir())?.join(format!("curator-preview-rec-{}", std::process::id()));
+        if root.exists() { fs::remove_dir_all(&root)?; }
+        let (home, assert_live_rec) = (root.join("home"), |res: super::Result<()>| -> TestResult {
+            let Err(err) = res else { return Err("expected ConfigPreimageChanged refusal".into()); };
+            assert!(matches!(err.root_cause(), curator_shell::ShellError::Core(curator_core::CoreError::ConfigPreimageChanged)), "{err:?}");
+            Ok(())
+        });
+        // 1. ANY uncommitted journal (file, symlink, mismatched source, retired harness, or legacy era-1) refuses fail-closed without copying bytes.
+        for (idx, j) in [
+            json!({"name":"starter","enabled_mask":curator_core::HARNESS_ALL_MASK,"committed":false,"preimages":{"a":"present"},"targets":{"a":{"path":"environments/starter/claude_code/.claude.json","source":null}}}),
+            json!({"name":"starter","enabled_mask":curator_core::HARNESS_CODEX_CLI_BIT,"committed":false,"preimages":{"m":"present"},"targets":{"m":{"path":"profiles/starter/metadata.json","source":"environment/kimi_code/config.toml"}}}),
+            json!({"name":"starter","enabled_mask":curator_core::HARNESS_KIMI_CODE_BIT,"committed":false,"preimages":{"r":"present"},"targets":{"r":{"path":"environments/starter/retired_harness/custom_dir/tok","source":null}}}),
+            json!({"name":"starter","enabled_mask":curator_core::HARNESS_KIMI_CODE_BIT,"committed":false,"preimages":{"kimi_code":"dir:abc"},"targets":{}}),
+        ].into_iter().enumerate() {
+            if home.exists() { fs::remove_dir_all(&home)?; }
+            fs::create_dir_all(home.join(".publication/environment/kimi_code"))?;
+            fs::write(home.join(".publication/environment/kimi_code/config.toml"), "SYNTHETIC-SECRET")?;
+            fs::write(home.join(".publication.json"), serde_json::to_vec(&j)?)?;
+            let s = root.join(format!("s_uncom_{idx}"));
+            assert_live_rec(preview_publication(&home, &s, "starter", curator_core::HARNESS_ALL_MASK, false))?;
+            assert!(!s.join(".publication").exists());
+        }
+        // 2. Phase-2 APFS cross-case directory ancestor (`Config` vs `config/AGENTS.md`) + `skills/x/Token` + `Auth.JSON` + Kimi `Device_ID` link alias + profile named `credentials`.
+        fs::remove_dir_all(&home)?;
+        let (codex, agy, kimi) = (home.join("environments/starter/codex_cli"), home.join("environments/starter/antigravity"), home.join("environments/starter/kimi_code"));
+        fs::create_dir_all(codex.join("skills/x"))?; fs::create_dir_all(codex.join("custom_dir"))?;
+        fs::create_dir_all(agy.join("config"))?; fs::create_dir_all(&kimi)?;
+        fs::write(codex.join(".agent-environment.json"), json!({"passthrough":[{"path":"skills/x/token"},{"path":"custom_dir"}]}).to_string())?;
+        fs::write(codex.join("skills/x/Token"), "SYNTHETIC-CASE-DIFF-SECRET")?;
+        fs::write(codex.join("skills/x/Auth.JSON"), "SYNTHETIC-BASENAME-CASE-SECRET")?;
+        fs::write(codex.join("custom_dir/tok"), "SYNTHETIC-DIR-SECRET")?;
+        fs::write(agy.join(".agent-environment.json"), json!({"passthrough":[{"path":"Config"}]}).to_string())?;
+        fs::write(agy.join("config/AGENTS.md"), "SYNTHETIC-CONFIG-DESCENDANT-SECRET")?;
+        fs::write(kimi.join(".agent-environment.json"), json!({"passthrough":[{"path":"Device_ID"}]}).to_string())?;
+        std::os::unix::fs::symlink(root.join("kdev-target"), kimi.join("Device_ID"))?;
+        let s_ci = root.join("s_ci");
+        preview_publication(&home, &s_ci, "starter", curator_core::HARNESS_CODEX_CLI_BIT | curator_core::HARNESS_ANTIGRAVITY_BIT | curator_core::HARNESS_KIMI_CODE_BIT, false)?;
+        assert_eq!(fs::read_to_string(s_ci.join("environments/starter/codex_cli/skills/x/Token"))?, "");
+        assert_eq!(fs::read_to_string(s_ci.join("environments/starter/codex_cli/skills/x/Auth.JSON"))?, "");
+        assert!(!s_ci.join("environments/starter/codex_cli/custom_dir/tok").exists());
+        assert!(!s_ci.join("environments/starter/antigravity/config/AGENTS.md").exists());
+        assert_eq!(fs::read_link(s_ci.join("environments/starter/kimi_code/Device_ID"))?, root.join("kdev-target"));
+        // Pinned-descriptor ancestor skip + pre-read inode redaction + non-UTF-8 ownership prefix + relative inspect_managed_entry.
+        let (_, Some(dir_id)) = super::inspect_managed_entry(&agy.join("config"), false, None)? else { return Err("missing dir id".into()); };
+        let (_, Some(file_id)) = super::inspect_managed_entry(&agy.join("config/AGENTS.md"), false, None)? else { return Err("missing file id".into()); };
+        assert_eq!(super::read_managed_file_checked(&agy.join("config/AGENTS.md"), 1024, &std::collections::BTreeSet::from([dir_id]), false)?, super::ManagedFileRead::SkippedAncestor);
+        assert!(matches!(super::read_managed_file_checked(&agy.join("config/AGENTS.md"), 1024, &std::collections::BTreeSet::from([file_id]), false)?, super::ManagedFileRead::Redacted { .. }));
+        assert!(super::read_managed_dir_names(&agy.join("config"), 64, &std::collections::BTreeSet::from([dir_id]))?.is_none());
+        assert!(super::is_mcp_ownership_path(&home, &home.join("MCP-Native-V1/Ownership").join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"rec\xff.json"))));
+        assert_eq!(super::inspect_managed_entry(Path::new("Cargo.toml"), false, None)?.0, super::ManagedEntry::File);
+        fs::create_dir_all(home.join("profiles/credentials"))?;
+        fs::write(home.join("profiles/credentials/metadata.json"), b"{\"enabled_mask\":4}")?;
+        let s_cp = root.join("s_cp");
+        preview_publication(&home, &s_cp, "credentials", curator_core::HARNESS_CODEX_CLI_BIT, false)?;
+        assert_eq!(fs::read_to_string(s_cp.join("profiles/credentials/metadata.json"))?, "{\"enabled_mask\":4}");
+        // 3. Uncommitted journal refuses ConfigPreimageChanged BEFORE stage inspection (overlapping fault); invalid roots/current refuse.
+        fs::remove_dir_all(&home)?; fs::create_dir_all(&home)?; fs::write(home.join(".publication"), b"not-a-dir")?;
+        fs::write(home.join(".publication.json"), serde_json::to_vec(&json!({"name":"starter","enabled_mask":4,"committed":false,"preimages":{},"targets":{}}))?)?;
+        assert_live_rec(preview_publication(&home, &root.join("s_ovl"), "starter", curator_core::HARNESS_CODEX_CLI_BIT, false))?;
+        fs::remove_file(home.join(".publication.json"))?; fs::create_dir_all(home.join(".publication.json"))?;
+        assert!(preview_publication(&home, &root.join("s_jdir"), "starter", curator_core::HARNESS_CODEX_CLI_BIT, false).is_err());
+        fs::remove_dir_all(home.join(".publication.json"))?;
+        assert!(preview_publication(&home, &root.join("s_sfile"), "starter", curator_core::HARNESS_CODEX_CLI_BIT, false).is_err());
+        fs::remove_file(home.join(".publication"))?; fs::create_dir_all(home.join("current"))?;
+        assert!(preview_publication(&home, &root.join("s_cdir"), "starter", curator_core::HARNESS_CODEX_CLI_BIT, true).is_err());
+        // 4. ResolvedInstallSource rejects consumption under a mismatched effective security posture.
+        let pkg = root.join("pkg"); fs::create_dir_all(&pkg)?;
+        fs::write(pkg.join("agent-context.json"), serde_json::to_vec(&json!({"schema_version":1,"name":"starter","version":"1.0.0","context":{"modules":[{"path":"ROOT.md"}]}}))?)?;
+        fs::write(pkg.join("ROOT.md"), "root\n")?;
+        let src_s = pkg.to_str().ok_or("utf8")?;
+        let sid = source_identity(src_s)?.1;
+        let perm = curator_wire::config::MachineConfig::parse(&serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"permissive","allowed_sources":[sid.as_str()],"environments":{"require_source_signers":false}}))?)?;
+        let hard_p = root.join("hardened.json");
+        fs::write(&hard_p, serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","allowed_sources":[sid.as_str()],"environments":{"require_source_signers":true,"source_signers":{sid.as_str():[{"type":"ssh","key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}]}}}))?)?;
+        let loaded_hard = ConfigStore::new(ConfigPaths { home_dir: root.clone(), config_path: Some(hard_p), system_config_path: root.join("absent-sys.json") }).load_effective()?;
+        let resolved = preview_resolve_install_source(&root.join("cache"), src_s, &sid, "", "range:latest", &perm)?;
+        let req = InstallRequest { name: "starter".into(), source: src_s.into(), source_id: sid.as_str().into(), ref_spec: "range:latest".into(), directory: String::new(), config: loaded_hard.effective.clone(), enabled_mask: curator_core::HARNESS_CODEX_CLI_BIT };
+        let Err(pe) = ProfileManager::new(root.join("pm")).install_profile_checked_effective_resolved(req, &loaded_hard, false, false, Some(resolved)) else { return Err("mismatched policy must fail".into()); };
+        assert!(matches!(pe, ProfileError::Core(curator_core::CoreError::ConfigPreimageChanged)), "{pe:?}");
         fs::remove_dir_all(&root)?;
         Ok(())
     }

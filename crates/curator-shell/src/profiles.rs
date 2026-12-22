@@ -103,6 +103,9 @@ fn dir_open_flags() -> rustix::fs::OFlags {
     rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC
 }
 fn directory(path: &Path, create: bool) -> Result<Descriptor, ProfileError> {
+    directory_stop(path, create, None)?.ok_or(ProfileError::Invalid("directory"))
+}
+fn directory_stop(path: &Path, create: bool, stop_ids: Option<&BTreeSet<FileId>>) -> Result<Option<Descriptor>, ProfileError> {
     use nix::{sys::stat::{Mode, fstat, fstatat, mkdirat}, unistd::Uid};
     use rustix::fs::{CWD, Mode as RMode, OFlags, openat};
     let absolute = if path.is_absolute() {
@@ -158,10 +161,13 @@ fn directory(path: &Path, create: bool) -> Result<Descriptor, ProfileError> {
         if owned && meta.st_uid != Uid::effective().as_raw() {
             return Err(CoreError::PathEscapeRefused.into());
         }
+        if stop_ids.is_some_and(|ids| ids.contains(&(meta.st_dev as u64, meta.st_ino))) {
+            return Ok(None);
+        }
         owned |= meta.st_uid == Uid::effective().as_raw();
         dir = next;
     }
-    Ok(dir)
+    Ok(Some(dir))
 }
 pub(crate) fn private_dir(path: &Path) -> Result<(), ProfileError> {
     let dir = directory(path, true)?;
@@ -274,6 +280,87 @@ pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, ProfileError> {
         return Err(ProfileError::Invalid("file budget"));
     }
     Ok(bytes)
+}
+/// Descriptor-anchored classification of one managed path without following a final symlink.
+pub type FileId = (u64, u64);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedEntry { Absent, Dir, File, Symlink(PathBuf) }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedFileRead { SkippedAncestor, Redacted { len: u64, mode: u32 }, Bytes { raw: Vec<u8>, mode: u32, id: FileId } }
+pub fn inspect_managed_entry(path: &Path, allow_link: bool, skip_ids: Option<&BTreeSet<FileId>>) -> Result<(ManagedEntry, Option<FileId>), ProfileError> {
+    let Some(name) = path.file_name() else {
+        return match directory_stop(path, false, skip_ids) {
+            Ok(Some(d)) => { let m = nix::sys::stat::fstat(d.raw())?; Ok((ManagedEntry::Dir, Some((m.st_dev as u64, m.st_ino)))) }
+            Ok(None) => Ok((ManagedEntry::Absent, None)),
+            Err(ProfileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok((ManagedEntry::Absent, None)),
+            Err(e) => Err(e),
+        };
+    };
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let dir = match directory_stop(parent, false, skip_ids) { Ok(Some(d)) => d, Ok(None) => return Ok((ManagedEntry::Absent, None)), Err(ProfileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok((ManagedEntry::Absent, None)), Err(e) => return Err(e) };
+    let meta = match nix::sys::stat::fstatat(Some(dir.raw()), Path::new(name), nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) { Ok(m) => m, Err(nix::errno::Errno::ENOENT) => return Ok((ManagedEntry::Absent, None)), Err(e) => return Err(e.into()) };
+    if meta.st_uid != nix::unistd::Uid::effective().as_raw() { return Err(CoreError::PathEscapeRefused.into()); }
+    let id = Some((meta.st_dev as u64, meta.st_ino));
+    match meta.st_mode & nix::libc::S_IFMT {
+        nix::libc::S_IFLNK if allow_link => Ok((ManagedEntry::Symlink(PathBuf::from(nix::fcntl::readlinkat(Some(dir.raw()), Path::new(name))?)), id)),
+        nix::libc::S_IFDIR => Ok((ManagedEntry::Dir, id)), nix::libc::S_IFREG => Ok((ManagedEntry::File, id)), _ => Err(CoreError::PathEscapeRefused.into()),
+    }
+}
+pub fn read_managed_file_checked(path: &Path, max_bytes: u64, skip_ids: &BTreeSet<FileId>, redact_self: bool) -> Result<ManagedFileRead, ProfileError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let Some(dir) = directory_stop(parent, false, Some(skip_ids))? else { return Ok(ManagedFileRead::SkippedAncestor); };
+    let name = path.file_name().ok_or(ProfileError::Invalid("file name"))?;
+    let fd = match openat(&dir.0, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty()) {
+        Ok(f) => Descriptor(f), Err(rustix::io::Errno::LOOP) => return Err(CoreError::PathEscapeRefused.into()), Err(e) => return Err(e.into()),
+    };
+    let meta = nix::sys::stat::fstat(fd.raw())?;
+    if meta.st_mode & nix::libc::S_IFMT != nix::libc::S_IFREG || meta.st_uid != nix::unistd::Uid::effective().as_raw() || meta.st_nlink != 1 { return Err(CoreError::PathEscapeRefused.into()); }
+    let len = u64::try_from(meta.st_size).map_err(|_| ProfileError::Invalid("file size"))?;
+    if len > max_bytes { return Err(CoreError::ClosureBudgetExceeded.into()); }
+    let (mode, id) = ((meta.st_mode & 0o7777) as u32, (meta.st_dev as u64, meta.st_ino));
+    if redact_self || skip_ids.contains(&id) { return Ok(ManagedFileRead::Redacted { len, mode }); }
+    let mut bytes = Vec::new();
+    File::from(fd.0).take(max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes { return Err(CoreError::ClosureBudgetExceeded.into()); }
+    Ok(ManagedFileRead::Bytes { raw: bytes, mode, id })
+}
+pub fn read_managed_dir_names(path: &Path, max_entries: usize, skip_ids: &BTreeSet<FileId>) -> Result<Option<Vec<std::ffi::OsString>>, ProfileError> {
+    use rustix::fs::{Mode, OFlags, openat}; use std::os::unix::ffi::OsStringExt;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let Some(pdir) = directory_stop(parent, false, Some(skip_ids))? else { return Ok(None); };
+    let name = path.file_name().ok_or(ProfileError::Invalid("dir name"))?;
+    let fd = match openat(&pdir.0, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty()) {
+        Ok(fd) => fd, Err(rustix::io::Errno::LOOP) => return Err(CoreError::PathEscapeRefused.into()),
+        Err(rustix::io::Errno::NOTDIR) if nix::sys::stat::fstatat(Some(pdir.raw()), Path::new(name), nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).is_ok_and(|m| m.st_mode & nix::libc::S_IFMT == nix::libc::S_IFLNK) => return Err(CoreError::PathEscapeRefused.into()),
+        Err(e) => return Err(e.into()),
+    };
+    let meta = nix::sys::stat::fstat(std::os::fd::AsRawFd::as_raw_fd(&fd))?;
+    if meta.st_uid != nix::unistd::Uid::effective().as_raw() { return Err(CoreError::PathEscapeRefused.into()); }
+    if skip_ids.contains(&(meta.st_dev as u64, meta.st_ino)) { return Ok(None); }
+    let mut names = Vec::new();
+    for entry in nix::dir::Dir::from(fd)?.iter() {
+        let raw = entry?.file_name().to_bytes().to_vec();
+        if raw != b"." && raw != b".." { if names.len() >= max_entries { return Err(CoreError::ClosureBudgetExceeded.into()); } names.push(std::ffi::OsString::from_vec(raw)); }
+    }
+    names.sort(); Ok(Some(names))
+}
+pub struct ResolvedInstallSource { pub name: String, repo: PathBuf, commit: String, proof: Option<VerifiedObjectProof>, source: String, source_id: String, ref_spec: String, directory: String, policy_key: String }
+fn install_policy_key(config: &MachineConfig, source: &SourceId) -> Result<String, ProfileError> {
+    let (posture, allowed, required, signers) = trust(config, source)?;
+    let fps: Vec<String> = signers.iter().map(|k| k.fingerprint()).collect();
+    Ok(sha256_hex(format!("{posture:?}|{allowed}|{required}|{}|{}", path_admitted(config, source)?, fps.join("\0")).as_bytes()))
+}
+pub fn preview_resolve_install_source(cache_home: &Path, source: &str, source_id: &SourceId, directory: &str, ref_spec: &str, config: &MachineConfig) -> Result<ResolvedInstallSource, ProfileError> {
+    let policy_key = install_policy_key(config, source_id)?;
+    let (repo, commit, proof) = if gitops::is_local_source(source) && path_admitted(config, source_id)? { (fs::canonicalize(source)?, String::new(), None) } else { open_source(cache_home, source, source_id, ref_spec, config)? };
+    let manifest_bytes = if commit.is_empty() {
+        if !directory.is_empty() { RepoRelPath::parse(directory)?; }
+        path_tree(&repo.join(directory))?.remove("agent-context.json").ok_or(ProfileError::Invalid("agent-context.json missing"))?
+    } else { gitops::extract_tree_files(&repo, &commit, directory)?.into_iter().find(|(p, _)| p.as_str() == "agent-context.json").map(|(_, b)| b).ok_or(ProfileError::Invalid("agent-context.json missing"))? };
+    let name = ContextManifest::parse(&manifest_bytes)?.raw().get("name").and_then(Value::as_str).ok_or(ProfileError::Invalid("context manifest name"))?.to_owned();
+    ProfileId::parse(&name)?;
+    Ok(ResolvedInstallSource { name, repo, commit, proof, source: source.to_owned(), source_id: source_id.as_str().to_owned(), ref_spec: ref_spec.to_owned(), directory: directory.to_owned(), policy_key })
 }
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ProfileError> {
     atomic_write_with_sync(path, bytes, Descriptor::sync)
@@ -1446,45 +1533,29 @@ impl ProfileManager {
         nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock)
             .map_err(|_| refusal(CoreError::ConfigPreimageChanged, "profile publication busy"))
     }
-    pub fn install_profile(&self, req: InstallRequest) -> Result<InstallReport, ProfileError> {
-        self.install_profile_inner(req, None, None)
-    }
-    pub fn install_profile_effective(
-        &self,
-        mut req: InstallRequest,
-        loaded: &LoadedConfig,
-    ) -> Result<InstallReport, ProfileError> {
+    pub fn install_profile(&self, req: InstallRequest) -> Result<InstallReport, ProfileError> { self.install_profile_inner(req, None, None, None) }
+    pub fn install_profile_effective(&self, mut req: InstallRequest, loaded: &LoadedConfig) -> Result<InstallReport, ProfileError> {
         req.config = loaded.effective.clone();
-        self.install_profile_inner(req, None, Some(loaded))
+        self.install_profile_inner(req, None, Some(loaded), None)
     }
-    pub fn install_profile_checked(
-        &self,
-        req: InstallRequest,
-        allow_replace: bool,
-        confirmed: bool,
-    ) -> Result<InstallReport, ProfileError> {
-        self.install_profile_inner(req, Some((allow_replace, confirmed)), None)
+    pub fn install_profile_checked(&self, req: InstallRequest, allow_replace: bool, confirmed: bool) -> Result<InstallReport, ProfileError> {
+        self.install_profile_inner(req, Some((allow_replace, confirmed)), None, None)
     }
-    pub fn install_profile_checked_effective(
-        &self,
-        mut req: InstallRequest,
-        loaded: &LoadedConfig,
-        allow_replace: bool,
-        confirmed: bool,
-    ) -> Result<InstallReport, ProfileError> {
+    pub fn install_profile_checked_effective(&self, req: InstallRequest, loaded: &LoadedConfig, allow_replace: bool, confirmed: bool) -> Result<InstallReport, ProfileError> {
+        self.install_profile_checked_effective_resolved(req, loaded, allow_replace, confirmed, None)
+    }
+    pub fn install_profile_checked_effective_resolved(&self, mut req: InstallRequest, loaded: &LoadedConfig, allow_replace: bool, confirmed: bool, pre: Option<ResolvedInstallSource>) -> Result<InstallReport, ProfileError> {
         req.config = loaded.effective.clone();
-        self.install_profile_inner(req, Some((allow_replace, confirmed)), Some(loaded))
+        self.install_profile_inner(req, Some((allow_replace, confirmed)), Some(loaded), pre)
     }
-    fn install_profile_inner(
-        &self, req: InstallRequest, replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>,
-    ) -> Result<InstallReport, ProfileError> {
+    fn install_profile_inner(&self, req: InstallRequest, replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>, pre: Option<ResolvedInstallSource>) -> Result<InstallReport, ProfileError> {
         let guard = self.guard()?;
         self.recover()?;
-        self.install_profile_guarded(guard, req, replace_gate, loaded)
+        self.install_profile_guarded(guard, req, replace_gate, loaded, pre)
     }
     fn install_profile_guarded(
         &self, _guard: nix::fcntl::Flock<File>, mut req: InstallRequest,
-        replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>,
+        replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>, pre: Option<ResolvedInstallSource>,
     ) -> Result<InstallReport, ProfileError> {
         if loaded.is_none() {
             req.config = effective_profile_config(&req.config)?;
@@ -1513,7 +1584,12 @@ impl ProfileManager {
         };
         let initial_state = (!req.name.is_empty()).then(|| snapshot(&req.name)).transpose()?;
         let source = SourceId::parse(&req.source_id)?;
-        let (repo, commit, proof) = if gitops::is_local_source(&req.source) && path_admitted(&req.config, &source)? {
+        let (repo, commit, proof) = if let Some(r) = pre {
+            if r.source != req.source || r.source_id != source.as_str() || r.ref_spec != req.ref_spec || r.directory != req.directory || r.policy_key != install_policy_key(&req.config, &source)? {
+                return Err(CoreError::ConfigPreimageChanged.into());
+            }
+            (r.repo, r.commit, r.proof)
+        } else if gitops::is_local_source(&req.source) && path_admitted(&req.config, &source)? {
             (fs::canonicalize(&req.source)?, String::new(), None)
         } else {
             open_source(&self.home, &req.source, &source, &req.ref_spec, &req.config)?
@@ -2424,7 +2500,7 @@ impl ProfileManager {
         self.install_profile_guarded(guard, InstallRequest {
             name: name.into(), source, source_id: source_id.into(), ref_spec, directory: saved.directory,
             config: loaded.effective.clone(), enabled_mask,
-        }, None, Some(loaded))
+        }, None, Some(loaded), None)
     }
     pub fn sync_profile(
         &self,
@@ -2442,7 +2518,7 @@ impl ProfileManager {
             directory: m.directory,
             enabled_mask: m.enabled_mask,
             config,
-        }, None, None)
+        }, None, None, None)
     }
     pub fn list_profiles(&self) -> Result<Vec<String>, ProfileError> {
         let root = self.home.join("profiles");
