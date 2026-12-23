@@ -12,9 +12,9 @@
   "check_axioms_module": "CuratorCore.CheckAxioms",
   "llbc_stem": "curator_core",
   "specs": {
-    "FSPEC-001": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
-    "SPEC-027": "rev_ukfqyja2dann7gdh4j2fpp7c54",
-    "SPEC-028": "rev_bwyniz7ylchsgvzg7mxe5bp2zy"
+    "FSPEC-001": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
+    "SPEC-027": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
+    "SPEC-028": "rev_wwf4j4nxlaxfxuldpbgfr6so4q"
   },
   "fspecs": [
     "FSPEC-001"
@@ -47,7 +47,7 @@
     {
       "rule_id": "HW-FCORE-001",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::verdict_admit",
       "aeneas_def": "verdict.verdict_admit",
@@ -59,7 +59,7 @@
     {
       "rule_id": "HW-FCORE-002",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::verdict_kind",
       "aeneas_def": "verdict.verdict_kind",
@@ -71,7 +71,7 @@
     {
       "rule_id": "HW-FCORE-003",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::combine_verdict",
       "aeneas_def": "verdict.combine_verdict",
@@ -83,7 +83,7 @@
     {
       "rule_id": "HW-FCORE-004",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::verdict_permits_effect",
       "aeneas_def": "verdict.verdict_permits_effect",
@@ -95,7 +95,7 @@
     {
       "rule_id": "HW-FCORE-005",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::require_two_observations",
       "aeneas_def": "verdict.require_two_observations",
@@ -107,7 +107,7 @@
     {
       "rule_id": "HW-FCORE-006",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::core_error_verdict_kind",
       "aeneas_def": "verdict.core_error_verdict_kind",
@@ -119,7 +119,7 @@
     {
       "rule_id": "HW-FCORE-007",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::verdict::core_error_code",
       "aeneas_def": "verdict.core_error_code",
@@ -131,7 +131,7 @@
     {
       "rule_id": "HW-FCORE-008",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::effective_posture",
       "aeneas_def": "policy.effective_posture",
@@ -143,7 +143,7 @@
     {
       "rule_id": "HW-FCORE-009",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::system_policy_gate",
       "aeneas_def": "policy.system_policy_gate",
@@ -155,7 +155,7 @@
     {
       "rule_id": "HW-FCORE-010",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::evaluate_system_path_override",
       "aeneas_def": "policy.evaluate_system_path_override",
@@ -167,7 +167,7 @@
     {
       "rule_id": "HW-FCORE-011",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::evaluate_locked_override",
       "aeneas_def": "policy.evaluate_locked_override",
@@ -179,7 +179,7 @@
     {
       "rule_id": "HW-FCORE-012",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::evaluate_require_signers",
       "aeneas_def": "policy.evaluate_require_signers",
@@ -191,7 +191,7 @@
     {
       "rule_id": "HW-FCORE-013",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::evaluate_provider_env_override",
       "aeneas_def": "policy.evaluate_provider_env_override",
@@ -203,7 +203,7 @@
     {
       "rule_id": "HW-FCORE-014",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::evaluate_provider_response_cap",
       "aeneas_def": "policy.evaluate_provider_response_cap",
@@ -215,7 +215,7 @@
     {
       "rule_id": "HW-FCORE-015",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::policy::evaluate_startup_verification",
       "aeneas_def": "policy.evaluate_startup_verification",
@@ -227,7 +227,7 @@
     {
       "rule_id": "HW-FCORE-016",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::knob_min_schema",
       "aeneas_def": "knob.knob_min_schema",
@@ -239,7 +239,7 @@
     {
       "rule_id": "HW-FCORE-017",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::parse_supported_config_schema",
       "aeneas_def": "knob.parse_supported_config_schema",
@@ -251,7 +251,7 @@
     {
       "rule_id": "HW-FCORE-018",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::supported_config_schema_raw",
       "aeneas_def": "knob.supported_config_schema_raw",
@@ -263,7 +263,7 @@
     {
       "rule_id": "HW-FCORE-019",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::promote_schema_monotone",
       "aeneas_def": "knob.promote_schema_monotone",
@@ -275,7 +275,7 @@
     {
       "rule_id": "HW-FCORE-020",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::validate_system_schema",
       "aeneas_def": "knob.validate_system_schema",
@@ -287,7 +287,7 @@
     {
       "rule_id": "HW-FCORE-021",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::validate_waiver_hash_version",
       "aeneas_def": "knob.validate_waiver_hash_version",
@@ -299,7 +299,7 @@
     {
       "rule_id": "HW-FCORE-022",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::validate_isolation_profile_sel",
       "aeneas_def": "knob.validate_isolation_profile_sel",
@@ -311,7 +311,7 @@
     {
       "rule_id": "HW-FCORE-023",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::knob::validate_knob_edit",
       "aeneas_def": "knob.validate_knob_edit",
@@ -323,7 +323,7 @@
     {
       "rule_id": "HW-FCORE-024",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::sig::admit_sig_algorithm",
       "aeneas_def": "sig.admit_sig_algorithm",
@@ -335,7 +335,7 @@
     {
       "rule_id": "HW-FCORE-025",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::sig::check_tag_commit_binding",
       "aeneas_def": "sig.check_tag_commit_binding",
@@ -347,7 +347,7 @@
     {
       "rule_id": "HW-FCORE-026",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::sig::evaluate_source_trust",
       "aeneas_def": "sig.evaluate_source_trust",
@@ -359,7 +359,7 @@
     {
       "rule_id": "HW-FCORE-027",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::resolve::admit_same_repo_edge",
       "aeneas_def": "resolve.admit_same_repo_edge",
@@ -371,7 +371,7 @@
     {
       "rule_id": "HW-FCORE-028",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::resolve::check_closure_budget",
       "aeneas_def": "resolve.check_closure_budget",
@@ -383,7 +383,7 @@
     {
       "rule_id": "HW-FCORE-029",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::resolve::check_cycle_detected",
       "aeneas_def": "resolve.check_cycle_detected",
@@ -395,7 +395,7 @@
     {
       "rule_id": "HW-FCORE-030",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::resolve::check_non_root_weights",
       "aeneas_def": "resolve.check_non_root_weights",
@@ -407,7 +407,7 @@
     {
       "rule_id": "HW-FCORE-031",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::resolve::admit_member_pin",
       "aeneas_def": "resolve.admit_member_pin",
@@ -419,7 +419,7 @@
     {
       "rule_id": "HW-FCORE-032",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::order::emitted_ascending",
       "aeneas_def": "order.emitted_ascending",
@@ -431,7 +431,7 @@
     {
       "rule_id": "HW-FCORE-033",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::order::compare_emitted_members",
       "aeneas_def": "order.compare_emitted_members",
@@ -443,7 +443,7 @@
     {
       "rule_id": "HW-FCORE-034",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::order::check_ccj_int_bounds",
       "aeneas_def": "order.check_ccj_int_bounds",
@@ -455,7 +455,7 @@
     {
       "rule_id": "HW-FCORE-035",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::ident::is_valid_host_byte",
       "aeneas_def": "ident.is_valid_host_byte",
@@ -467,7 +467,7 @@
     {
       "rule_id": "HW-FCORE-036",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::ident::is_valid_component_byte",
       "aeneas_def": "ident.is_valid_component_byte",
@@ -479,7 +479,7 @@
     {
       "rule_id": "HW-FCORE-037",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::ident::prefix_match_boundary",
       "aeneas_def": "ident.prefix_match_boundary",
@@ -491,7 +491,7 @@
     {
       "rule_id": "HW-FCORE-038",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::ident::path_confinement_step",
       "aeneas_def": "ident.path_confinement_step",
@@ -503,7 +503,7 @@
     {
       "rule_id": "HW-FCORE-039",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::ident::validate_repo_rel_component",
       "aeneas_def": "ident.validate_repo_rel_component",
@@ -515,7 +515,7 @@
     {
       "rule_id": "HW-FCORE-040",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::ident::validate_canonical_length",
       "aeneas_def": "ident.validate_canonical_length",
@@ -527,43 +527,43 @@
     {
       "rule_id": "HW-FCORE-041",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::harness_bit",
       "aeneas_def": "homes_txn.harness_bit",
       "lean_theorem": "CuratorCore.Proofs.disabled_harness_no_effect",
       "check_axioms_gated": true,
       "binding_kind": "direct_call",
-      "summary": "Closed 4-harness catalog maps bijectively to distinct single-bit masks 0x1, 0x2, 0x4, 0x8"
+      "summary": "Closed 5-harness catalog maps bijectively to distinct single-bit masks 0x1, 0x2, 0x4, 0x8, 0x10"
     },
     {
       "rule_id": "HW-FCORE-042",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::harness_from_index",
       "aeneas_def": "homes_txn.harness_from_index",
       "lean_theorem": "CuratorCore.Proofs.harness_from_index_iff",
       "check_axioms_gated": true,
       "binding_kind": "direct_call",
-      "summary": "Index lookup maps 0..=3 to the 4 catalog harnesses and refuses >= 4 with UnsupportedHarness"
+      "summary": "Index lookup maps 0..=4 to the 5 catalog harnesses and refuses >= 5 with UnsupportedHarness"
     },
     {
       "rule_id": "HW-FCORE-043",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::parse_harness_mask",
       "aeneas_def": "homes_txn.parse_harness_mask",
       "lean_theorem": "CuratorCore.Proofs.harness_mask_parse_iff",
       "check_axioms_gated": true,
       "binding_kind": "direct_call",
-      "summary": "HarnessMask smart constructor admits iff bits <= 0x0F, else UnsupportedHarness"
+      "summary": "HarnessMask smart constructor admits iff bits <= 0x1F, else UnsupportedHarness"
     },
     {
       "rule_id": "HW-FCORE-044",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::harness_mask_bits",
       "aeneas_def": "homes_txn.harness_mask_bits",
@@ -575,7 +575,7 @@
     {
       "rule_id": "HW-FCORE-045",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::harness_effect_allowed",
       "aeneas_def": "homes_txn.harness_effect_allowed",
@@ -587,7 +587,7 @@
     {
       "rule_id": "HW-FCORE-046",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::begin_staged_publication",
       "aeneas_def": "homes_txn.begin_staged_publication",
@@ -599,7 +599,7 @@
     {
       "rule_id": "HW-FCORE-047",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::commit_staged_publication",
       "aeneas_def": "homes_txn.commit_staged_publication",
@@ -611,7 +611,7 @@
     {
       "rule_id": "HW-FCORE-048",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::begin_publication",
       "aeneas_def": "homes_txn.begin_publication",
@@ -623,7 +623,7 @@
     {
       "rule_id": "HW-FCORE-049",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::commit_publication",
       "aeneas_def": "homes_txn.commit_publication",
@@ -635,7 +635,7 @@
     {
       "rule_id": "HW-FCORE-050",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::recover_publication",
       "aeneas_def": "homes_txn.recover_publication",
@@ -647,7 +647,7 @@
     {
       "rule_id": "HW-FCORE-051",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::lock_schema_readable",
       "aeneas_def": "homes_txn.lock_schema_readable",
@@ -659,7 +659,7 @@
     {
       "rule_id": "HW-FCORE-052",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::marker_schema_readable",
       "aeneas_def": "homes_txn.marker_schema_readable",
@@ -671,7 +671,7 @@
     {
       "rule_id": "HW-FCORE-053",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::homes_txn::validate_provider_timeout",
       "aeneas_def": "homes_txn.validate_provider_timeout",
@@ -683,7 +683,7 @@
     {
       "rule_id": "HW-FCORE-054",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::check_skill_inert",
       "aeneas_def": "skills.check_skill_inert",
@@ -695,7 +695,7 @@
     {
       "rule_id": "HW-FCORE-055",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::decide_skill_file_admission",
       "aeneas_def": "skills.decide_skill_file_admission",
@@ -707,7 +707,7 @@
     {
       "rule_id": "HW-FCORE-056",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::check_required_file_present",
       "aeneas_def": "skills.check_required_file_present",
@@ -719,7 +719,7 @@
     {
       "rule_id": "HW-FCORE-057",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::check_codex_skill_bounds",
       "aeneas_def": "skills.check_codex_skill_bounds",
@@ -731,7 +731,7 @@
     {
       "rule_id": "HW-FCORE-058",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::parse_skill_capability_set",
       "aeneas_def": "skills.parse_skill_capability_set",
@@ -743,7 +743,7 @@
     {
       "rule_id": "HW-FCORE-059",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::evaluate_skill_admission",
       "aeneas_def": "skills.evaluate_skill_admission",
@@ -755,7 +755,7 @@
     {
       "rule_id": "HW-FCORE-060",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::evaluate_skill_capability",
       "aeneas_def": "skills.evaluate_skill_capability",
@@ -767,7 +767,7 @@
     {
       "rule_id": "HW-FCORE-061",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::check_inert_file_mode",
       "aeneas_def": "skills.check_inert_file_mode",
@@ -779,7 +779,7 @@
     {
       "rule_id": "HW-FCORE-062",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::parse_skill_support_mask",
       "aeneas_def": "skills.parse_skill_support_mask",
@@ -791,7 +791,7 @@
     {
       "rule_id": "HW-FCORE-063",
       "spec_key": "FSPEC-001",
-      "spec_rev_id": "rev_ndu4oqfax4pql7jcuqrqkvpo7q",
+      "spec_rev_id": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
       "rust_crate": "curator-core",
       "rust_symbol": "curator_core::skills::skill_support_mask_bits",
       "aeneas_def": "skills.skill_support_mask_bits",
@@ -805,7 +805,7 @@
     {
       "rule_id": "HW-VREPO-001",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "cli",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -816,7 +816,7 @@
     {
       "rule_id": "HW-VREPO-002",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -827,7 +827,7 @@
     {
       "rule_id": "HW-VREPO-003",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -838,7 +838,7 @@
     {
       "rule_id": "HW-VREPO-004",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -849,7 +849,7 @@
     {
       "rule_id": "HW-VREPO-005",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -860,7 +860,7 @@
     {
       "rule_id": "HW-VREPO-006",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "os",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -871,7 +871,7 @@
     {
       "rule_id": "HW-VREPO-007",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "curator-shell",
@@ -882,7 +882,7 @@
     {
       "rule_id": "HW-VREPO-008",
       "spec_key": "SPEC-027",
-      "spec_rev_id": "rev_ukfqyja2dann7gdh4j2fpp7c54",
+      "spec_rev_id": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
       "boundary_reason": "io",
       "conf_key": "CONF-018",
       "test_crate": "curator-conformance",
@@ -893,7 +893,7 @@
     {
       "rule_id": "HW-PRESET-001",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "io",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",
@@ -904,7 +904,7 @@
     {
       "rule_id": "HW-PRESET-002",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "cli",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",
@@ -915,7 +915,7 @@
     {
       "rule_id": "HW-PRESET-003",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "cli",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",
@@ -926,7 +926,7 @@
     {
       "rule_id": "HW-PRESET-004",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "io",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",
@@ -937,7 +937,7 @@
     {
       "rule_id": "HW-PRESET-005",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "os",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",
@@ -948,7 +948,7 @@
     {
       "rule_id": "HW-PRESET-006",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "os",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",
@@ -959,7 +959,7 @@
     {
       "rule_id": "HW-PRESET-007",
       "spec_key": "SPEC-028",
-      "spec_rev_id": "rev_bwyniz7ylchsgvzg7mxe5bp2zy",
+      "spec_rev_id": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
       "boundary_reason": "io",
       "conf_key": "CONF-019",
       "test_crate": "curator-conformance",

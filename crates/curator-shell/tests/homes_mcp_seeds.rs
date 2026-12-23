@@ -134,13 +134,14 @@ fn harness_env_table_covers_the_four_catalog_harnesses() {
         ("CLAUDE_CONFIG_DIR", vec![], "CLAUDE.md", "skills", ".agent-context/mcp/claude_code.json", Some(".claude")),
         ("CODEX_HOME", vec![], "AGENTS.md", "skills", "curator-mcp.config.toml", Some(".codex")),
         ("KIMI_CODE_HOME", vec![], "AGENTS.md", "skills", "mcp.json", Some(".kimi-code")),
+        ("PI_CODING_AGENT_DIR", vec![], "AGENTS.md", "skills", "", Some(".pi/agent")),
     ]);
     assert_eq!(harness_launch_env(Harness::Antigravity, "file", false), &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")]);
     assert_eq!(harness_launch_env(Harness::Antigravity, "native", true), &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")]);
     assert_eq!(harness_launch_env(Harness::Antigravity, "keychain", false), &[]);
     assert_eq!(harness_launch_env(Harness::Antigravity, "keychain", true), &[]);
     assert_eq!(harness_launch_env(Harness::Antigravity, "native", false), &[]);
-    for other in [Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode] {
+    for other in [Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode, Harness::Pi] {
         assert_eq!(harness_launch_env(other, "file", true), &[]);
     }
 }
@@ -347,20 +348,20 @@ fn markers_are_v3_or_v7_and_skills_stay_inert() -> Result {
     f.native(".kimi-code/region", "eu")?;
     let report = f.materialize(&[], None)?;
     let versions: Vec<_> = report.homes.iter().map(|h| (h.harness.as_str(), h.marker_version)).collect();
-    assert_eq!(versions, vec![("antigravity", Some(3)), ("claude_code", Some(3)), ("codex_cli", Some(7)), ("kimi_code", Some(3))]);
+    assert_eq!(versions, vec![("antigravity", Some(3)), ("claude_code", Some(3)), ("codex_cli", Some(7)), ("kimi_code", Some(3)), ("pi", Some(3))]);
     for h in CATALOG {
         assert_ne!(f.marker(h)?.get("version"), Some(&json!(4)));
         assert_eq!(mode(&f.home(h).join(harness_env_spec(h).skills_path).join("helper/SKILL.md"))?, 0o600);
     }
     let inspected = homes::inspect_managed_homes(&f.env, curator_core::HARNESS_ALL_MASK)?;
     assert!(inspected.homes.iter().all(|h| h.drift.is_empty()), "{:?}", inspected.homes);
-    assert_eq!(inspected.homes.iter().map(|h| h.marker_version).collect::<Vec<_>>(), vec![Some(3), Some(3), Some(7), Some(3)]);
+    assert_eq!(inspected.homes.iter().map(|h| h.marker_version).collect::<Vec<_>>(), vec![Some(3), Some(3), Some(7), Some(3), Some(3)]);
 
     // The legacy entrypoint has no native home: nothing is linked, Codex still records seed C.
     let g = Fx::new()?;
     g.native(".codex/auth.json", "{}")?;
     let legacy = homes::materialize_managed_homes(&g.env, "starter", &lock()?, b"ctx\n", &BTreeMap::new(), curator_core::HARNESS_ALL_MASK, &BTreeMap::new())?;
-    assert_eq!(legacy.homes.iter().map(|h| h.marker_version).collect::<Vec<_>>(), vec![Some(3), Some(3), Some(7), Some(3)]);
+    assert_eq!(legacy.homes.iter().map(|h| h.marker_version).collect::<Vec<_>>(), vec![Some(3), Some(3), Some(7), Some(3), Some(3)]);
     assert!(fs::symlink_metadata(g.home(Harness::CodexCli).join("auth.json")).is_err());
     Ok(())
 }
@@ -430,13 +431,13 @@ fn mcp_writers_emit_native_files_and_ownership_for_all_harnesses() -> Result {
     let report = install_mcp_batch(&batch(&f, &servers, &policy, false))?;
     assert!(report.published);
     assert_eq!(report.message, Some("MCP configuration installed. Authentication not checked."));
-    assert!(states(&report).iter().all(|(_, s)| s == "added"));
+    assert!(states(&report).iter().all(|(e, s)| if e == "pi" { s == "unqualified" } else { s == "added" }));
     let json_doc = "{\"mcpServers\":{\"alpha\":{\"args\":[\"--stdio\"],\"command\":\"run-alpha\",\"type\":\"stdio\"}}}\n";
     for h in [Harness::Antigravity, Harness::ClaudeCode, Harness::KimiCode] {
         assert_eq!(native_mcp(&f, h)?, json_doc);
     }
     assert_eq!(native_mcp(&f, Harness::CodexCli)?, "[mcp_servers.alpha]\ncommand = \"run-alpha\"\nargs = [\"--stdio\"]\n");
-    for h in CATALOG {
+    for h in [Harness::Antigravity, Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode] {
         let path = ownership(&f, h)?;
         assert_eq!(mode(&path)?, 0o600);
         let record = json_ccj::require_canonical(&fs::read(&path)?)?;
@@ -444,7 +445,7 @@ fn mcp_writers_emit_native_files_and_ownership_for_all_harnesses() -> Result {
         assert_eq!(record.get("capability"), Some(&json!("profile-mcp-native-writer-v1")));
     }
     let status = status_mcp_batch(&batch(&f, &servers, &policy, false))?;
-    assert!(!status.published && states(&status).iter().all(|(_, s)| s == "unchanged"));
+    assert!(!status.published && states(&status).iter().all(|(e, s)| if e == "pi" { s == "unqualified" } else { s == "unchanged" }));
     let again = install_mcp_batch(&batch(&f, &servers, &policy, false))?;
     assert!(!again.published && again.message.is_none());
     Ok(())
@@ -461,7 +462,7 @@ fn mcp_writers_preserve_foreign_entries_and_dry_run_is_inert() -> Result {
     put(&f.home(Harness::KimiCode), "mcp.json", "{\"theme\":\"x\"}")?;
     let (servers, policy) = ([server("alpha", &[])], policy(&[]));
     let dry = install_mcp_batch(&batch(&f, &servers, &policy, true))?;
-    assert!(!dry.published && states(&dry).iter().all(|(_, s)| s == "would:added"));
+    assert!(!dry.published && states(&dry).iter().all(|(e, s)| if e == "pi" { s == "unqualified" } else { s == "would:added" }));
     assert_eq!(native_mcp(&f, Harness::ClaudeCode)?, foreign_json);
     assert!(!f.manager.join("mcp-native-v1").exists());
 
@@ -529,7 +530,7 @@ fn mcp_package_allowlist_and_transport_gate_installs() -> Result {
 #[test]
 fn s4_forbidden_names_and_passable_ceiling_refuse() -> Result {
     let forbidden = ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "HOME", "SHELLOPTS", "BASH_ENV", "IFS", "PS4",
-        "HALIGWARD_HOME", "ARCHON_TOKEN", "CURATOR_HOME", "PYTHONPATH", "NODE_OPTIONS", "PERL5OPT", "RUBYOPT",
+        "HALIGWARD_HOME", "ARCHON_TOKEN", "CURATOR_HOME", "PI_CODING_AGENT_DIR", "pi_coding_agent_dir", "PYTHONPATH", "NODE_OPTIONS", "PERL5OPT", "RUBYOPT",
         "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "BASH_FUNC_x%%", "1BAD"];
     for name in forbidden {
         let listed = policy(&[name]);
@@ -1117,6 +1118,77 @@ fn workspace_pre_trust_concurrent_writers_keep_both_workspaces() -> Result {
                 assert!(!f.trust(h, ws)?.written, "{h:?} lost {ws:?}");
             }
         }
+    }
+    Ok(())
+}
+
+// Claim (DIR-228, Gate-1 P1-3/P2-4): `pi` links ~/.pi/agent/{auth.json,models.json} in shared
+// mode, retires recorded links on isolated, refuses unrecorded/dangling symlinks in isolated mode
+// and at inspect time, preserves regular files, and rejects colliding managed_spec overrides.
+#[test]
+fn pi_passthrough_isolation_unrecorded_symlink_and_override_guards() -> Result {
+    let f = Fx::new()?;
+    f.native(".pi/agent/auth.json", "{\"k\":\"a\"}")?;
+    f.native(".pi/agent/models.json", "{\"providers\":{}}")?;
+    f.materialize(&[], None)?;
+    let home = f.home(Harness::Pi);
+    assert!(is_link_to(&home.join("auth.json"), &f.native.join(".pi/agent/auth.json"))?);
+    assert!(is_link_to(&home.join("models.json"), &f.native.join(".pi/agent/models.json"))?);
+    assert_eq!(f.marker(Harness::Pi)?.get("version"), Some(&json!(3)));
+    // Shared -> isolated retires recorded links cleanly; post-isolation symlink fails inspect.
+    f.materialize_isolated(&[], &[("pi", "isolated")], None)?;
+    assert!(fs::symlink_metadata(home.join("auth.json")).is_err() && fs::symlink_metadata(home.join("models.json")).is_err());
+    assert!(homes::inspect_managed_homes(&f.env, curator_core::HARNESS_PI_BIT)?.homes[0].drift.is_empty());
+    std::os::unix::fs::symlink(f.native.join(".pi/agent/models.json"), home.join("models.json"))?;
+    assert!(homes::inspect_managed_homes(&f.env, curator_core::HARNESS_PI_BIT)?.homes[0].drift.iter().any(|d| d.contains("invalid isolated credential models.json")));
+    // Unrecorded live symlink refuses fail-closed on isolated materialization — even under empty Passthrough override.
+    for ov in [None, Some(overrides(Harness::Pi, json!({"Passthrough":{"default":[]}})))] {
+        let err = f.materialize_isolated(&[], &[("pi", "isolated")], ov.as_ref()).err().ok_or("unrecorded link must refuse")?;
+        assert_eq!(code(&err), "path_escape_refused");
+    }
+    fs::remove_file(home.join("models.json"))?;
+    // Hard-linked credential file (sharing native inode) refuses fail-closed in BOTH preflight and inspect.
+    fs::hard_link(f.native.join(".pi/agent/auth.json"), home.join("auth.json"))?;
+    assert!(homes::inspect_managed_homes(&f.env, curator_core::HARNESS_PI_BIT)?.homes[0].drift.iter().any(|d| d.contains("invalid isolated credential auth.json")));
+    assert_eq!(code(&f.materialize_isolated(&[], &[("pi", "isolated")], None).err().ok_or("hard link must refuse")?), "path_escape_refused");
+    fs::remove_file(home.join("auth.json"))?;
+    // Tool-owned single-link regular file survives isolated materialization cleanly; custom override path is inspected.
+    fs::write(home.join("auth.json"), "tool-owned")?;
+    let custom = overrides(Harness::Pi, json!({"Passthrough":{"default":[{"Path":"extra.json","Strategy":"file-link"}]}}));
+    f.materialize_isolated(&[], &[("pi", "isolated")], Some(&custom))?;
+    assert_eq!(fs::read_to_string(home.join("auth.json"))?, "tool-owned");
+    std::os::unix::fs::symlink(f.native.join(".pi/agent/models.json"), home.join("extra.json"))?;
+    assert!(homes::inspect_managed_homes(&f.env, curator_core::HARNESS_PI_BIT)?.homes[0].drift.iter().any(|d| d.contains("extra.json")));
+    // Gate-2 R2 P1-3: `in-place` isolated record must NOT authorize symlink retirement, and historical hard link refuses even without override.
+    assert_eq!(code(&f.materialize_isolated(&[], &[("pi", "isolated")], None).err().ok_or("in-place symlink must refuse")?), "path_escape_refused");
+    fs::remove_file(home.join("extra.json"))?;
+    fs::hard_link(f.native.join(".pi/agent/auth.json"), home.join("extra.json"))?;
+    assert_eq!(code(&f.materialize_isolated(&[], &[("pi", "isolated")], None).err().ok_or("historical hard link must refuse")?), "path_escape_refused");
+    fs::remove_file(home.join("extra.json"))?;
+    // Gate-2 R2 P1-4: isolated Kimi `credentials/` directory with regular file passes; hard-linked inner file refuses.
+    let kf = Fx::new()?; kf.native(".kimi-code/credentials/kimi-code.json", "{}")?;
+    kf.materialize_isolated(&[], &[("kimi_code", "isolated")], None)?;
+    let kc = kf.home(Harness::KimiCode).join("credentials"); fs::create_dir_all(&kc)?;
+    fs::write(kc.join("kimi-code.json"), "{}")?;
+    assert!(homes::inspect_managed_homes(&kf.env, curator_core::HARNESS_KIMI_CODE_BIT)?.homes[0].drift.is_empty());
+    kf.materialize_isolated(&[], &[("kimi_code", "isolated")], None)?;
+    fs::hard_link(kf.native.join(".kimi-code/credentials/kimi-code.json"), kc.join("linked.json"))?;
+    assert!(!homes::inspect_managed_homes(&kf.env, curator_core::HARNESS_KIMI_CODE_BIT)?.homes[0].drift.is_empty());
+    assert_eq!(code(&kf.materialize_isolated(&[], &[("kimi_code", "isolated")], None).err().ok_or("kimi inner hard link must refuse")?), "path_escape_refused");
+    // Managed-spec override colliding with managed surfaces, built-in spelling, or duplicate/overlapping destinations refuses.
+    for list in [
+        json!([{"Path":"AGENTS.md","Strategy":"file-link"}]),
+        json!([{"Path":"AGENTS.md/child","Strategy":"file-link"}]),
+        json!([{"Path":".agent-environment.json","Strategy":"file-link"}]),
+        json!([{"Path":".agent-environment.json/child","Strategy":"file-link"}]),
+        json!([{"Path":"skills/rogue","Strategy":"file-link"}]),
+        json!([{"Path":"AUTH.JSON","Strategy":"file-link"}]),
+        json!([{"Path":"auth.json","FileLinkTarget":"auth.json","Strategy":"file-link"},{"Path":"auth.json","FileLinkTarget":"models.json","Strategy":"file-link"}]),
+        json!([{"Path":"auth.json","Strategy":"file-link"},{"Path":"AUTH.JSON","Strategy":"file-link"}]),
+        json!([{"Path":"creds","Strategy":"file-link"},{"Path":"creds/sub","Strategy":"file-link"}]),
+    ] {
+        let bad = overrides(Harness::Pi, json!({"Passthrough":{"default":list}}));
+        assert_eq!(code(&Fx::new()?.materialize(&[], Some(&bad)).err().ok_or("collision must refuse")?), "path_escape_refused");
     }
     Ok(())
 }

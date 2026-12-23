@@ -1231,3 +1231,108 @@ fn real_catalog_provider_contract_when_provisioned() -> TestResult {
     assert!(!catalog.exists());
     Ok(())
 }
+
+// Claim (DIR-228, Gate-1 P1-1/P1-2/P1-4): `pi` credential_store reconciles runtime vs wildcard,
+// config-only `pi` models never touch `catalog.toml` and never pollute non-Pi probes in either batch order.
+#[test]
+fn pi_credential_reconcile_and_order_independent_mixed_model_batches() -> TestResult {
+    use curator_shell::config_store::merged;
+    let (_t, store) = setup()?;
+    let rt_only = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{},"runtimes":{"pi":{"enabled":true,"credential_store":"keychain"}}});
+    let wc_only = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{},"environments":{"credential_store":{"*":{"pi":"file"}}}});
+    let both = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{},"runtimes":{"pi":{"enabled":true,"credential_store":"keychain"}},"environments":{"credential_store":{"*":{"pi":"file"}}}});
+    assert_eq!(merged(&rt_only, &json!({}), &[])?.raw().pointer("/environments/credential_store/*/pi"), Some(&json!("keychain")));
+    assert_eq!(merged(&wc_only, &json!({}), &[])?.raw().pointer("/runtimes/pi/credential_store"), Some(&json!("file")));
+    assert_eq!(merged(&both, &json!({}), &[])?.raw().pointer("/runtimes/pi/credential_store"), Some(&json!("file")));
+    assert_eq!(merged(&both, &json!({}), &[])?.raw().pointer("/environments/credential_store/*/pi"), Some(&json!("file")));
+    assert!(AgentApi::new(store).guide()?.pointer("/vocabularies/harnesses").and_then(Value::as_array).is_some_and(|a| a.contains(&json!("pi"))));
+
+    // Gate-2 P2-2: library ModelEdit(remove=true) under matching HOME asserts exact `invalid_knob_value` + valid control, and `set_env(runtimes.pi)` rejects non-"none" reasoning.
+    assert!(curator_wire::knob::parse_knob_value(
+        &curator_wire::knob::KnobAddress::Runtime { harness: Harness::Pi },
+        json!({"enabled":true,"allowed_models":[{"id":"m1","reasoning":["high"]}]})
+    ).is_err());
+    let (temp_rm, st_rm) = setup()?;
+    seed(&st_rm, &json!({"schema_version":12,"projects":{},"skills_root":"skills","runtimes":{"pi":{"enabled":true,"allowed_models":[{"id":"m1","reasoning":["none"]}]}}}))?;
+    let mut rm_cmd = Command::new(std::env::current_exe()?);
+    clean_model_env(&mut rm_cmd, temp_rm.path());
+    rm_cmd.args(["--exact", "pi_remove_model_edit_child", "--nocapture"]).env("MODEL_TEST_PI_REMOVE", "1");
+    check_call(&mut rm_cmd)?;
+
+    // Mixed batches in both 2-harness & 3-harness orders: assert observed baseline probes + refusal controls.
+    let probe_script = |temp: &TempDir, name: &str, extra_guard: &str| -> std::io::Result<(String, std::path::PathBuf)> {
+        let log = temp.path().join("probes.log");
+        let body = format!(
+            "if [ \"$1\" = capabilities ]; then printf '%s\\n' '{{\"protocol\":\"runtime-provider/v1\",\"model_catalog\":{{\"schema_version\":1,\"effort_order\":[\"low\",\"medium\",\"high\"],\"vendors\":{{}},\"compiled_models\":[],\"runtime_declarations\":[{{\"vendor\":\"openai\",\"system\":\"codex\",\"id\":\"codex\",\"models\":[]}},{{\"vendor\":\"moonshot\",\"system\":\"kimi\",\"id\":\"kimi\",\"models\":[]}}]}}}}'; exit 0; fi\n\
+body=$(cat); sys=$(printf '%s' \"$body\" | sed -n 's/.*\"env_id\":\"\\([^\"]*\\)\".*/\\1/p'); mod=$(printf '%s' \"$body\" | sed -n 's/.*\"model\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+[ \"$sys\" = codex_cli ] && sys=codex; [ \"$sys\" = kimi_code ] && sys=kimi\n\
+catf=\"$HOME/.curator/catalog.toml\"; printf '%s:%s\\n' \"$sys\" \"$mod\" >> '{}'\n\
+{extra_guard}\n\
+if [ -n \"$mod\" ]; then argv=\"[\\\"--model\\\",\\\"$mod\\\"]\"; else argv=null; fi\n\
+printf '{{\"protocol\":\"runtime-provider/v1\",\"system\":\"%s\",\"binary\":\"/bin/true\",\"argv\":%s,\"env\":[]}}\\n' \"$sys\" \"$argv\"",
+            log.display()
+        );
+        Ok((script(temp, name, &body)?, log))
+    };
+    for order in [
+        r#"add_runtime_model(harness="pi",id="shared-id",tiers=["fast"],reasoning=["none"]);add_runtime_model(harness="codex_cli",id="other-m",tiers=["mid"],reasoning=["high"])"#,
+        r#"add_runtime_model(harness="codex_cli",id="other-m",tiers=["mid"],reasoning=["high"]);add_runtime_model(harness="pi",id="shared-id",tiers=["fast"],reasoning=["none"])"#,
+    ] {
+        let (temp, st) = setup()?;
+        let (mock, log) = probe_script(&temp, "rt-pi", "")?;
+        model_seed(&st, &mock, true)?;
+        check_call(&mut model_call(temp.path(), order, "", false)?)?;
+        let probes = fs::read_to_string(&log)?;
+        assert!(probes.contains("pi:\n") && probes.contains("codex:\n"), "missing baseline probes: {probes}");
+        let cat = fs::read_to_string(st.paths.write_path().with_file_name("catalog.toml"))?;
+        assert!(cat.contains("other-m") && !cat.contains("shared-id") && !cat.contains("\"pi\""), "{cat}");
+        assert_eq!(st.load_effective()?.user_raw.pointer("/runtimes/pi/allowed_models/0/id"), Some(&json!("shared-id")));
+    }
+    // Gate-2 P2-1: 3-harness permutation (Pi + Codex + Kimi) where provider rejects only Kimi baseline refuses identically in BOTH orders.
+    for order in [
+        r#"add_runtime_model(harness="pi",id="p1",reasoning=["none"]);remove_runtime_model(harness="codex_cli",id="c1",vendor="openai");remove_runtime_model(harness="kimi_code",id="k1",vendor="moonshot")"#,
+        r#"add_runtime_model(harness="pi",id="p1",reasoning=["none"]);remove_runtime_model(harness="kimi_code",id="k1",vendor="moonshot");remove_runtime_model(harness="codex_cli",id="c1",vendor="openai")"#,
+    ] {
+        let (temp, st) = setup()?;
+        let (mock, log) = probe_script(&temp, "rt-kimi-fail", r#"if [ "$sys" = kimi ] && [ -z "$mod" ]; then printf '{"protocol":"runtime-provider/v1","error":{"code":"model_not_supported"}}\n'; exit 1; fi"#)?;
+        model_seed(&st, &mock, true)?;
+        let before_cfg = fs::read_to_string(st.paths.write_path())?;
+        check_call(&mut model_call(temp.path(), order, "*", false)?)?;
+        assert!(fs::read_to_string(&log)?.contains("kimi:\n"));
+        assert_eq!(fs::read_to_string(st.paths.write_path())?, before_cfg);
+    }
+    // Gate-2 P1-5: mixed config_first (via add_runtime_model OR equivalent set_env(runtimes.pi)) MUST reject if prior catalog rejects Pi baseline!
+    for pi_batch in [
+        r#"remove_runtime_model(harness="codex_cli",id="old-codex");add_runtime_model(harness="pi",id="p1",reasoning=["none"])"#,
+        r#"remove_runtime_model(harness="codex_cli",id="old-codex");set_env(knob="runtimes.pi",value={"enabled":true,"allowed_models":[{"id":"p1","reasoning":["none"]}]})"#,
+    ] {
+        let (temp, st) = setup()?;
+        let (mock, _log) = probe_script(&temp, "rt-prior-pi", r#"if [ "$sys" = pi ] && [ -z "$mod" ] && grep -q 'old-codex' "$catf" 2>/dev/null; then printf '{"protocol":"runtime-provider/v1","error":{"code":"model_not_supported"}}\n'; exit 1; fi"#)?;
+        model_seed(&st, &mock, true)?;
+        check_call(&mut model_call(temp.path(), r#"add_runtime_model(harness="codex_cli",id="old-codex",reasoning=["high"])"#, "", false)?)?;
+        let (before_cfg, before_cat) = (fs::read_to_string(st.paths.write_path())?, fs::read_to_string(st.paths.write_path().with_file_name("catalog.toml"))?);
+        check_call(&mut model_call(temp.path(), pi_batch, "*", false)?)?;
+        assert_eq!(fs::read_to_string(st.paths.write_path())?, before_cfg);
+        assert_eq!(fs::read_to_string(st.paths.write_path().with_file_name("catalog.toml"))?, before_cat);
+    }
+    Ok(())
+}
+
+#[test]
+fn pi_remove_model_edit_child() -> TestResult {
+    if std::env::var_os("MODEL_TEST_PI_REMOVE").is_none() { return Ok(()); }
+    let home = std::path::PathBuf::from(std::env::var("HOME")?);
+    let mut paths = ConfigPaths::new(&home, None);
+    paths.system_config_path = home.join("system.json");
+    let st = ConfigStore::new(paths);
+    let err = st.apply_edit(ConfigOp::Model(curator_shell::config_store::ModelEdit {
+        harness: Harness::Pi, id: "m1".into(), remove: true, vendor: None, tiers: None,
+        reasoning: vec!["high".into()], recommended: None, notes: None, window: None,
+    }), true).err().ok_or("non-none remove must fail")?;
+    assert_eq!(err.code(), "invalid_knob_value");
+    st.apply_edit(ConfigOp::Model(curator_shell::config_store::ModelEdit {
+        harness: Harness::Pi, id: "m1".into(), remove: true, vendor: None, tiers: None,
+        reasoning: vec![], recommended: None, notes: None, window: None,
+    }), true)?;
+    Ok(())
+}

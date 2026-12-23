@@ -1,4 +1,4 @@
-//! `HW-PARITY-005`: built-in first-install MCP native writers for the four catalog harnesses.
+//! `HW-PARITY-005`: built-in first-install MCP native writers for qualified catalog harnesses.
 //! Entries are appended byte-preservingly next to foreign entries, bound by protected ownership
 //! records (`mcp-native-v1/ownership/<K>.json`) and gated by the package allowlist, the
 //! `passable_env_names` ceiling and the Security Audit S4 forbidden environment names.
@@ -26,7 +26,7 @@ pub const PUBLISHED: &str = "MCP configuration installed. Authentication not che
 /// S4 exact names (compared ASCII-uppercased): shell startup/option hooks, manager and home
 /// selectors, resolver, TLS-trust and proxy redirection, and credential variables no profile MCP
 /// server may request. Any `*_PROXY` name is refused by suffix as well.
-pub const FORBIDDEN_MCP_ENV_NAMES: [&str; 62] = [
+pub const FORBIDDEN_MCP_ENV_NAMES: [&str; 63] = [
     "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
     "PS4", "PROMPT_COMMAND", "ZDOTDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
     "XDG_STATE_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY",
@@ -37,7 +37,8 @@ pub const FORBIDDEN_MCP_ENV_NAMES: [&str; 62] = [
     "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_CLOUD_QUOTA_PROJECT", "KIMI_API_KEY", "MOONSHOT_API_KEY", "AGY_ADC_AUTH",
     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME", "KIMI_CODE_HOME", "ANTIGRAVITY_HOME", "CSK_PROJECT_ROOT", "GEMINI_API_KEY",
+    "CODEX_HOME", "KIMI_CODE_HOME", "ANTIGRAVITY_HOME", "PI_CODING_AGENT_DIR", "CSK_PROJECT_ROOT",
+    "GEMINI_API_KEY",
 ];
 /// S4 prefixes (compared ASCII-uppercased): dynamic loaders, interpreter injection, exported shell
 /// functions, manager namespaces, cloud credential families, Git hooks (`GIT_SSH`, `GIT_ASKPASS`,
@@ -807,6 +808,13 @@ struct Plan {
 fn plan(batch: &McpBatch, h: Harness, mode: Mode) -> Result<Plan, ProfileError> {
     let env = h.canonical();
     let rel = harness_env_spec(h).mcp_path;
+    if rel.is_empty() {
+        let rows = batch.servers.iter()
+            .filter(|s| s.environments.as_ref().is_none_or(|list| list.iter().any(|e| e == env)))
+            .map(|s| McpRow { name: s.name.clone(), environment: env.into(), path: String::new(), state: "unqualified".into() })
+            .collect();
+        return Ok(Plan { rows, native: None, ownership: None });
+    }
     let home = batch.env_root.join(env);
     reject_symlinks(&home)?;
     let native_path = home.join(rel);

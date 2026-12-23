@@ -2,9 +2,9 @@ use crate::common::*;
 use curator_core::*;
 use proptest::prelude::*;
 
-// Claim (HW-CORE-005): the closed catalog has exactly four harnesses with
+// Claim (HW-CORE-005): the closed catalog has exactly five harnesses with
 // distinct single-bit masks whose union is HARNESS_ALL_MASK, and index lookup
-// round-trips 0..=3 while index 4 and above are unsupported.
+// round-trips 0..=4 while index 5 and above are unsupported.
 #[test]
 fn harness_catalog_closed() {
     let mut union = 0u32;
@@ -17,8 +17,14 @@ fn harness_catalog_closed() {
         assert_eq!(harness_from_index(idx), Ok(*h));
     }
     assert_eq!(union, HARNESS_ALL_MASK);
-    for idx in [4u32, 5, 255, u32::MAX] {
+    for idx in [5u32, 6, 255, u32::MAX] {
         assert_eq!(harness_from_index(idx), Err(CoreError::UnsupportedHarness));
+    }
+    // Legacy 4-harness mask 0x0F leaves Harness::Pi disabled with zero effects.
+    let legacy = parse_harness_mask(0x0F);
+    assert!(legacy.is_ok());
+    if let Ok(legacy) = legacy {
+        assert_eq!(harness_effect_allowed(legacy, Harness::Pi), Err(CoreError::HarnessDisabled));
     }
 }
 
@@ -150,7 +156,7 @@ proptest! {
     // Claim (HW-CORE-005): for in-catalog masks, an effect is allowed iff the
     // harness bit is set; otherwise it is refused as harness_disabled.
     #[test]
-    fn effect_allowed_iff_bit_set(mask in 0u32..=0xF, h in any_harness()) {
+    fn effect_allowed_iff_bit_set(mask in 0u32..=0x1F, h in any_harness()) {
         let parsed = parse_harness_mask(mask);
         prop_assert!(parsed.is_ok());
         if let Ok(parsed) = parsed {
@@ -166,7 +172,7 @@ proptest! {
 
     // Claim: masks with bits outside the closed catalog are refused at parse time.
     #[test]
-    fn out_of_catalog_mask_refused(mask in 0x10u32..) {
+    fn out_of_catalog_mask_refused(mask in 0x20u32..) {
         prop_assert_eq!(parse_harness_mask(mask), Err(CoreError::UnsupportedHarness));
     }
 

@@ -937,6 +937,235 @@
    ]
   },
   {
+   "id": "compose-5h-pi-default-drop",
+   "refs": [
+    "HW-PARITY-002",
+    "CONF-015-02"
+   ],
+   "kind": "compose_render",
+   "lock": {
+    "schema_version": 4,
+    "hash_version": 2,
+    "root": "parity-root",
+    "members": [
+     {
+      "kind": "context",
+      "name": "parity-deep",
+      "source": "example.com/parity/profiles",
+      "directory": "contexts/parity-deep",
+      "version": "0.3.0",
+      "commit": "2222222222222222222222222222222222222222",
+      "weight": 80,
+      "required_by": [
+       "parity-direct"
+      ],
+      "overlay": false
+     },
+     {
+      "kind": "context",
+      "name": "parity-direct",
+      "source": "example.com/parity/profiles",
+      "directory": "contexts/parity-direct",
+      "version": "1.4.0",
+      "commit": "2222222222222222222222222222222222222222",
+      "weight": 60,
+      "required_by": [
+       "parity-root"
+      ],
+      "overlay": false
+     },
+     {
+      "kind": "context",
+      "name": "parity-overlay",
+      "source": "example.com/parity/profiles",
+      "directory": "contexts/parity-overlay",
+      "version": "2.0.0-rc.1",
+      "commit": "2222222222222222222222222222222222222222",
+      "weight": 40,
+      "required_by": [
+       "parity-root"
+      ],
+      "overlay": true
+     },
+     {
+      "kind": "context",
+      "name": "parity-root",
+      "source": "example.com/parity/profiles",
+      "directory": "contexts/parity-root",
+      "version": "1.0.0",
+      "commit": "2222222222222222222222222222222222222222",
+      "weight": 10,
+      "required_by": [],
+      "overlay": false
+     },
+     {
+      "kind": "context",
+      "name": "parity-tail",
+      "source": "example.com/parity/profiles",
+      "directory": "contexts/parity-tail",
+      "version": "0.1.0",
+      "commit": "2222222222222222222222222222222222222222",
+      "weight": 90,
+      "required_by": [
+       "parity-deep"
+      ],
+      "overlay": false
+     }
+    ],
+    "precedence": {
+     "winner": "higher-weight",
+     "placement": "winner-last"
+    },
+    "codex_settings": {},
+    "codex_settings_contributions": []
+   },
+   "harness": "pi",
+   "packages": {
+    "parity-root": {
+     "manifest": {
+      "schema_version": 1,
+      "name": "parity-root",
+      "version": "1.0.0",
+      "context": {
+       "modules": [
+        {
+         "path": "root.md"
+        },
+        {
+         "path": "root-claude.md",
+         "environments": [
+          "claude_code"
+         ]
+        },
+        {
+         "path": "root-system.md",
+         "class": "system"
+        }
+       ]
+      }
+     },
+     "files": {
+      "root.md": "# Parity root\n\nGuidance for every catalog harness.\n",
+      "root-claude.md": "Root note for claude_code only.\n",
+      "root-system.md": "Root system prompt: direct, never part of the monolithic document.\n"
+     }
+    },
+    "parity-overlay": {
+     "manifest": {
+      "schema_version": 1,
+      "name": "parity-overlay",
+      "version": "2.0.0-rc.1",
+      "context": {
+       "modules": [
+        {
+         "path": "overlay-system.md",
+         "class": "system"
+        },
+        {
+         "path": "overlay-agy-kimi.md",
+         "environments": [
+          "antigravity",
+          "kimi_code"
+         ]
+        }
+       ]
+      }
+     },
+     "files": {
+      "overlay-system.md": "Overlay system prompt: direct, admitted.\n",
+      "overlay-agy-kimi.md": "Overlay note shared by antigravity and kimi_code.\n"
+     }
+    },
+    "parity-direct": {
+     "manifest": {
+      "schema_version": 1,
+      "name": "parity-direct",
+      "version": "1.4.0",
+      "context": {
+       "modules": [
+        {
+         "path": "direct-codex.md",
+         "environments": [
+          "codex_cli"
+         ]
+        },
+        {
+         "path": "direct-agy.md",
+         "environments": [
+          "antigravity"
+         ]
+        },
+        {
+         "path": "direct-shared.md"
+        },
+        {
+         "path": "direct-kimi.md",
+         "environments": [
+          "kimi_code"
+         ]
+        }
+       ]
+      }
+     },
+     "files": {
+      "direct-codex.md": "Direct note for codex_cli.\n",
+      "direct-agy.md": "Direct note for antigravity.\n",
+      "direct-shared.md": "## Direct shared\n\n- one\n- two\n",
+      "direct-kimi.md": "Direct note for kimi_code.\n"
+     }
+    },
+    "parity-deep": {
+     "manifest": {
+      "schema_version": 1,
+      "name": "parity-deep",
+      "version": "0.3.0",
+      "context": {
+       "modules": [
+        {
+         "path": "deep.md"
+        },
+        {
+         "path": "deep-system.md",
+         "class": "system",
+         "environments": [
+          "codex_cli",
+          "kimi_code"
+         ]
+        }
+       ]
+      }
+     },
+     "files": {
+      "deep.md": "# Deep\n\nTransitive root guidance reaches every harness.\n",
+      "deep-system.md": "Transitive system prompt that must never reach a harness unadmitted.\n"
+     }
+    },
+    "parity-tail": {
+     "manifest": {
+      "schema_version": 1,
+      "name": "parity-tail",
+      "version": "0.1.0",
+      "context": {
+       "modules": [
+        {
+         "path": "tail-claude.md",
+         "environments": [
+          "claude_code"
+         ]
+        }
+       ]
+      }
+     },
+     "files": {
+      "tail-claude.md": "Tail note for claude_code only.\n"
+     }
+    }
+   },
+   "expected_text": "<!--\ncurator-root-context-v2\nroot: parity-root 1.0.0 commit 2222222222222222222222222222222222222222\nmember: parity-root 1.0.0 commit 2222222222222222222222222222222222222222 weight 10\nmember: parity-overlay 2.0.0-rc.1 commit 2222222222222222222222222222222222222222 weight 40 overlay\nmember: parity-direct 1.4.0 commit 2222222222222222222222222222222222222222 weight 60\nmember: parity-deep 0.3.0 commit 2222222222222222222222222222222222222222 weight 80\nmember: parity-tail 0.1.0 commit 2222222222222222222222222222222222222222 weight 90\nprecedence: winner=higher-weight placement=winner-last\nlock: sha256:92d169d5533c15b5214f881ab35817d1c43b2ecf982b5af544f11e9e173d47e2\ngenerated: Curator environments revision 1 (.spec/SPEC-COMPILED.md)\nnotice: generated file; direct edits are unsupported and are detected as drift; update the source profile repository or its composed profiles instead\n-->\n\n---\n\n## Context: parity-root 1.0.0\n\n# Parity root\n\nGuidance for every catalog harness.\n\n---\n\n## Context: parity-direct 1.4.0\n\n## Direct shared\n\n- one\n- two\n\n---\n\n## Context: parity-deep 0.3.0\n\n# Deep\n\nTransitive root guidance reaches every harness.\n",
+   "expected_sha256": "3f016b5ead4a88f8a8aaf4616ccdaf6e02bca19a2d2d08c0405371b77aa2702a",
+   "dropped": []
+  },
+  {
    "id": "compose-4h-codex_cli-explicit-drop",
    "refs": [
     "HW-PARITY-002",

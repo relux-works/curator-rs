@@ -246,6 +246,7 @@ fn star_isolation_and_all_harness_aliases_normalize() -> TestResult {
         ("claude", "claude_code"),
         ("codex", "codex_cli"),
         ("kimi", "kimi_code"),
+        ("pi", "pi"),
     ] {
         for prefix in ["native_home", "credential_store", "runtimes", "isolation.*"] {
             assert_eq!(
@@ -254,7 +255,7 @@ fn star_isolation_and_all_harness_aliases_normalize() -> TestResult {
             );
         }
     }
-    for h in ["muse", "opencode", "pi", "cursor", "gemini", "windsurf"] {
+    for h in ["muse", "opencode", "pi-native", "cursor", "gemini", "windsurf"] {
         assert_eq!(Harness::parse(h), Err(WireError::UnsupportedHarness));
     }
     Ok(())

@@ -34,11 +34,12 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SUITE: &str = "dir053-parity.json";
 const D617: &str = "d617-meta-keeper.json";
-const CATALOG: [Harness; 4] = [
+const CATALOG: [Harness; 5] = [
     Harness::Antigravity,
     Harness::ClaudeCode,
     Harness::CodexCli,
     Harness::KimiCode,
+    Harness::Pi,
 ];
 
 fn ctx() -> Ctx {
@@ -503,9 +504,9 @@ fn conf015_marker_writer_prefers_v3_or_v7_never_v4() {
 }
 
 // Proves (`HW-PARITY-007`, `HW-ATT-005`): the built-in launch table names the home selector of
-// each of the four catalog harnesses, emits `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` ONLY for
+// each of the five catalog harnesses, emits `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` ONLY for
 // antigravity under `file` or `isolated` (NEVER `keychain`), and S4 refuses each home selector
-// and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` as an MCP env name. A fifth harness does not parse.
+// and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` as an MCP env name. Unknown harnesses do not parse.
 #[test]
 fn conf015_harness_env_spec_covers_the_four_catalog_harnesses() -> TestResult {
     let expected = [
@@ -525,6 +526,7 @@ fn conf015_harness_env_spec_covers_the_four_catalog_harnesses() -> TestResult {
             "curator-mcp.config.toml",
         ),
         (Harness::KimiCode, "KIMI_CODE_HOME", "mcp.json"),
+        (Harness::Pi, "PI_CODING_AGENT_DIR", ""),
     ];
     let unbounded = McpPolicy {
         passable_env_names: None,
@@ -557,9 +559,10 @@ fn conf015_harness_env_spec_covers_the_four_catalog_harnesses() -> TestResult {
     assert!(harness_launch_env(Harness::Antigravity, "native", false).is_empty());
     assert!(validate_mcp_env_name("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", &unbounded).is_err());
     assert_eq!(selectors.len(), CATALOG.len());
-    for alias in ["antigravity", "claude_code", "codex_cli", "kimi_code"] {
+    for alias in ["antigravity", "claude_code", "codex_cli", "kimi_code", "pi"] {
         assert!(Harness::parse(alias).is_ok(), "{alias}");
     }
+    assert!(Harness::parse("pi-native").is_err());
     assert!(Harness::parse("unknown_harness").is_err());
     Ok(())
 }
@@ -811,7 +814,7 @@ fn conf015_gate4_amended_ceilings_and_strip_boundary() -> TestResult {
     let c = loc::Ceilings::SPEC;
     assert_eq!(
         (c.total, c.tests, c.grand_total, c.core, c.shell, c.lean),
-        (25_800, 17_000, 42_800, 7_490, 11_050, 5_200)
+        (26_050, 17_350, 43_400, 7_490, 11_150, 5_200)
     );
     let ctx = ctx();
     let m = loc::measure(&ctx.workspace_root)?;
@@ -830,7 +833,7 @@ fn conf015_control_parity_ceilings_detect_overflow() {
     let at = loc::Measurement {
         core: c.core,
         shell: c.shell,
-        std_other: 2_060,
+        std_other: 2_210,
         lean: c.lean,
         tests: c.tests,
         conformance: 0,
@@ -846,7 +849,7 @@ fn conf015_control_parity_ceilings_detect_overflow() {
             },
             "tests",
         ),
-        (loc::Measurement { std_other: 2_061, ..at }, "production"),
+        (loc::Measurement { std_other: 2_211, ..at }, "production"),
         (loc::Measurement { core: c.core + 1, ..at }, "core"),
         (loc::Measurement { shell: c.shell + 1, ..at }, "shell"),
         (loc::Measurement { lean: c.lean + 1, ..at }, "lean"),

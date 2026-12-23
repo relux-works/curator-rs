@@ -4,9 +4,9 @@
 
 use crate::types::{
     CoreError, HARNESS_ALL_MASK, HARNESS_ANTIGRAVITY_BIT, HARNESS_CLAUDE_CODE_BIT,
-    HARNESS_CODEX_CLI_BIT, HARNESS_KIMI_CODE_BIT, Harness, LOCK_SCHEMA_V1, LOCK_SCHEMA_V2,
-    LOCK_SCHEMA_V4, LOCK_SCHEMA_V5, LOCK_SCHEMA_V6, MARKER_SCHEMA_V1, MARKER_SCHEMA_V4,
-    MARKER_SCHEMA_V7, MAX_PROVIDER_TIMEOUT_SECS, PublicationPhase,
+    HARNESS_CODEX_CLI_BIT, HARNESS_KIMI_CODE_BIT, HARNESS_PI_BIT, Harness, LOCK_SCHEMA_V1,
+    LOCK_SCHEMA_V2, LOCK_SCHEMA_V4, LOCK_SCHEMA_V5, LOCK_SCHEMA_V6, MARKER_SCHEMA_V1,
+    MARKER_SCHEMA_V4, MARKER_SCHEMA_V7, MAX_PROVIDER_TIMEOUT_SECS, PublicationPhase,
 };
 
 /// Single bit of a harness in an enabled-harness mask.
@@ -16,10 +16,11 @@ pub fn harness_bit(h: Harness) -> u32 {
         Harness::ClaudeCode => HARNESS_CLAUDE_CODE_BIT,
         Harness::CodexCli => HARNESS_CODEX_CLI_BIT,
         Harness::KimiCode => HARNESS_KIMI_CODE_BIT,
+        Harness::Pi => HARNESS_PI_BIT,
     }
 }
 
-/// Closed catalog lookup by stable index `0..=3`; any other index is
+/// Closed catalog lookup by stable index `0..=4`; any other index is
 /// `unsupported_harness`.
 pub fn harness_from_index(index: u32) -> Result<Harness, CoreError> {
     match index {
@@ -27,11 +28,12 @@ pub fn harness_from_index(index: u32) -> Result<Harness, CoreError> {
         0x1 => Ok(Harness::ClaudeCode),
         0x2 => Ok(Harness::CodexCli),
         0x3 => Ok(Harness::KimiCode),
+        0x4 => Ok(Harness::Pi),
         _ => Err(CoreError::UnsupportedHarness),
     }
 }
 
-/// Validated enabled-harness bitmask strictly within `HARNESS_ALL_MASK` (`0x000F`).
+/// Validated enabled-harness bitmask strictly within `HARNESS_ALL_MASK` (`0x001F`).
 /// Private field enforces boundary parsing via `parse_harness_mask`.
 #[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]

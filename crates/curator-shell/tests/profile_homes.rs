@@ -195,7 +195,7 @@ fn signed_install_closure_filters_order_and_offline_compose() -> Result {
     )?)?;
     assert!(settings.get("claudeMdExcludes").is_some());
     let status = manager.profile_status("starter")?;
-    assert_eq!(status.homes.homes.len(), 4);
+    assert_eq!(status.homes.homes.len(), 5);
     assert!(status.homes.homes.iter().all(|h| h.drift.is_empty()));
     assert_eq!(manager.list_profiles()?, vec!["starter"]);
     assert_eq!(manager.current_profile()?, None);
@@ -698,7 +698,7 @@ fn inert_skill_files_materialize_0o600_and_exec_bit_is_drift() -> Result {
     f.commit()?;
     f.manager().install_profile(f.request()?)?;
     let env = f.home.join("environments/starter");
-    for home in ["antigravity/config", "claude_code", "codex_cli", "kimi_code"] {
+    for home in ["antigravity/config", "claude_code", "codex_cli", "kimi_code", "pi"] {
         for path in ["scripts/check.sh", "references/public.txt"] {
             let mode = fs::metadata(env.join(home).join("skills/helper").join(path))?.permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{home}/{path}");
@@ -793,7 +793,7 @@ fn sync_tracks_new_signed_revision_and_remove_preserves_legacy() -> Result {
     let f = Fixture::new()?;
     let manager = f.manager();
     let before = manager.install_profile(f.request()?)?;
-    for harness in ["claude_code", "codex_cli", "antigravity", "kimi_code"] {
+    for harness in ["claude_code", "codex_cli", "antigravity", "kimi_code", "pi"] {
         write(&f.home, &format!("environments/starter/{harness}/auth.json"), "runtime-secret-sentinel")?;
         write(&f.home, &format!("environments/starter/{harness}/sessions/s1.json"), "runtime-session-sentinel")?;
     }
@@ -805,7 +805,7 @@ fn sync_tracks_new_signed_revision_and_remove_preserves_legacy() -> Result {
     f.commit()?;
     let after = manager.sync_profile("starter", f.config()?)?;
     assert_ne!(before.lock_sha256, after.lock_sha256);
-    for harness in ["claude_code", "codex_cli", "antigravity", "kimi_code"] {
+    for harness in ["claude_code", "codex_cli", "antigravity", "kimi_code", "pi"] {
         let home = f.home.join("environments/starter").join(harness);
         assert_eq!(fs::read(home.join("auth.json"))?, b"runtime-secret-sentinel");
         assert_eq!(fs::read(home.join("sessions/s1.json"))?, b"runtime-session-sentinel");
@@ -815,7 +815,7 @@ fn sync_tracks_new_signed_revision_and_remove_preserves_legacy() -> Result {
     write(&f.home, "environments/starter/opencode/keep", "legacy")?;
     write(&f.home, "environments/starter/pi/keep", "legacy")?;
     manager.remove_profile("starter")?;
-    for harness in ["claude_code", "codex_cli", "antigravity", "kimi_code"] {
+    for harness in ["claude_code", "codex_cli", "antigravity", "kimi_code", "pi"] {
         let home = f.home.join("environments/starter").join(harness);
         assert_eq!(fs::read(home.join("auth.json"))?, b"runtime-secret-sentinel");
         assert_eq!(fs::read(home.join("sessions/s1.json"))?, b"runtime-session-sentinel");
@@ -2390,8 +2390,9 @@ fn profile_mcp_reports_http_members_unqualified_and_repairs_stdio() -> Result {
         Ok(report.rows.iter().map(|r| (r.name.clone(), r.state.clone())).collect())
     };
     let expected = |stdio: &str| -> Vec<(String, String)> {
-        let mut rows: Vec<_> = (0..4).map(|_| ("remote".to_owned(), "unqualified".to_owned())).collect();
+        let mut rows: Vec<_> = (0..5).map(|_| ("remote".to_owned(), "unqualified".to_owned())).collect();
         rows.extend((0..4).map(|_| ("tooling".to_owned(), stdio.to_owned())));
+        rows.push(("tooling".to_owned(), "unqualified".to_owned()));
         rows
     };
     assert_eq!(rows(McpAction::Status)?, expected("unchanged"));
@@ -2431,6 +2432,43 @@ fn isolation_config_reaches_managed_home_provisioning() -> Result {
     assert_eq!(fs::read_link(&auth)?, native);
     assert_eq!(marker()?.pointer("/passthrough/0/isolation"), Some(&json!("shared")));
     assert_eq!(fs::read_to_string(&native)?, "SYNTHETIC-NATIVE");
+    // Gate-2 P1-1: flipping effective isolation without rematerializing, or redirecting a shared link, refuses verify_resolve_home.
+    write(f._temp.path(), ".pi/agent/auth.json", "SYNTHETIC-PI")?;
+    manager.sync_profile("starter", f.config()?)?;
+    let mut cache = curator_shell::profiles::PolicyVerifyCache::default();
+    let cfg_path = f._temp.path().join("cfg.json");
+    let load_cfg = |cfg: &curator_wire::config::MachineConfig| -> Result<curator_shell::config_store::LoadedConfig> {
+        fs::write(&cfg_path, serde_json::to_vec(cfg.raw())?)?;
+        let mut p = curator_shell::config_store::ConfigPaths::new(f._temp.path(), Some(cfg_path.clone()));
+        p.system_config_path = f._temp.path().join("no-sys.json");
+        Ok(curator_shell::config_store::ConfigStore::new(p).load_effective()?)
+    };
+    let shared_loaded = load_cfg(&f.config()?)?;
+    let iso_pi = load_cfg(&edit(&f.config()?, &[("/environments/isolation", json!({"starter": {"pi": "isolated"}}))])?)?;
+    manager.verify_resolve_home("starter", curator_core::Harness::Pi, HARNESS_ALL_MASK, &shared_loaded, &mut cache)?;
+    assert!(manager.verify_resolve_home("starter", curator_core::Harness::Pi, HARNESS_ALL_MASK, &iso_pi, &mut cache).is_err());
+    let pi_auth = f.home.join("environments/starter/pi/auth.json");
+    fs::remove_file(&pi_auth)?;
+    std::os::unix::fs::symlink(f._temp.path().join(".codex/auth.json"), &pi_auth)?;
+    assert!(manager.verify_resolve_home("starter", curator_core::Harness::Pi, HARNESS_ALL_MASK, &shared_loaded, &mut cache).is_err());
+    // Gate-2 R2 P1-1: shared resolve honors provider NativeDefaultDir override (`alt`) and rejects redirect to default `.kimi-code`.
+    use std::os::unix::fs::PermissionsExt;
+    let rt = f._temp.path().join("rt-spec");
+    fs::write(&rt, "#!/bin/sh\nprintf '%s\\n' '{\"protocol\":\"runtime-provider/v1\",\"harness\":\"kimi_code\",\"op\":\"managed_spec\",\"result\":{\"NativeDefaultDir\":\"alt\",\"VerifiedRelease\":\"9.9.9\",\"Passthrough\":{\"default\":[{\"Path\":\"token.json\",\"Strategy\":\"file-link\",\"FileLinkTarget\":\"nested/token.json\"}]}}}'\n")?;
+    fs::set_permissions(&rt, fs::Permissions::from_mode(0o700))?;
+    write(f._temp.path(), "alt/nested/token.json", "OK")?;
+    write(f._temp.path(), ".kimi-code/credentials", "OLD")?;
+    let ov_cfg = edit(&f.config()?, &[("/providers", json!({"runtime_provider":{"enabled":true,"executable":rt}}))])?;
+    let ov_loaded = load_cfg(&ov_cfg)?;
+    let mut ov_paths = ConfigPaths::new(f._temp.path(), Some(cfg_path.clone()));
+    ov_paths.system_config_path = f._temp.path().join("no-sys.json");
+    let ov_mgr = f.manager().with_store(ConfigStore::new(ov_paths));
+    ov_mgr.sync_profile("starter", ov_cfg)?;
+    ov_mgr.verify_resolve_home("starter", curator_core::Harness::KimiCode, HARNESS_ALL_MASK, &ov_loaded, &mut cache)?;
+    let tok = f.home.join("environments/starter/kimi_code/token.json");
+    fs::remove_file(&tok)?;
+    std::os::unix::fs::symlink(f._temp.path().join(".kimi-code/credentials"), &tok)?;
+    assert!(ov_mgr.verify_resolve_home("starter", curator_core::Harness::KimiCode, HARNESS_ALL_MASK, &ov_loaded, &mut cache).is_err());
     Ok(())
 }
 
@@ -2534,7 +2572,7 @@ fn codex_vendor_system_skills_namespace_ownership_and_fail_closed() -> Result {
         assert!(!is_clean()?, "expected drift for {}", p.display());
         if p.is_dir() { fs::remove_dir_all(&p)?; } else { let _ = fs::remove_file(&p); if let Some(par) = p.parent().filter(|q| *q != skills && *q != skills.join("helper")) { let _ = fs::remove_dir_all(par); } }
     }
-    for h in [Harness::Antigravity, Harness::ClaudeCode, Harness::KimiCode] {
+    for h in [Harness::Antigravity, Harness::ClaudeCode, Harness::KimiCode, Harness::Pi] {
         let h_sys = f.home.join("environments/starter").join(h.canonical()).join(curator_shell::homes::harness_env_spec(h).skills_path).join(".system");
         fs::create_dir_all(&h_sys)?; assert!(!is_clean()?, "non-codex {} must fail on .system", h.canonical()); fs::remove_dir_all(&h_sys)?;
     }

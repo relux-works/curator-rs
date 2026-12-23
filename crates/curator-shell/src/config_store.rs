@@ -294,7 +294,7 @@ pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineC
         put(&mut raw, &segments(&["environments", "require_source_signers"]), Some(json!(required)))?;
     }
     // Resolve old mirror disagreement without changing the lossless user document.
-    for index in 0..4 {
+    for index in 0..u32::try_from(crate::homes::CATALOG.len()).unwrap_or(5) {
         let harness = curator_core::homes_txn::harness_from_index(index)?;
         let authority = segments(&["environments", "credential_store", "*", harness.canonical()]);
         let mirror = segments(&["runtimes", harness.canonical(), "credential_store"]);

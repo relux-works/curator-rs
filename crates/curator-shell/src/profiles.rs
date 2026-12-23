@@ -2360,13 +2360,17 @@ impl ProfileManager {
         };
         let inspected_gen = format!("{has_profile}:{lock_id:?}:{meta_id:?}:{marker_id:?}");
         let pinned_marker = Some((harness, marker_bytes.as_slice()));
+        let iso = isolations(&loaded.effective, profile);
+        let native = self.native_home.clone().or_else(|| self.home.parent().map(Path::to_path_buf));
+        let specs = self.managed_specs(core::harness_bit(harness), &loaded.effective, Some(loaded))?;
+        let policy = Some((&iso, native.as_deref(), specs.as_ref()));
         if let Some((lock, metadata)) = installed {
-            let status = self.profile_status_from_loaded(profile, &lock, metadata.as_ref(), fallback_mask, pinned_marker)?;
+            let status = self.profile_status_from_loaded(profile, &lock, metadata.as_ref(), fallback_mask, pinned_marker, policy)?;
             if !status.homes.homes.iter().any(|h| h.harness == harness.canonical() && h.drift.is_empty()) { return Err(CoreError::EvidenceUnavailable.into()); }
             self.validate_installed_policy_loaded(profile, &lock, metadata.as_ref(), &loaded.effective, cache)?;
         } else {
             let root = self.home.join("environments").join(profile);
-            let homes = homes::inspect_managed_homes_with_marker(&root, fallback_mask, pinned_marker)?;
+            let homes = homes::inspect_managed_homes_with_marker(&root, fallback_mask, pinned_marker, policy)?;
             if !homes.homes.iter().any(|h| h.harness == harness.canonical() && h.drift.is_empty()) { return Err(CoreError::EvidenceUnavailable.into()); }
             let machine_level = loaded.effective.raw().pointer("/startup_verification/level").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
             if machine_level > 0 { core::policy::evaluate_startup_verification(loaded.posture(), false, ObservationKind::Absent)?; }
@@ -2643,6 +2647,7 @@ impl ProfileManager {
         metadata: Option<&Metadata>,
         fallback_mask: u32,
         pinned_marker: Option<(Harness, &[u8])>,
+        policy: Option<homes::InspectPolicy<'_>>,
     ) -> Result<ProfileStatus, ProfileError> {
         let mask = metadata.map_or(fallback_mask, |m| m.enabled_mask);
         let full = match metadata {
@@ -2656,7 +2661,7 @@ impl ProfileManager {
             None => None,
         };
         let env_root = self.home.join("environments").join(name);
-        let mut homes = homes::inspect_managed_homes_with_marker(&env_root, mask, pinned_marker)?;
+        let mut homes = homes::inspect_managed_homes_with_marker(&env_root, mask, pinned_marker, policy)?;
         let lock_digest = sha256_hex(&lock.canonical()?);
         for inspection in &mut homes.homes {
             let h = core::Harness::parse(&inspection.harness)?;
@@ -2694,11 +2699,11 @@ impl ProfileManager {
     }
     pub fn profile_status(&self, name: &str) -> Result<ProfileStatus, ProfileError> {
         let (lock, metadata) = self.load(name)?;
-        self.profile_status_from_loaded(name, &lock, Some(&metadata), metadata.enabled_mask, None)
+        self.profile_status_from_loaded(name, &lock, Some(&metadata), metadata.enabled_mask, None, None)
     }
     pub fn profile_status_with_mask(&self, name: &str, fallback_mask: u32) -> Result<ProfileStatus, ProfileError> {
         let (lock, metadata) = self.load_installed(name)?;
-        self.profile_status_from_loaded(name, &lock, metadata.as_ref(), fallback_mask, None)
+        self.profile_status_from_loaded(name, &lock, metadata.as_ref(), fallback_mask, None, None)
     }
     pub fn profile_graph(&self, name: &str) -> Result<Vec<u8>, ProfileError> {
         let (_, metadata) = self.load(name)?;
@@ -3689,11 +3694,12 @@ mod tests {
             "expected HardenedFloorViolation, got {weakened:?}"
         );
 
-        // P2: Invalid persisted harness mask (bit outside 0x0F) must fail closed, not fall back.
+        // P2: Invalid persisted harness mask (bit outside 0x1F) must fail closed, not fall back.
         assert!(matches!(
-            enabled_harnesses(0x10),
+            enabled_harnesses(0x20),
             Err(ProfileError::Core(CoreError::UnsupportedHarness))
         ));
+        assert!(!enabled_harnesses(0x0F)?.contains(&core::Harness::Pi));
 
         // P1 #5: Hardlinked metadata.json (st_nlink == 2) MUST be refused with PathEscapeRefused.
         write_lock(Some(1))?;

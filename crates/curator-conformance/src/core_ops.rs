@@ -305,12 +305,12 @@ fn run(op: &str, args: &Value) -> Op {
             unit(hc::harness_effect_allowed(mask, h))
         }
         "harness_catalog" => {
-            let names: Vec<&str> = (0..4)
+            let names: Vec<&str> = (0..5)
                 .map(|i| hc::harness_from_index(i).map(Harness::canonical))
                 .collect::<Result<_, _>>()?;
-            if hc::harness_from_index(4).is_ok() {
+            if hc::harness_from_index(5).is_ok() {
                 return Err(OpError::Malformed(
-                    "catalog accepted a fifth harness".into(),
+                    "catalog accepted a sixth harness".into(),
                 ));
             }
             Ok(json!(names))

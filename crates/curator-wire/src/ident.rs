@@ -203,6 +203,7 @@ impl HarnessExt for Harness {
             "claude_code" | "claude" => Ok(Self::ClaudeCode),
             "codex_cli" | "codex" => Ok(Self::CodexCli),
             "kimi_code" | "kimi" => Ok(Self::KimiCode),
+            "pi" => Ok(Self::Pi),
             _ => Err(WireError::UnsupportedHarness),
         }
     }
@@ -212,6 +213,7 @@ impl HarnessExt for Harness {
             Self::ClaudeCode => "claude_code",
             Self::CodexCli => "codex_cli",
             Self::KimiCode => "kimi_code",
+            Self::Pi => "pi",
         }
     }
 }

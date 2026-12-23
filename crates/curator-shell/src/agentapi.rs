@@ -287,8 +287,8 @@ impl AgentApi {
         json!({"schema":"curator-agentapi/v1","batch_atomic":true,"batch_behavior":"All statements validate in order against a chained candidate; catalog changes publish in verified order. Retry catalog_commit_incomplete with the same command.","operations":ops,"top_level":TOP_KEYS,"formats":["compact","json"],"knob_address_forms":["knob string","path array"],"dry_run":"Full validation; no durable writes"})
     }
     pub fn guide(&self) -> Result<Value> {
-        let mut harnesses = Vec::with_capacity(4);
-        for index in 0..4 {
+        let mut harnesses = Vec::with_capacity(crate::homes::CATALOG.len());
+        for index in 0..u32::try_from(crate::homes::CATALOG.len()).unwrap_or(5) {
             harnesses.push(harness_from_index(index)?.canonical());
         }
         Ok(

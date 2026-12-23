@@ -207,7 +207,7 @@ fn script(path: &Path, text: &str) -> Result {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
-const ALL: &[&str] = &["antigravity", "claude_code", "codex_cli", "kimi_code"];
+const ALL: &[&str] = &["antigravity", "claude_code", "codex_cli", "kimi_code", "pi"];
 // Claim: discovery version help alias and zero config are read only.
 #[test]
 fn discovery_version_help_alias_and_zero_config_are_read_only() -> Result {
@@ -305,7 +305,7 @@ fn signed_profile_install_list_use_compose_graph_status_and_drift() -> Result {
     assert!(composed.as_str().is_some_and(|s| s.contains("Trusted root chapter.")));
     assert_eq!(f.ok(&["profile", "graph"])?.pointer("/scope/profile"), Some(&json!("starter")));
     let status = f.ok(&["profile", "status"])?;
-    assert_eq!(status.get("homes").and_then(Value::as_array).map(Vec::len), Some(4));
+    assert_eq!(status.get("homes").and_then(Value::as_array).map(Vec::len), Some(ALL.len()));
     assert!(
         status
             .get("homes")
@@ -352,7 +352,8 @@ fn disabled_homes_are_never_touched_and_unknown_harnesses_refuse() -> Result {
         Some(1)
     );
     f.refused(&["env", "resolve", "--profile", "starter", "--harness", "claude"], "harness_disabled")?;
-    f.refused(&["run", "pi", "--profile", "starter"], "unsupported_harness")?;
+    f.refused(&["run", "pi", "--profile", "starter"], "harness_disabled")?;
+    f.refused(&["run", "opencode", "--profile", "starter"], "unsupported_harness")?;
     Ok(())
 }
 // Claim: signed profile sync revision replace subdir and preview.
@@ -636,7 +637,8 @@ fn malformed_arguments_config_and_unsupported_harnesses_never_mutate() -> Result
         assert!(!f.run(&args)?.status.success(), "{args:?}");
     }
     assert!(!f.state().exists());
-    f.refused(&["runtime", "enable", "pi"], "unsupported_harness")?;
+    f.refused(&["runtime", "enable", "opencode"], "unsupported_harness")?;
+    f.refused(&["runtime", "enable", "pi-native"], "unsupported_harness")?;
     assert!(!f.config().exists());
     let custom = f.root.join("custom.json");
     f.ok(&["--config", utf8(&custom)?, "env", "config", "set", "overlays_allowed", "true"])?;
@@ -2389,5 +2391,51 @@ fn codex_system_skills_cli_lifecycle_resolve_run_up_dry_run_sync() -> Result {
     fs::write(&sk, &orig)?; fs::create_dir_all(skills.join(".evil"))?; fs::write(skills.join(".evil/SKILL.md"), "rogue\n")?;
     assert_eq!(f.run(&["profile", "status", "starter", "--check"])?.status.code(), Some(1));
     f.refused(&["env", "resolve", "--profile", "starter", "--harness", "codex_cli"], "evidence_unavailable")?;
+    Ok(())
+}
+
+// Claim (DIR-228): Native `pi` harness enables, resolves `PI_CODING_AGENT_DIR`, renders in
+// `runtime guide` (harness table + Tier routing), compiles `up --dry-run`, redacts `models.json`
+// & skips `mcp-native-v1` on Pi-only preview, and preserves unknown-harness refusals.
+#[test]
+fn pi_harness_runtime_guide_env_resolve_up_dry_run_and_preview_hygiene() -> Result {
+    let f = Fixture::new()?; f.signed(&["pi"])?; f.install()?;
+    let (ws, rt, sh, child) = (f.root.join("ws"), f.root.join("pi-rt"), f.root.join("pi-sh"), f.root.join("pi-child"));
+    fs::create_dir(&ws)?;
+    script(&child, "#!/bin/sh\nexit 0\n")?;
+    let compile = json!({"protocol":"runtime-provider/v1","system":"pi","binary":child,"argv":null,"env":[]});
+    script(&rt, &format!("#!/bin/sh\ncase \"$1\" in\ncapabilities) printf '%s\\n' '{{\"protocol\":\"runtime-provider/v1\",\"model_catalog\":{{\"schema_version\":1,\"effort_order\":[\"low\",\"high\"],\"vendors\":{{}},\"compiled_models\":[],\"runtime_declarations\":[]}}}}' ;;\nlaunch-compile) printf '%s\\n' '{compile}' ;;\n*) exit 9 ;;\nesac\n"))?;
+    script(&sh, "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"provider\":\"mock-host\"}'\n")?;
+    f.ok(&["provider", "set", "runtime_provider", utf8(&rt)?])?;
+    f.ok(&["provider", "set", "session_host", utf8(&sh)?])?;
+    f.ok(&["m", r#"set_runtime(harness="pi",enabled=true,binary="/example/pi",credential_store="native",notes="local")"#])?;
+    f.ok(&["m", r#"add_runtime_model(harness="pi",id="swift-qwen4-mlx",tiers=["mid","fast"],reasoning=["none"],notes="mlx")"#])?;
+    assert!(!f.state().join("catalog.toml").exists());
+    for bad in [
+        r#"add_runtime_model(harness="pi",id="m2",vendor="local-llm")"#,
+        r#"add_runtime_model(harness="pi",id="m2",context_window=65536)"#,
+        r#"add_runtime_model(harness="pi",id="m2",recommended="high",reasoning=["high"])"#,
+        r#"add_runtime_model(harness="pi",id="m2",reasoning=["high"])"#,
+    ] {
+        f.refused(&["m", bad], "invalid_knob_value")?;
+    }
+    let guide_out = f.run(&["runtime", "guide"])?;
+    assert!(guide_out.status.success());
+    let guide = String::from_utf8(guide_out.stdout)?;
+    assert!(guide.contains("| pi | swift-qwen4-mlx | none | native | mid, fast |") && guide.contains("| fast | pi / swift-qwen4-mlx |"), "{guide}");
+    let res = f.ok(&["env", "resolve", "--profile", "starter", "--harness", "pi"])?;
+    assert_eq!(res.pointer("/env/PI_CODING_AGENT_DIR"), res.get("home"));
+    let pi_home = f.state().join("environments/starter/pi");
+    fs::write(pi_home.join("models.json"), r#"{"providers":{"local-llm":{"apiKey":"SYNTHETIC-PI-KEY"}}}"#)?;
+    fs::write(pi_home.join("auth.json"), r#"{"token":"SYNTHETIC-PI-AUTH"}"#)?;
+    fs::create_dir_all(f.state().join("mcp-native-v1/ownership"))?;
+    symlink(f.root.join("absent"), f.state().join("mcp-native-v1/ownership/poison"))?;
+    assert_eq!(f.ok(&["--dry-run", "profile", "sync", "starter", "--resolve"])?.get("dry_run"), Some(&json!(true)));
+    assert_eq!(f.ok(&["--dry-run", "run", "pi", "--profile", "starter"])?.get("system"), Some(&json!("pi")));
+    curator_shell::launch::SeatStore::new(f.state().join("host")).write_launch(&curator_wire::providers_wire::LaunchSpec::parse(
+        &serde_json::to_vec(&json!({"version":"launch-spec/v1","seat":"local-assist","harness":"pi","environment":"starter","cwd":utf8(&ws)?,"extra_args":["--model","local-llm/swift-qwen4-mlx"]}))?)?)?;
+    assert_eq!(f.ok(&["--dry-run", "up", "local-assist"])?.get("ok"), Some(&json!(true)));
+    f.ok(&["--confirm", "m", r#"remove_runtime_model(harness="pi",id="swift-qwen4-mlx")"#])?;
+    assert!(!f.state().join("catalog.toml").exists());
     Ok(())
 }

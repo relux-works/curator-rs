@@ -593,7 +593,7 @@ impl<'a> TempCatalogOracle<'a> {
         if let Some(text) = catalog.filter(|s| !s.is_empty()) {
             crate::fs_safe::atomic_write_file(&dir.join(".curator/catalog.toml"), text.as_bytes(), 0o600)?;
         }
-        for bin in ["codex", "claude", "kimi", "agy"] {
+        for bin in ["codex", "claude", "kimi", "agy", "pi"] {
             fs::File::create(dir.join("bin").join(bin))?.set_permissions(fs::Permissions::from_mode(0o700))?;
         }
         let mut entry = entry.clone();

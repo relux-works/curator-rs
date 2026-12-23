@@ -1799,6 +1799,35 @@
    }
   },
   {
+   "id": "b8-alias-pi-is-pi",
+   "refs": [
+    "B8"
+   ],
+   "kind": "core",
+   "op": "harness_parse",
+   "args": {
+    "input": "pi"
+   },
+   "expect": {
+    "value": "pi"
+   }
+  },
+  {
+   "id": "b8-harness-pi-native-is-not-in-the-catalog",
+   "refs": [
+    "B8"
+   ],
+   "kind": "core",
+   "op": "harness_parse",
+   "args": {
+    "input": "pi-native"
+   },
+   "expect": {
+    "verdict": "Refuse",
+    "code": "unsupported_harness"
+   }
+  },
+  {
    "id": "b8-harness-cursor-is-not-in-the-catalog",
    "refs": [
     "B8"
@@ -1859,7 +1888,7 @@
    }
   },
   {
-   "id": "b8-catalog-is-exactly-four",
+   "id": "b8-catalog-is-exactly-five",
    "refs": [
     "B8"
    ],
@@ -1871,7 +1900,8 @@
      "antigravity",
      "claude_code",
      "codex_cli",
-     "kimi_code"
+     "kimi_code",
+     "pi"
     ]
    }
   },
@@ -1902,6 +1932,12 @@
      }
     },
     {
+     "mutate": "set_runtime(harness=pi,enabled=false)",
+     "user": {
+      "/runtimes/pi/enabled": false
+     }
+    },
+    {
      "mutate": "set_runtime(harness=cursor,enabled=false)",
      "expect": {
       "verdict": "Refuse",
@@ -1923,11 +1959,12 @@
    "absent": [
     "antigravity",
     "claude_code",
-    "kimi_code"
+    "kimi_code",
+    "pi"
    ]
   },
   {
-   "id": "b8-all-four-enabled-materialise",
+   "id": "b8-legacy-four-harness-mask-leaves-pi-disabled",
    "refs": [
     "B8"
    ],
@@ -1939,6 +1976,24 @@
     "codex_cli",
     "kimi_code"
    ],
+   "absent": [
+    "pi"
+   ]
+  },
+  {
+   "id": "b8-all-five-enabled-materialise",
+   "refs": [
+    "B8"
+   ],
+   "kind": "managed_homes",
+   "mask": 31,
+   "present": [
+    "antigravity",
+    "claude_code",
+    "codex_cli",
+    "kimi_code",
+    "pi"
+   ],
    "absent": []
   },
   {
@@ -1947,13 +2002,14 @@
     "B8"
    ],
    "kind": "managed_homes",
-   "mask": 16,
+   "mask": 32,
    "present": [],
    "absent": [
     "antigravity",
     "claude_code",
     "codex_cli",
-    "kimi_code"
+    "kimi_code",
+    "pi"
    ],
    "expect": {
     "verdict": "Refuse",

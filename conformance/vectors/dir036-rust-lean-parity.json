@@ -4987,7 +4987,7 @@
    }
   },
   {
-   "id": "harness-refuse-pi",
+   "id": "harness-parse-pi",
    "refs": [
     "HW-CORE-005"
    ],
@@ -4995,6 +4995,20 @@
    "op": "harness_parse",
    "args": {
     "input": "pi"
+   },
+   "expect": {
+    "value": "pi"
+   }
+  },
+  {
+   "id": "harness-refuse-pi-native",
+   "refs": [
+    "HW-CORE-005"
+   ],
+   "kind": "core",
+   "op": "harness_parse",
+   "args": {
+    "input": "pi-native"
    },
    "expect": {
     "verdict": "Refuse",
@@ -5062,7 +5076,7 @@
    }
   },
   {
-   "id": "harness-catalog-is-closed-at-four",
+   "id": "harness-catalog-is-closed-at-five",
    "refs": [
     "HW-CORE-005"
    ],
@@ -5074,12 +5088,13 @@
      "antigravity",
      "claude_code",
      "codex_cli",
-     "kimi_code"
+     "kimi_code",
+     "pi"
     ]
    }
   },
   {
-   "id": "harness-index-4-refused",
+   "id": "harness-index-4-pi",
    "refs": [
     "HW-CORE-005"
    ],
@@ -5087,6 +5102,20 @@
    "op": "harness_index",
    "args": {
     "index": 4
+   },
+   "expect": {
+    "value": "pi"
+   }
+  },
+  {
+   "id": "harness-index-5-refused",
+   "refs": [
+    "HW-CORE-005"
+   ],
+   "kind": "core",
+   "op": "harness_index",
+   "args": {
+    "index": 5
    },
    "expect": {
     "verdict": "Refuse",
@@ -5101,8 +5130,24 @@
    "kind": "core",
    "op": "harness_mask",
    "args": {
+    "mask": 31,
+    "harness": "pi"
+   }
+  },
+  {
+   "id": "harness-mask-legacy-15-disables-pi",
+   "refs": [
+    "HW-CORE-005"
+   ],
+   "kind": "core",
+   "op": "harness_mask",
+   "args": {
     "mask": 15,
-    "harness": "kimi"
+    "harness": "pi"
+   },
+   "expect": {
+    "verdict": "Refuse",
+    "code": "harness_disabled"
    }
   },
   {
@@ -5145,7 +5190,7 @@
    "kind": "core",
    "op": "harness_mask",
    "args": {
-    "mask": 16,
+    "mask": 32,
     "harness": "codex"
    },
    "expect": {
@@ -5239,7 +5284,23 @@
    }
   },
   {
-   "id": "homes-all-four-harnesses-materialise-isolated",
+   "id": "homes-all-five-harnesses-materialise-isolated",
+   "refs": [
+    "HW-CORE-005"
+   ],
+   "kind": "managed_homes",
+   "mask": 31,
+   "present": [
+    "antigravity",
+    "claude_code",
+    "codex_cli",
+    "kimi_code",
+    "pi"
+   ],
+   "absent": []
+  },
+  {
+   "id": "homes-legacy-mask-15-leaves-pi-absent",
    "refs": [
     "HW-CORE-005"
    ],
@@ -5251,7 +5312,9 @@
     "codex_cli",
     "kimi_code"
    ],
-   "absent": []
+   "absent": [
+    "pi"
+   ]
   },
   {
    "id": "homes-disabled-harnesses-have-zero-effect",
@@ -5266,7 +5329,8 @@
    "absent": [
     "antigravity",
     "claude_code",
-    "kimi_code"
+    "kimi_code",
+    "pi"
    ]
   },
   {
@@ -5281,7 +5345,8 @@
     "antigravity",
     "claude_code",
     "codex_cli",
-    "kimi_code"
+    "kimi_code",
+    "pi"
    ]
   },
   {
@@ -5290,13 +5355,14 @@
     "HW-CORE-005"
    ],
    "kind": "managed_homes",
-   "mask": 16,
+   "mask": 32,
    "present": [],
    "absent": [
     "antigravity",
     "claude_code",
     "codex_cli",
-    "kimi_code"
+    "kimi_code",
+    "pi"
    ],
    "expect": {
     "verdict": "Refuse",

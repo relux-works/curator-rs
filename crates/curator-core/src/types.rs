@@ -27,7 +27,8 @@ pub const HARNESS_ANTIGRAVITY_BIT: u32 = 0x0001;
 pub const HARNESS_CLAUDE_CODE_BIT: u32 = 0x0002;
 pub const HARNESS_CODEX_CLI_BIT: u32 = 0x0004;
 pub const HARNESS_KIMI_CODE_BIT: u32 = 0x0008;
-pub const HARNESS_ALL_MASK: u32 = 0x000F;
+pub const HARNESS_PI_BIT: u32 = 0x0010;
+pub const HARNESS_ALL_MASK: u32 = 0x001F;
 
 pub const LOCK_SCHEMA_V1: u16 = 0x0001;
 pub const LOCK_SCHEMA_V2: u16 = 0x0002;
@@ -76,6 +77,7 @@ pub enum Harness {
     ClaudeCode,
     CodexCli,
     KimiCode,
+    Pi,
 }
 
 #[cfg_attr(feature = "debug", derive(Debug, PartialEq, Eq))]

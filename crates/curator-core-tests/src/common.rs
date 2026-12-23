@@ -13,11 +13,12 @@ pub const OBSERVATIONS: [ObservationKind; 3] = [
     ObservationKind::Unavailable,
 ];
 
-pub const HARNESSES: [Harness; 4] = [
+pub const HARNESSES: [Harness; 5] = [
     Harness::Antigravity,
     Harness::ClaudeCode,
     Harness::CodexCli,
     Harness::KimiCode,
+    Harness::Pi,
 ];
 
 pub const SIG_ALGS: [SigAlg; 6] = [

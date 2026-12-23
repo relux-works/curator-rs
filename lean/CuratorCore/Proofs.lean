@@ -26,7 +26,7 @@ private theorem max_edges_val : types.MAX_CLOSURE_EDGES.val = 1024 := by
   unfold types.MAX_CLOSURE_EDGES; decide
 private theorem max_resp_val : types.MAX_PROVIDER_RESPONSE_BYTES.val = 1048576 := by
   unfold types.MAX_PROVIDER_RESPONSE_BYTES; decide
-private theorem harness_all_val : types.HARNESS_ALL_MASK.val = 15 := by
+private theorem harness_all_val : types.HARNESS_ALL_MASK.val = 31 := by
   unfold types.HARNESS_ALL_MASK; decide
 private theorem max_ccj_val : types.MAX_CCJ_SAFE_INT.val = 9007199254740991 := by
   unfold types.MAX_CCJ_SAFE_INT; decide
@@ -1302,6 +1302,7 @@ private def bitOf : types.Harness → Std.U32
   | .ClaudeCode => 2#u32
   | .CodexCli => 4#u32
   | .KimiCode => 8#u32
+  | .Pi => 16#u32
 
 private theorem harness_bit_lit (h : types.Harness) : homes_txn.harness_bit h = ok (bitOf h) := by
   cases h <;> unfold homes_txn.harness_bit bitOf
@@ -1309,21 +1310,22 @@ private theorem harness_bit_lit (h : types.Harness) : homes_txn.harness_bit h = 
   · unfold types.HARNESS_CLAUDE_CODE_BIT; rfl
   · unfold types.HARNESS_CODEX_CLI_BIT; rfl
   · unfold types.HARNESS_KIMI_CODE_BIT; rfl
+  · unfold types.HARNESS_PI_BIT; rfl
 
 private theorem harness_eq (m : homes_txn.HarnessMask) (h : types.Harness) :
     homes_txn.harness_effect_allowed m h =
-      ok (if m.bits.val ≤ 15 then
+      ok (if m.bits.val ≤ 31 then
           (if (m.bits &&& bitOf h) = 0#u32
             then core.result.Result.Err types.CoreError.HarnessDisabled
             else core.result.Result.Ok ())
         else core.result.Result.Err types.CoreError.UnsupportedHarness) := by
   unfold homes_txn.harness_effect_allowed homes_txn.check_mask_in_catalog
   simp only [gt_iff_lt, UScalar.lt_equiv, harness_all_val]
-  by_cases hm : m.bits.val ≤ 15
-  · have hm' : ¬ 15 < m.bits.val := by omega
+  by_cases hm : m.bits.val ≤ 31
+  · have hm' : ¬ 31 < m.bits.val := by omega
     simp only [hm, hm', ↓reduceIte, bind_ok, try_branch_ok, harness_bit_lit, lift]
     split_ifs <;> rfl
-  · have hm' : 15 < m.bits.val := by omega
+  · have hm' : 31 < m.bits.val := by omega
     simp only [hm, hm', ↓reduceIte, bind_ok, try_branch_err, from_residual_err]
 
 private theorem harness_from_index_eq (idx : Std.U32) :
@@ -1332,31 +1334,35 @@ private theorem harness_from_index_eq (idx : Std.U32) :
         else if idx = 1#u32 then .Ok .ClaudeCode
         else if idx = 2#u32 then .Ok .CodexCli
         else if idx = 3#u32 then .Ok .KimiCode
+        else if idx = 4#u32 then .Ok .Pi
         else .Err .UnsupportedHarness) := by
   unfold homes_txn.harness_from_index
   by_cases h0 : idx = 0#u32; · subst h0; rfl
   by_cases h1 : idx = 1#u32; · subst h1; rfl
   by_cases h2 : idx = 2#u32; · subst h2; rfl
   by_cases h3 : idx = 3#u32; · subst h3; rfl
-  simp only [h0, h1, h2, h3, ↓reduceIte]
+  by_cases h4 : idx = 4#u32; · subst h4; rfl
+  simp only [h0, h1, h2, h3, h4, ↓reduceIte]
   split
   · exact absurd rfl h0
   · exact absurd rfl h1
   · exact absurd rfl h2
   · exact absurd rfl h3
+  · exact absurd rfl h4
   · rfl
 
 theorem harness_from_index_iff (idx : Std.U32) (h : types.Harness) :
     (homes_txn.harness_from_index idx = ok (core.result.Result.Ok h) ↔
       (idx = 0#u32 ∧ h = .Antigravity) ∨ (idx = 1#u32 ∧ h = .ClaudeCode) ∨
-      (idx = 2#u32 ∧ h = .CodexCli) ∨ (idx = 3#u32 ∧ h = .KimiCode)) ∧
+      (idx = 2#u32 ∧ h = .CodexCli) ∨ (idx = 3#u32 ∧ h = .KimiCode) ∨
+      (idx = 4#u32 ∧ h = .Pi)) ∧
     (homes_txn.harness_from_index idx =
         ok (core.result.Result.Err types.CoreError.UnsupportedHarness) ↔
-      3 < idx.val) ∧
+      4 < idx.val) ∧
     (∃ r, homes_txn.harness_from_index idx = ok r) ∧
     homes_txn.harness_from_index 0#u32 = ok (core.result.Result.Ok .Antigravity) ∧
-    homes_txn.harness_from_index 3#u32 = ok (core.result.Result.Ok .KimiCode) ∧
-    homes_txn.harness_from_index 4#u32 =
+    homes_txn.harness_from_index 4#u32 = ok (core.result.Result.Ok .Pi) ∧
+    homes_txn.harness_from_index 5#u32 =
       ok (core.result.Result.Err types.CoreError.UnsupportedHarness) := by
   refine ⟨?_, ?_, ⟨_, harness_from_index_eq idx⟩, rfl, rfl, rfl⟩
   · rw [harness_from_index_eq]
@@ -1364,49 +1370,52 @@ theorem harness_from_index_iff (idx : Std.U32) (h : types.Harness) :
     by_cases h1 : idx = 1#u32; · subst h1; cases h <;> simp
     by_cases h2 : idx = 2#u32; · subst h2; cases h <;> simp
     by_cases h3 : idx = 3#u32; · subst h3; cases h <;> simp
-    simp [h0, h1, h2, h3]
+    by_cases h4 : idx = 4#u32; · subst h4; cases h <;> simp
+    simp [h0, h1, h2, h3, h4]
   · rw [harness_from_index_eq]
     by_cases h0 : idx = 0#u32; · subst h0; simp +decide
     by_cases h1 : idx = 1#u32; · subst h1; simp +decide
     by_cases h2 : idx = 2#u32; · subst h2; simp +decide
     by_cases h3 : idx = 3#u32; · subst h3; simp +decide
-    have hgt : 3 < idx.val := by
+    by_cases h4 : idx = 4#u32; · subst h4; simp +decide
+    have hgt : 4 < idx.val := by
       have n0 : idx.val ≠ 0 := fun hc => h0 (UScalar.eq_of_val_eq (by rw [hc]; decide))
       have n1 : idx.val ≠ 1 := fun hc => h1 (UScalar.eq_of_val_eq (by rw [hc]; decide))
       have n2 : idx.val ≠ 2 := fun hc => h2 (UScalar.eq_of_val_eq (by rw [hc]; decide))
       have n3 : idx.val ≠ 3 := fun hc => h3 (UScalar.eq_of_val_eq (by rw [hc]; decide))
+      have n4 : idx.val ≠ 4 := fun hc => h4 (UScalar.eq_of_val_eq (by rw [hc]; decide))
       omega
-    simp [h0, h1, h2, h3, hgt]
+    simp [h0, h1, h2, h3, h4, hgt]
 
 private theorem parse_harness_mask_eq (bits : Std.U32) :
     homes_txn.parse_harness_mask bits =
-      ok (if bits.val ≤ 15 then .Ok { bits } else .Err .UnsupportedHarness) := by
+      ok (if bits.val ≤ 31 then .Ok { bits } else .Err .UnsupportedHarness) := by
   unfold homes_txn.parse_harness_mask
   simp only [gt_iff_lt, UScalar.lt_equiv, harness_all_val]
   split_ifs <;> first | rfl | omega
 
 theorem harness_mask_parse_iff (bits : Std.U32) (m : homes_txn.HarnessMask) :
     (homes_txn.parse_harness_mask bits = ok (core.result.Result.Ok m) ↔
-      bits.val ≤ 15 ∧ m.bits = bits) ∧
+      bits.val ≤ 31 ∧ m.bits = bits) ∧
     (homes_txn.parse_harness_mask bits =
         ok (core.result.Result.Err types.CoreError.UnsupportedHarness) ↔
-      15 < bits.val) ∧
+      31 < bits.val) ∧
     homes_txn.harness_mask_bits m = ok m.bits ∧
     (∃ r, homes_txn.parse_harness_mask bits = ok r) ∧
     homes_txn.parse_harness_mask 0#u32 = ok (core.result.Result.Ok { bits := 0#u32 }) ∧
-    homes_txn.parse_harness_mask 15#u32 = ok (core.result.Result.Ok { bits := 15#u32 }) ∧
-    homes_txn.parse_harness_mask 16#u32 =
+    homes_txn.parse_harness_mask 31#u32 = ok (core.result.Result.Ok { bits := 31#u32 }) ∧
+    homes_txn.parse_harness_mask 32#u32 =
       ok (core.result.Result.Err types.CoreError.UnsupportedHarness) := by
   refine ⟨?_, ?_, rfl, ⟨_, parse_harness_mask_eq bits⟩, ?_, ?_, ?_⟩
   · rw [parse_harness_mask_eq]
-    by_cases h : bits.val ≤ 15
+    by_cases h : bits.val ≤ 31
     · cases m
       simp only [h, ↓reduceIte, Result.ok.injEq, core.result.Result.Ok.injEq,
         homes_txn.HarnessMask.mk.injEq, true_and]
       exact eq_comm
     · simp [h]
   · rw [parse_harness_mask_eq]
-    by_cases h : bits.val ≤ 15
+    by_cases h : bits.val ≤ 31
     · simp [h]
     · simp [h]; omega
   all_goals rw [parse_harness_mask_eq]; simp +decide
@@ -1416,6 +1425,7 @@ theorem disabled_harness_no_effect (m : homes_txn.HarnessMask) (h : types.Harnes
     homes_txn.harness_bit .ClaudeCode = ok 2#u32 ∧
     homes_txn.harness_bit .CodexCli = ok 4#u32 ∧
     homes_txn.harness_bit .KimiCode = ok 8#u32 ∧
+    homes_txn.harness_bit .Pi = ok 16#u32 ∧
     (∀ h1 h2 b1 b2, h1 ≠ h2 → homes_txn.harness_bit h1 = ok b1 →
       homes_txn.harness_bit h2 = ok b2 → (b1 &&& b2) = 0#u32) ∧
     (homes_txn.harness_effect_allowed m h = ok (core.result.Result.Ok ()) ↔
@@ -1429,19 +1439,21 @@ theorem disabled_harness_no_effect (m : homes_txn.HarnessMask) (h : types.Harnes
       m.bits.val ≤ types.HARNESS_ALL_MASK.val ∧
         ∃ b, homes_txn.harness_bit h = ok b ∧ (m.bits &&& b) = 0#u32) ∧
     (∃ r, homes_txn.harness_effect_allowed m h = ok r) ∧
-    homes_txn.harness_effect_allowed { bits := 15#u32 } h = ok (core.result.Result.Ok ()) ∧
+    homes_txn.harness_effect_allowed { bits := 31#u32 } h = ok (core.result.Result.Ok ()) ∧
     homes_txn.harness_effect_allowed { bits := 1#u32 } .ClaudeCode =
       ok (core.result.Result.Err types.CoreError.HarnessDisabled) ∧
-    homes_txn.harness_effect_allowed { bits := 16#u32 } h =
+    homes_txn.harness_effect_allowed { bits := 15#u32 } .Pi =
+      ok (core.result.Result.Err types.CoreError.HarnessDisabled) ∧
+    homes_txn.harness_effect_allowed { bits := 32#u32 } h =
       ok (core.result.Result.Err types.CoreError.UnsupportedHarness) := by
-  refine ⟨harness_bit_lit _, harness_bit_lit _, harness_bit_lit _, harness_bit_lit _, ?_,
-    ?_, ?_, ?_, ⟨_, harness_eq m h⟩, ?_, ?_, ?_⟩
+  refine ⟨harness_bit_lit _, harness_bit_lit _, harness_bit_lit _, harness_bit_lit _, harness_bit_lit _,
+    ?_, ?_, ?_, ?_, ⟨_, harness_eq m h⟩, ?_, ?_, ?_, ?_⟩
   · intro h1 h2 b1 b2 hn
     simp only [harness_bit_lit, Result.ok.injEq]
     rintro rfl rfl
     cases h1 <;> cases h2 <;> first | exact absurd rfl hn | decide
   · rw [harness_eq, harness_all_val]
-    by_cases hm : m.bits.val ≤ 15
+    by_cases hm : m.bits.val ≤ 31
     · by_cases hz : (m.bits &&& bitOf h) = 0#u32
       · simp only [hm, hz, ↓reduceIte, Result.ok.injEq, reduceCtorEq, false_iff, not_and]
         rintro _ ⟨b, hb, hne⟩
@@ -1450,11 +1462,11 @@ theorem disabled_harness_no_effect (m : homes_txn.HarnessMask) (h : types.Harnes
         exact ⟨bitOf h, harness_bit_lit h, hz⟩
     · simp [hm]
   · rw [harness_eq, harness_all_val]
-    by_cases hm : m.bits.val ≤ 15
+    by_cases hm : m.bits.val ≤ 31
     · by_cases hz : (m.bits &&& bitOf h) = 0#u32 <;> simp [hm, hz]
     · simp [hm]; omega
   · rw [harness_eq, harness_all_val]
-    by_cases hm : m.bits.val ≤ 15
+    by_cases hm : m.bits.val ≤ 31
     · by_cases hz : (m.bits &&& bitOf h) = 0#u32
       · simp only [hm, hz, ↓reduceIte, true_iff, true_and]
         exact ⟨bitOf h, harness_bit_lit h, hz⟩
@@ -1463,6 +1475,7 @@ theorem disabled_harness_no_effect (m : homes_txn.HarnessMask) (h : types.Harnes
         rw [harness_bit_lit] at hb; simp only [Result.ok.injEq] at hb; subst hb; exact hz hze
     · simp [hm]
   · cases h <;> rw [harness_eq] <;> simp +decide
+  · rw [harness_eq]; simp +decide
   · rw [harness_eq]; simp +decide
   · rw [harness_eq]; simp +decide
 

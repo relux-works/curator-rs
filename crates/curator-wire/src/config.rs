@@ -176,6 +176,17 @@ pub fn validate_overlays(v: &Value) -> Result<()> {
     }
     Ok(())
 }
+pub fn validate_runtime_for(harness: Harness, v: &Value) -> Result<()> {
+    validate_runtime(v)?;
+    if harness == Harness::Pi
+        && v.get("allowed_models").and_then(Value::as_array).into_iter().flatten().any(|m| {
+            m.get("reasoning").and_then(Value::as_array).into_iter().flatten().any(|r| r.as_str() != Some("none"))
+        })
+    {
+        return Err(WireError::InvalidKnobValue);
+    }
+    Ok(())
+}
 pub fn validate_runtime(v: &Value) -> Result<()> {
     shape(v, "enabled:b binary:s adapter:s credential_store:s allowed_models:a notes:s")?;
     if let Some(v) = v.get("credential_store") {
@@ -509,7 +520,7 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                 for (name, entry) in object(value)? {
                     if key == "runtimes" {
                         harness_key(name)?;
-                        validate_runtime(entry)?;
+                        validate_runtime_for(Harness::parse(name)?, entry)?;
                     } else if key == "providers" {
                         provider_role(name)?;
                         let entry: ProviderEntry = serde_json::from_value(entry.clone())?;

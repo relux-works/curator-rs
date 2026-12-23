@@ -2528,10 +2528,12 @@ fn publication_guard(home: &Path, create: bool) -> Result<Option<fs::File>> {
 const CREDENTIAL_NAMES: [&str; 5] = ["auth.json", ".claude.json", ".credentials.json", "antigravity-oauth-token", "credentials"];
 fn preview_harness_entries(h: Harness) -> Vec<&'static str> {
     let s = harness_env_spec(h);
-    let extra: &[&str] = match h { Harness::Antigravity => &["antigravity-cli/antigravity-oauth-token"], Harness::ClaudeCode => &["settings.json", ".claudememory.json", ".claude.json", ".credentials.json"], Harness::CodexCli => &["config.toml", "auth.json"], Harness::KimiCode => &["credentials", "config.toml", "region", "device_id"] };
-    [".agent-environment.json", s.context_path, s.skills_path, s.mcp_path].into_iter().chain(extra.iter().copied()).collect()
+    let extra: &[&str] = match h { Harness::Antigravity => &["antigravity-cli/antigravity-oauth-token"], Harness::ClaudeCode => &["settings.json", ".claudememory.json", ".claude.json", ".credentials.json"], Harness::CodexCli => &["config.toml", "auth.json"], Harness::KimiCode => &["credentials", "config.toml", "region", "device_id"], Harness::Pi => &["auth.json", "models.json"] };
+    [".agent-environment.json", s.context_path, s.skills_path, s.mcp_path].into_iter().filter(|e| !e.is_empty()).chain(extra.iter().copied()).collect()
 }
-fn preview_harness_secret_entries(h: Harness) -> &'static [&'static str] { if matches!(h, Harness::KimiCode) { &["config.toml", "region", "device_id"] } else { &[] } }
+fn preview_harness_secret_entries(h: Harness) -> &'static [&'static str] {
+    match h { Harness::KimiCode => &["config.toml", "region", "device_id"], Harness::Pi => &["models.json"], _ => &[] }
+}
 #[derive(Default)]
 struct PreviewBudget { files: usize, dirs: usize, bytes: u64 }
 impl PreviewBudget {
@@ -2636,7 +2638,7 @@ fn preview_recover_journal(home: &Path, scratch: &Path, b: &mut PreviewBudget) -
     Ok(())
 }
 fn preview_populate_surfaces(home: &Path, scratch: &Path, name: &str, mask: u32, remove: bool, b: &mut PreviewBudget) -> Result<()> {
-    let mut meta_paths = BTreeSet::from([PathBuf::from("mcp-native-v1")]);
+    let mut meta_paths = BTreeSet::new();
     if remove {
         match shared(inspect_managed_entry(&home.join("current"), false, None))?.0 {
             ManagedEntry::Absent => {}
@@ -2661,7 +2663,11 @@ fn preview_populate_surfaces(home: &Path, scratch: &Path, name: &str, mask: u32,
             _ => return Err(CoreError::PathEscapeRefused.into()),
         }
     } else { mask };
-    let (parsed, mut env_paths, mut links, mut secrets, mut links_folded, mut secrets_folded, mut link_ids, mut secret_ids, mut env_dirs, mut marker_entries) = (parse_harness_mask(eff_mask)?, BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), 0usize);
+    let parsed = parse_harness_mask(eff_mask)?;
+    if CATALOG.iter().any(|h| harness_effect_allowed(parsed, *h).is_ok() && !harness_env_spec(*h).mcp_path.is_empty()) {
+        preview_copy_tree(&mctx, &home.join("mcp-native-v1"), &scratch.join("mcp-native-v1"), 0, b)?;
+    }
+    let (mut env_paths, mut links, mut secrets, mut links_folded, mut secrets_folded, mut link_ids, mut secret_ids, mut env_dirs, mut marker_entries) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), 0usize);
     for h in CATALOG {
         if harness_effect_allowed(parsed, h).is_err() { continue; }
         let rel_str = format!("environments/{name}/{}", h.canonical());
@@ -2965,16 +2971,22 @@ mod tests {
             ("claude_code/.claude.json", json!({"primaryApiKey":"SYNTHETIC-KEY"}).to_string()),
             ("kimi_code/credentials/inner", "SYNTHETIC-DIR".into()),
             ("kimi_code/.agent-environment.json", json!({"passthrough":[{"path":"device_id"}]}).to_string()),
+            ("pi/auth.json", "SYNTHETIC-PI-AUTH".into()),
+            ("pi/models.json", r#"{"providers":{"local-llm":{"apiKey":"SYNTHETIC-PI-KEY"}}}"#.into()),
+            ("pi/AGENTS.md", "pi context\n".into()),
         ] {
             fs::create_dir_all(env.join(path).parent().ok_or("parent")?)?;
             fs::write(env.join(path), body)?;
         }
         symlink("/nonexistent/native/device_id", env.join("kimi_code/device_id"))?;
+        let pi_before: Vec<_> = ["pi/auth.json", "pi/models.json", "pi/AGENTS.md"].iter()
+            .map(|p| Ok::<_, std::io::Error>((*p, fs::read(env.join(p))?))).collect::<std::result::Result<_, _>>()?;
         preview_publication(&home, &scratch, "starter", curator_core::HARNESS_ALL_MASK, false)?;
         let copy = scratch.join("environments/starter");
-        for (path, expected) in [("codex_cli/token.json", ""), ("codex_cli/auth.json", ""), ("claude_code/.claude.json", "{}\n"), ("codex_cli/AGENTS.md", "context\n")] {
+        for (path, expected) in [("codex_cli/token.json", ""), ("codex_cli/auth.json", ""), ("claude_code/.claude.json", "{}\n"), ("codex_cli/AGENTS.md", "context\n"), ("pi/auth.json", ""), ("pi/models.json", ""), ("pi/AGENTS.md", "pi context\n")] {
             assert_eq!(fs::read_to_string(copy.join(path))?, expected, "{path}");
         }
+        for (path, orig) in pi_before { assert_eq!(fs::read(env.join(path))?, orig, "live {path} mutated"); }
         assert!(copy.join("kimi_code/credentials").is_dir() && !copy.join("kimi_code/credentials/inner").exists());
         assert_eq!(fs::read_link(copy.join("kimi_code/device_id"))?, Path::new("/nonexistent/native/device_id"));
         fs::remove_dir_all(&root)?;

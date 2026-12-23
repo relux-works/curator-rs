@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, error::Error, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Command, Output, Stdio}};
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const SKILL_RUNNER: &str = env!("CARGO_BIN_EXE_curator-skill-runtime");
-const HARNESSES: [&str; 4] = ["antigravity", "claude_code", "codex_cli", "kimi_code"];
+const HARNESSES: [&str; 5] = ["antigravity", "claude_code", "codex_cli", "kimi_code", "pi"];
 const SKILLS: [&str; 3] = ["gotool", "legacy", "worker"];
 
 /// `haligward` from the same Cargo target directory (`cargo build --bins`); never a `PATH` lookup.
@@ -172,7 +172,7 @@ fn legacy_manifests_install_inert_0o600_withheld_and_runtime_mode_refused() -> R
     assert!(drift(&status).iter().all(|(_, drifted)| !drifted));
     fs::set_permissions(e.skill_dir("codex_cli", "legacy/scripts/check.sh"), fs::Permissions::from_mode(0o700))?;
     let after = drift(&e.ok(&["profile", "status", "starter"])?);
-    assert_eq!(after.len(), 4);
+    assert_eq!(after.len(), 5);
     assert!(after.iter().all(|(harness, drifted)| *drifted == (harness == "codex_cli")), "{after:?}");
     Ok(())
 }
@@ -387,7 +387,7 @@ fn native_credentials_link_and_seeds_provision_once() -> Result {
     assert_eq!(claude.get("hasCompletedOnboarding"), Some(&json!(true)));
     let versions = e.ok(&["env", "status", "--profile", "starter"])?;
     let homes = versions.get("homes").and_then(Value::as_array).ok_or("homes")?;
-    assert!(homes.iter().all(|h| h.get("marker_version") != Some(&json!(4))) && homes.len() == 4);
+    assert!(homes.iter().all(|h| h.get("marker_version") != Some(&json!(4))) && homes.len() == 5);
     fs::write(env.join("codex_cli/config.toml"), format!("{codex}approval = \"never\"\n"))?;
     claude.as_object_mut().ok_or("claude")?.insert("toolOwned".into(), json!(1));
     fs::write(env.join("claude_code/.claude.json"), serde_json::to_vec(&claude)?)?;
@@ -574,11 +574,11 @@ fn requires_mcp_native_writers_status_repair_and_s4() -> Result {
     assert!(detail.contains("non-empty environments.mcp_package_allowlist"), "{detail}");
     e.config(json!({"/environments/mcp_package_allowlist": ["local.invalid"], "/environments/passable_env_names": ["TOOLS_TOKEN"]}))?;
     let installed = e.ok(&["profile", "install", e.root.join("repo").to_str().ok_or("utf8")?, "--name", "starter"])?;
-    let all = |state: &str| HARNESSES.map(|h| (h.to_owned(), state.to_owned())).to_vec();
+    let all = |state: &str| HARNESSES.map(|h| (h.to_owned(), if h == "pi" { "unqualified".to_owned() } else { state.to_owned() })).to_vec();
     assert_eq!(states(&installed, "mcp"), all("added"));
     let env = env_dir(&e, "starter");
     let native = |h: curator_core::Harness| env.join(h.canonical()).join(harness_env_spec(h).mcp_path);
-    for h in CATALOG {
+    for h in CATALOG.into_iter().filter(|h| !harness_env_spec(*h).mcp_path.is_empty()) {
         assert!(fs::read_to_string(native(h))?.contains("tools-mcp"), "{}", h.canonical());
     }
     let mut owners = Vec::new();
@@ -586,11 +586,11 @@ fn requires_mcp_native_writers_status_repair_and_s4() -> Result {
     assert_eq!((owners.len(), owners.iter().all(|(_, mode)| *mode == 0o600)), (4, true), "{owners:?}");
     let status = || e.ok(&["profile", "mcp", "status", "starter"]);
     assert_eq!(states(&status()?, "rows"), all("unchanged"));
-    let [_, claude, _, kimi] = CATALOG;
+    let [_, claude, _, kimi, _] = CATALOG;
     fs::remove_file(native(claude))?;
     let edited = fs::read_to_string(native(kimi))?.replace("--stdio", "--edited");
     fs::write(native(kimi), &edited)?;
-    let expected = |claude_state: &str| vec![("antigravity".into(), "unchanged".into()), ("claude_code".into(), claude_state.into()), ("codex_cli".into(), "unchanged".into()), ("kimi_code".into(), "drift".into())];
+    let expected = |claude_state: &str| vec![("antigravity".into(), "unchanged".into()), ("claude_code".into(), claude_state.into()), ("codex_cli".into(), "unchanged".into()), ("kimi_code".into(), "drift".into()), ("pi".into(), "unqualified".into())];
     assert_eq!(states(&status()?, "rows"), expected("missing"));
     let dry = e.ok(&["profile", "mcp", "repair", "starter", "--dry-run"])?;
     assert_eq!((states(&dry, "rows"), dry.get("published")), (expected("would:repaired"), Some(&json!(false))));
@@ -600,7 +600,7 @@ fn requires_mcp_native_writers_status_repair_and_s4() -> Result {
     assert_eq!(states(&status()?, "rows"), expected("unchanged"));
     assert_eq!(fs::read_to_string(native(kimi))?, edited);
     failed(e.cmd(&["profile", "mcp", "rebuild", "starter"]).output()?, 2, "invalid_knob_value")?;
-    for name in ["LD_PRELOAD", "NPM_CONFIG_USERCONFIG", "npm_config_registry", "GEMINI_API_KEY"] {
+    for name in ["LD_PRELOAD", "NPM_CONFIG_USERCONFIG", "npm_config_registry", "GEMINI_API_KEY", "PI_CODING_AGENT_DIR", "pi_coding_agent_dir"] {
         seed_mcp(&e, &[name])?;
         e.config(json!({"/environments/mcp_package_allowlist": ["local.invalid"], "/environments/passable_env_names": [name]}))?;
         let detail = failed(install(&e, "s4", &[])?, 4, "mcp_contribution_policy_refused")?;

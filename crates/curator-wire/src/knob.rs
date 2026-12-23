@@ -270,8 +270,8 @@ pub fn parse_knob_value(address: &KnobAddress, value: Value) -> Result<KnobValue
             a.validate()?;
             Ok(KnobValue::Attachment(a))
         }
-        Runtime { .. } => {
-            crate::config::validate_runtime(&value)?;
+        Runtime { harness } => {
+            crate::config::validate_runtime_for(*harness, &value)?;
             Ok(KnobValue::Runtime(value))
         }
         StartupVerification => {

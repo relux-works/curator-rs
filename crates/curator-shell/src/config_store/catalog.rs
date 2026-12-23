@@ -14,6 +14,7 @@ fn names(h: Harness) -> (&'static str, &'static str) {
     match h {
         Harness::CodexCli => ("codex", "openai"), Harness::ClaudeCode => ("claude-code", "anthropic"),
         Harness::Antigravity => ("antigravity", "google"), Harness::KimiCode => ("kimi", "moonshot"),
+        Harness::Pi => ("pi", "local"),
     }
 }
 fn models(raw: &Value, h: Harness) -> &[Value] {
@@ -40,6 +41,7 @@ fn compiled_for_system<'a>(cap: &'a CompiledCatalog, system: &str, id: &str) -> 
 fn state_compatible(raw: &Value, op_rows: &[OperatorModelRow], cap: Option<&CompiledCatalog>,
     affected: &BTreeSet<&str>, other: &Value, all_op_ids: &BTreeSet<&str>) -> bool {
     for h in crate::homes::CATALOG {
+        if h == Harness::Pi { continue; }
         let sys = names(h).0;
         for m in models(raw, h) {
             let Some(id) = m.get("id").and_then(Value::as_str) else { return false; };
@@ -231,11 +233,12 @@ impl Plan {
         for edit in &edits { new = edit.update(new, cap.as_ref())?; }
         let final_rows = rows(new.as_deref())?;
         let (before, after) = (loaded.effective.raw(), last.effective.raw());
-        let mut affected: BTreeSet<&str> = edits.iter().map(|e| e.id.as_str()).collect();
+        let mut affected: BTreeSet<&str> = edits.iter().filter(|e| e.harness != Harness::Pi).map(|e| e.id.as_str()).collect();
         for r in original.iter().filter(|r| r.has_systems) {
             let next = final_rows.iter().find(|n| n.vendor == r.vendor && n.id == r.id);
             if affected.contains(r.id.as_str()) { affected.extend(r.aliases.iter().map(String::as_str)); }
             for h in crate::homes::CATALOG {
+                if h == Harness::Pi { continue; }
                 if next.is_some_and(|n| n.systems.iter().any(|s| s == names(h).0)) { continue; }
                 if next.is_some() && !r.systems.iter().any(|s| s == names(h).0) { continue; }
                 if models(after, h).iter().filter_map(|m| m.get("id")?.as_str())
@@ -252,12 +255,19 @@ impl Plan {
         let cfg_first_compat = !two_file || state_compatible(after, &original, cap.as_ref(), &affected, before, &all_op_ids);
         let mut catalog_first = cat_first_compat;
         if let (Some(p), Some(cap)) = (&initial_provider, &cap) {
-            let baseline = edits.first().map(|e| e.harness)
-                .or_else(|| cap.runtime_declarations.iter().find_map(|d| parse_provider_system(&d.system).ok()))
-                .unwrap_or(Harness::CodexCli);
+            let baselines: Vec<Harness> = crate::homes::CATALOG.iter().copied()
+                .filter(|h| edits.iter().any(|e| e.harness == *h) || models(before, *h) != models(after, *h))
+                .collect();
+            let non_pi_baselines: Vec<Harness> = baselines.iter().copied().filter(|h| *h != Harness::Pi).collect();
+            let has_pi = baselines.contains(&Harness::Pi);
+            let prior_baselines: Vec<Harness> = if non_pi_baselines.is_empty() {
+                vec![cap.runtime_declarations.iter().find_map(|d| parse_provider_system(&d.system).ok()).unwrap_or(Harness::CodexCli)]
+            } else {
+                non_pi_baselines
+            };
             let proposed = TempCatalogOracle::new(&runner, &p.entry, new.as_deref())?;
             let final_state = Probes::collect(after, before, &affected, cap, &final_rows)?;
-            proposed.probe(baseline, "", None).map_err(map_probe_err)?;
+            for h in &baselines { proposed.probe(*h, "", None).map_err(map_probe_err)?; }
             final_state.validate(&proposed).map_err(map_probe_err)?;
             if two_file {
                 let before_on_proposed = Probes::collect(before, after, &affected, cap, &final_rows)?;
@@ -265,25 +275,37 @@ impl Plan {
             }
             if old != new {
                 let prior = TempCatalogOracle::new(&runner, &p.entry, old.as_deref())?;
-                match prior.probe(baseline, "", None) {
-                    Ok(_) => if two_file {
-                        let after_on_prior = Probes::collect(after, before, &affected, cap, &original)?;
-                        let config_first = probe_intermediate(cfg_first_compat, &after_on_prior, &prior)?;
-                        if !catalog_first && !config_first { return Err(Invalid.into()); }
-                    },
-                    Err(ProviderCallError::Domain(e)) if e.code == "catalog_conflicting" => {
-                        let subject = e.subject.ok_or(Invalid)?;
-                        let mut repaired = old.clone();
-                        let mut authenticated = false;
-                        for r in original.iter().filter(|r| r.has_systems && cap.compiled_models.iter().any(|m| m.vendor == r.vendor && m.id == r.id)) {
-                            if final_rows.iter().any(|n| n.vendor == r.vendor && n.id == r.id) { return Err(Invalid.into()); }
-                            authenticated |= subject == r.id || subject == format!("{}/{}", r.vendor, r.id);
-                            repaired = remove_operator_model_full(repaired.as_deref().ok_or(Invalid)?, &r.vendor, &r.id)?;
-                        }
-                        if !authenticated || !catalog_first { return Err(Invalid.into()); }
-                        TempCatalogOracle::new(&runner, &p.entry, repaired.as_deref())?.probe(baseline, "", None).map_err(map_probe_err)?;
+                let mut prior_conflict: Option<Option<String>> = None;
+                for h in &prior_baselines {
+                    match prior.probe(*h, "", None) {
+                        Ok(_) => {}
+                        Err(ProviderCallError::Domain(e)) if e.code == "catalog_conflicting" => { prior_conflict = Some(e.subject); break; }
+                        Err(e) => return Err(map_probe_err(e)),
                     }
-                    Err(e) => return Err(map_probe_err(e)),
+                }
+                if let Some(subject) = prior_conflict {
+                    let subject = subject.ok_or(Invalid)?;
+                    let mut repaired = old.clone();
+                    let mut authenticated = false;
+                    for r in original.iter().filter(|r| r.has_systems && cap.compiled_models.iter().any(|m| m.vendor == r.vendor && m.id == r.id)) {
+                        if final_rows.iter().any(|n| n.vendor == r.vendor && n.id == r.id) { return Err(Invalid.into()); }
+                        authenticated |= subject == r.id || subject == format!("{}/{}", r.vendor, r.id);
+                        repaired = remove_operator_model_full(repaired.as_deref().ok_or(Invalid)?, &r.vendor, &r.id)?;
+                    }
+                    if !authenticated || !catalog_first { return Err(Invalid.into()); }
+                    let rep_oracle = TempCatalogOracle::new(&runner, &p.entry, repaired.as_deref())?;
+                    for h in &prior_baselines { rep_oracle.probe(*h, "", None).map_err(map_probe_err)?; }
+                } else if two_file {
+                    let pi_prior_ok = if has_pi {
+                        match prior.probe(Harness::Pi, "", None) {
+                            Ok(_) => true,
+                            Err(ProviderCallError::Domain(e)) if is_admission_code(&e.code) => false,
+                            Err(e) => return Err(map_probe_err(e)),
+                        }
+                    } else { true };
+                    let after_on_prior = Probes::collect(after, before, &affected, cap, &original)?;
+                    let config_first = pi_prior_ok && probe_intermediate(cfg_first_compat, &after_on_prior, &prior)?;
+                    if !catalog_first && !config_first { return Err(Invalid.into()); }
                 }
             }
         } else if two_file && !cat_first_compat && !cfg_first_compat {
@@ -300,6 +322,7 @@ impl<'a> Probes<'a> {
         expected: &[OperatorModelRow]) -> Result<Self> {
         let mut probes = Vec::new();
         for h in crate::homes::CATALOG {
+            if h == Harness::Pi { continue; }
             let sys = names(h).0;
             for m in models(raw, h) {
                 let id = m.get("id").and_then(Value::as_str).ok_or(Invalid)?;
@@ -348,6 +371,14 @@ fn rows(text: Option<&str>) -> Result<Vec<OperatorModelRow>> {
 }
 impl ModelEdit {
     fn update(&self, text: Option<String>, cap: Option<&CompiledCatalog>) -> Result<Option<String>> {
+        if self.harness == Harness::Pi {
+            if self.vendor.is_some() || self.window.is_some() || self.recommended.is_some()
+                || self.reasoning.iter().any(|r| r != "none")
+            {
+                return Err(Invalid.into());
+            }
+            return Ok(text);
+        }
         let (system, default) = names(self.harness);
         let operator = rows(text.as_deref())?;
         let id = &self.id;

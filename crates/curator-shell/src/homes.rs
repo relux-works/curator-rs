@@ -28,8 +28,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub const CATALOG: [Harness; 4] =
-    [Harness::Antigravity, Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode];
+pub const CATALOG: [Harness; 5] =
+    [Harness::Antigravity, Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode, Harness::Pi];
 pub type ManagedSkills = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
 #[derive(Debug, Clone, Default)]
 pub struct HomeMaterializeReport {
@@ -115,7 +115,7 @@ pub(crate) fn layout(h: Harness) -> (&'static str, &'static str) {
     match h {
         Harness::Antigravity => ("config/AGENTS.md", "config/skills"),
         Harness::ClaudeCode => ("CLAUDE.md", "skills"),
-        Harness::CodexCli | Harness::KimiCode => ("AGENTS.md", "skills"),
+        Harness::CodexCli | Harness::KimiCode | Harness::Pi => ("AGENTS.md", "skills"),
     }
 }
 fn surface(paths: Vec<String>, hash: String, root: bool) -> Value {
@@ -225,6 +225,7 @@ pub fn harness_env_spec(h: Harness) -> HarnessEnvSpec {
         Harness::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".agent-context/mcp/claude_code.json", Some(".claude")),
         Harness::CodexCli => ("CODEX_HOME", "curator-mcp.config.toml", Some(".codex")),
         Harness::KimiCode => ("KIMI_CODE_HOME", "mcp.json", Some(".kimi-code")),
+        Harness::Pi => ("PI_CODING_AGENT_DIR", "", Some(".pi/agent")),
     };
     HarnessEnvSpec { env_var, extra_env: &[], context_path, skills_path, mcp_path, native_dir }
 }
@@ -269,6 +270,7 @@ fn home_spec(h: Harness, overrides: Option<&Value>) -> Result<HomeSpec, ProfileE
         Harness::KimiCode => {
             ("2.8.1", &[("credentials", "file-link"), ("config.toml", "file-link"), ("region", "file-link"), ("device_id", "file-link")])
         }
+        Harness::Pi => ("0.84.2", &[("auth.json", "file-link"), ("models.json", "file-link")]),
     };
     let link = |path: &str, target: &str, strategy: &str| Link { path: path.into(), target: target.into(), strategy: strategy.into() };
     let mut spec = HomeSpec {
@@ -295,15 +297,27 @@ fn home_spec(h: Harness, overrides: Option<&Value>) -> Result<HomeSpec, ProfileE
     if let Some(table) = overrides.get("Passthrough") {
         let table = table.as_object().ok_or_else(invalid)?;
         let os = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+        let builtin_paths: Vec<String> = spec.links.iter().map(|l| l.path.clone()).collect();
         spec.links = Vec::new();
+        let (ctx, skills) = layout(h);
+        let reserved = [".agent-environment.json".to_owned(), ctx.to_ascii_lowercase(), skills.to_ascii_lowercase()];
+        let overlaps = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"));
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         for entry in table.get(os).or_else(|| table.get("default")).map(|l| l.as_array().ok_or_else(invalid)).transpose()?.into_iter().flatten() {
             let field = |k: &str| entry.get(k).and_then(Value::as_str);
             let path = field("Path").ok_or_else(invalid)?;
             let target = field("FileLinkTarget").unwrap_or(path);
             let strategy = field("Strategy").ok_or_else(invalid)?;
             RepoRelPath::parse(path)?; RepoRelPath::parse(target)?;
-            if matches!(h, Harness::CodexCli) && { let p = path.to_ascii_lowercase(); p == "skills" || p == "skills/.system" || p.starts_with("skills/.system/") } { return Err(CoreError::PathEscapeRefused.into()); }
+            let lp = path.to_ascii_lowercase();
+            if builtin_paths.iter().any(|b| b.eq_ignore_ascii_case(path) && b != path)
+                || reserved.iter().any(|r| overlaps(&lp, r))
+                || seen.iter().any(|s| overlaps(&lp, s))
+            {
+                return Err(CoreError::PathEscapeRefused.into());
+            }
             if !["file-link", "keyring-preferred", "ambient"].contains(&strategy) { return Err(CoreError::CredentialAuthorityUnsupported.into()); }
+            seen.insert(lp);
             spec.links.push(link(path, target, strategy));
         }
     }
@@ -372,13 +386,74 @@ fn record(spec: &HomeSpec, isolation: &str, strategy: &str, backend: &str, path:
     }
     r
 }
+fn isolated_cred_paths(h: Harness, spec_links: &[Link], extra: &[String]) -> Result<Vec<String>, ProfileError> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for path in home_spec(h, None)?.links.into_iter().map(|l| l.path)
+        .chain(spec_links.iter().map(|l| l.path.clone()))
+        .chain(extra.iter().cloned())
+    {
+        if seen.insert(path.clone()) { out.push(path); }
+    }
+    Ok(out)
+}
+fn verify_isolated_dir(dir: &Path, depth: u32, count: &mut usize) -> Result<(), ProfileError> {
+    if depth > 16 { return Err(CoreError::PathDepthExceeded.into()); }
+    if !matches!(inspect_managed_entry(dir, false, None)?, (ManagedEntry::Dir, _)) { return Err(CoreError::PathEscapeRefused.into()); }
+    for entry in fs::read_dir(dir)? {
+        *count += 1;
+        if *count > 256 { return Err(CoreError::ClosureBudgetExceeded.into()); }
+        let entry = entry?;
+        if entry.file_type()?.is_symlink() { return Err(CoreError::PathEscapeRefused.into()); }
+        if entry.file_type()?.is_dir() { verify_isolated_dir(&entry.path(), depth + 1, count)?; }
+        else { open_regular(&entry.path(), false)?; }
+    }
+    Ok(())
+}
+fn verify_isolated_cred(h: Harness, home: &Path, rel: &str, shared_links: &[String], allow_shared_link: bool) -> Result<(), ProfileError> {
+    RepoRelPath::parse(rel)?;
+    let p = home.join(rel);
+    if let Some(parent) = p.parent() { reject_symlinks(parent)?; }
+    if matches!(h, Harness::KimiCode) && rel == "credentials"
+        && matches!(inspect_managed_entry(&p, false, None), Ok((ManagedEntry::Dir, _)))
+    {
+        return verify_isolated_dir(&p, 0, &mut 0);
+    }
+    match open_regular(&p, false) {
+        Ok(_) => Ok(()),
+        Err(ProfileError::Io(e)) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(nix::libc::ENOENT) => Ok(()),
+        Err(ProfileError::Io(e)) if e.raw_os_error() == Some(nix::libc::ELOOP)
+            && allow_shared_link && shared_links.iter().any(|r| r == rel) => Ok(()),
+        Err(ProfileError::Io(e)) if e.raw_os_error() == Some(nix::libc::ELOOP) => Err(CoreError::PathEscapeRefused.into()),
+        Err(e) => Err(e),
+    }
+}
+fn verify_shared_cred_link(home: &Path, rel: &str, native_dir: Option<&Path>) -> Result<(), ProfileError> {
+    RepoRelPath::parse(rel)?;
+    let p = home.join(rel);
+    if let Some(parent) = p.parent() { reject_symlinks(parent)?; }
+    match fs::symlink_metadata(&p) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let nd = native_dir.ok_or(CoreError::PathEscapeRefused)?;
+            let (canon_nd, real) = (fs::canonicalize(nd).map_err(|_| CoreError::PathEscapeRefused)?, fs::canonicalize(&p).map_err(|_| CoreError::PathEscapeRefused)?);
+            let meta = fs::metadata(&real).map_err(|_| CoreError::PathEscapeRefused)?;
+            if !nd.is_absolute() || !real.starts_with(&canon_nd) || (!meta.is_file() && !meta.is_dir()) {
+                return Err(CoreError::PathEscapeRefused.into());
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
 /// `environments.isolation` = `isolated`: nothing native is linked, and a stale passthrough link
 /// left in `home` is removed (a staged home has none; publication retires the live ones). The one
 /// linkless record states the isolation: Claude on macOS keeps a per-home Keychain item (Go
 /// parity), every other harness authenticates inside its managed home.
-fn isolated_passthrough(h: Harness, spec: &HomeSpec, home: &Path) -> Result<Vec<Value>, ProfileError> {
-    for link in &spec.links {
-        let path = home.join(&link.path);
+fn isolated_passthrough(h: Harness, spec: &HomeSpec, home: &Path, shared_links: &[String]) -> Result<Vec<Value>, ProfileError> {
+    let builtin: BTreeSet<String> = home_spec(h, None)?.links.into_iter().map(|l| l.path).collect();
+    for rel in shared_links {
+        let path = home.join(rel);
         reject_symlinks(path.parent().ok_or(ProfileError::Invalid("link parent"))?)?;
         if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
             fs::remove_file(&path)?;
@@ -386,7 +461,13 @@ fn isolated_passthrough(h: Harness, spec: &HomeSpec, home: &Path) -> Result<Vec<
     }
     let keychain = matches!(h, Harness::ClaudeCode) && cfg!(target_os = "macos");
     let (strategy, backend) = if keychain { ("per-home-keychain", "keychain") } else { ("ambient", "ambient") };
-    Ok(vec![record(spec, "isolated", strategy, backend, None)])
+    let mut out = vec![record(spec, "isolated", strategy, backend, None)];
+    for link in &spec.links {
+        if !builtin.contains(&link.path) {
+            out.push(record(spec, "isolated", "in-place", "file", Some(&link.path)));
+        }
+    }
+    Ok(out)
 }
 /// Marker `passthrough` records (Go `envmarker.Passthrough`) for every linked or ambient entry.
 fn passthrough(
@@ -684,7 +765,7 @@ fn trust_plan(harness: Harness, managed_home: &Path, real: &Path, upgrade: bool)
     let name = match harness {
         Harness::ClaudeCode => ".claude.json",
         Harness::CodexCli => "config.toml",
-        Harness::Antigravity | Harness::KimiCode => return Ok(None),
+        Harness::Antigravity | Harness::KimiCode | Harness::Pi => return Ok(None),
     };
     let config = managed_home.join(name);
     reject_symlinks(&config)?;
@@ -765,7 +846,7 @@ pub fn pre_trust_workspace_with_policy(
     let real = trust_target(managed_home, workspace, forbidden_homes)?;
     let _lock = match harness {
         Harness::ClaudeCode | Harness::CodexCli => Some(trust_lock(managed_home)?),
-        Harness::Antigravity | Harness::KimiCode => None,
+        Harness::Antigravity | Harness::KimiCode | Harness::Pi => None,
     };
     let plan = trust_plan(harness, managed_home, &real, upgrade_untrusted)?;
     let written = match &plan {
@@ -827,22 +908,30 @@ pub(crate) fn materialize_staged(
 }
 /// Live passthrough entries a marker records that are still links (stale links are retired on
 /// republication; a tool-owned regular file at the same path is never a target).
-pub(crate) fn live_links(home: &Path) -> Result<Vec<String>, ProfileError> {
+/// Returns `(all_recorded_paths, shared_symlink_paths)` from a home's marker.
+fn live_passthrough_paths(home: &Path) -> Result<(Vec<String>, Vec<String>), ProfileError> {
     let marker = home.join(".agent-environment.json");
     reject_symlinks(&marker)?;
     if !marker.try_exists()? {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let marker = EnvMarker::parse(&read_file(&marker)?)?;
     let records = marker.raw().get("passthrough").and_then(Value::as_array).into_iter().flatten();
-    let mut links = Vec::new();
-    for path in records.filter_map(|r| r.get("path").and_then(Value::as_str)) {
+    let (mut all, mut shared_links) = (Vec::new(), Vec::new());
+    for rec in records {
+        let Some(path) = rec.get("path").and_then(Value::as_str) else { continue; };
         RepoRelPath::parse(path)?;
-        if fs::symlink_metadata(home.join(path)).is_ok_and(|m| m.file_type().is_symlink()) {
-            links.push(path.to_owned());
+        all.push(path.to_owned());
+        let is_shared_file = rec.get("isolation").and_then(Value::as_str) != Some("isolated")
+            && rec.get("backend").and_then(Value::as_str) != Some("ambient");
+        if is_shared_file && fs::symlink_metadata(home.join(path)).is_ok_and(|m| m.file_type().is_symlink()) {
+            shared_links.push(path.to_owned());
         }
     }
-    Ok(links)
+    Ok((all, shared_links))
+}
+pub(crate) fn live_links(home: &Path) -> Result<Vec<String>, ProfileError> {
+    Ok(live_passthrough_paths(home)?.1)
 }
 #[allow(clippy::too_many_arguments)]
 fn materialize(
@@ -897,9 +986,18 @@ fn materialize(
             return Err(refusal(CoreError::CredentialAuthorityUnsupported, detail));
         }
         managed_paths(&live, h, &BTreeSet::new())?;
-        planned.push((h, (home, live), (credential, isolated), root_context_md, spec, native_dir, native_config, native_store));
+        let shared_links = if isolated {
+            let (all_recorded, shared_links) = live_passthrough_paths(&live)?;
+            for rel in isolated_cred_paths(h, &spec.links, &all_recorded)? {
+                verify_isolated_cred(h, &live, &rel, &shared_links, true)?;
+            }
+            shared_links
+        } else {
+            Vec::new()
+        };
+        planned.push((h, (home, live), (credential, isolated), root_context_md, spec, native_dir, native_config, native_store, shared_links));
     }
-    for (h, (home, live), (credential, isolated), root_context_md, spec, native_dir, native_config, native_store) in planned {
+    for (h, (home, live), (credential, isolated), root_context_md, spec, native_dir, native_config, native_store, shared_links) in planned {
         let name = h.canonical();
         let (context_path, skills_path) = layout(h);
         let marker_path = home.join(".agent-environment.json");
@@ -985,7 +1083,7 @@ fn materialize(
             }
         }).collect();
         let passthrough = if isolated {
-            isolated_passthrough(h, &spec, &home)?
+            isolated_passthrough(h, &spec, &home, &shared_links)?
         } else {
             passthrough(&spec, credential, native_dir.as_deref(), native_store, (&home, &live))?
         };
@@ -1016,7 +1114,7 @@ fn materialize(
                 seeds.extend([".claude.json".to_owned(), "settings.json".to_owned()]);
                 extra.insert("seeded_projects".into(), json!(projects));
             }
-            Harness::Antigravity | Harness::KimiCode => {}
+            Harness::Antigravity | Harness::KimiCode | Harness::Pi => {}
         }
         // `HW-PARITY-007`: v7 only for a Codex home carrying its seed record, v3 otherwise.
         let version: u16 = if extra.contains_key("codex_seed_record") { 7 } else { 3 };
@@ -1040,12 +1138,14 @@ pub fn inspect_managed_homes(
     env_root: &Path,
     enabled_mask: u32,
 ) -> Result<HomeMaterializeReport, ProfileError> {
-    inspect_managed_homes_with_marker(env_root, enabled_mask, None)
+    inspect_managed_homes_with_marker(env_root, enabled_mask, None, None)
 }
+pub(crate) type InspectPolicy<'a> = (&'a BTreeMap<String, String>, Option<&'a Path>, Option<&'a BTreeMap<String, Value>>);
 pub(crate) fn inspect_managed_homes_with_marker(
     env_root: &Path,
     enabled_mask: u32,
     pinned_marker: Option<(Harness, &[u8])>,
+    policy: Option<InspectPolicy<'_>>,
 ) -> Result<HomeMaterializeReport, ProfileError> {
     let mut report = HomeMaterializeReport::default();
     for h in CATALOG {
@@ -1064,6 +1164,29 @@ pub(crate) fn inspect_managed_homes_with_marker(
             inspection.marker_version = Some(version);
             let hash_version = if version < 3 { 1 } else { 2 };
             if matches!(h, Harness::CodexCli) { validate_codex_vendor_skills_dir(&home.join(layout(h).1).join(".system"), true)?; }
+            let pt: Vec<&Value> = marker.raw().get("passthrough").and_then(Value::as_array).into_iter().flatten().collect();
+            let marker_iso = pt.iter().any(|r| r.get("isolation").and_then(Value::as_str) == Some("isolated"));
+            let marker_shared = pt.iter().any(|r| r.get("isolation").and_then(Value::as_str) == Some("shared"));
+            let eff_iso = policy.map_or(marker_iso, |(iso, _, _)| iso.get(h.canonical()).is_some_and(|m| m == "isolated"));
+            let pt_paths: Vec<String> = pt.iter().filter_map(|r| r.get("path").and_then(Value::as_str).map(str::to_owned)).collect();
+            let spec = home_spec(h, policy.and_then(|(_, _, ov)| ov.and_then(|m| m.get(h.canonical()))))?;
+            if policy.is_some() && (eff_iso != marker_iso || (eff_iso && marker_shared)) {
+                inspection.drift.push("passthrough: isolation policy changed; rematerialize".into());
+            }
+            if eff_iso || marker_iso {
+                for rel in isolated_cred_paths(h, &spec.links, &pt_paths)? {
+                    if verify_isolated_cred(h, &home, &rel, &[], false).is_err() {
+                        inspection.drift.push(format!("passthrough: invalid isolated credential {rel}"));
+                    }
+                }
+            } else if let Some((_, Some(native_root), _)) = policy {
+                let nd = spec.native_dir.as_deref().map(|d| native_root.join(d));
+                for rel in isolated_cred_paths(h, &spec.links, &pt_paths)? {
+                    if verify_shared_cred_link(&home, &rel, nd.as_deref()).is_err() {
+                        inspection.drift.push(format!("passthrough: invalid shared credential link {rel}"));
+                    }
+                }
+            }
             for (surface, value) in marker
                 .raw()
                 .get("surfaces")
