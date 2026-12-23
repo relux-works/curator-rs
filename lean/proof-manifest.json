@@ -14,7 +14,8 @@
   "specs": {
     "FSPEC-001": "rev_h5t6coh4rzmm5b57hqjx6m3q3y",
     "SPEC-027": "rev_hid7t3uvxsufh5kl7ww44xjmpy",
-    "SPEC-028": "rev_wwf4j4nxlaxfxuldpbgfr6so4q"
+    "SPEC-028": "rev_wwf4j4nxlaxfxuldpbgfr6so4q",
+    "SPEC-030": "rev_vgbiawut643yy6jyukzlrvqubu"
   },
   "fspecs": [
     "FSPEC-001"
@@ -966,6 +967,83 @@
       "target_kind": "test",
       "target_name": "conf019",
       "test_symbol": "hw_preset_007_amended_gate4_ceilings"
+    },
+    {
+      "rule_id": "HW-SVC-001",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_001_schema_locks_dotted_seats_and_confirm"
+    },
+    {
+      "rule_id": "HW-SVC-002",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "os",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_002_safe_args_and_clean_env"
+    },
+    {
+      "rule_id": "HW-SVC-003",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "os",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_003_trust_and_process_group_runner"
+    },
+    {
+      "rule_id": "HW-SVC-004",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_004_cli_configurator_and_status_parity"
+    },
+    {
+      "rule_id": "HW-SVC-005",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "os",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_005_up_ensure_and_dry_run"
+    },
+    {
+      "rule_id": "HW-SVC-006",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "os",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_006_down_exclusive_and_truth_table"
+    },
+    {
+      "rule_id": "HW-SVC-007",
+      "spec_key": "SPEC-030",
+      "spec_rev_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "boundary_reason": "io",
+      "conf_key": "CONF-021",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf021",
+      "test_symbol": "hw_svc_007_amended_gate4_ceilings"
     }
   ],
   "gap": []

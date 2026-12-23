@@ -1,5 +1,5 @@
 //! Pinned external DTOs; no provider execution or ambient environment access.
-use crate::{Result, WireError, ident::{AttachmentSlot, HarnessExt, SeatName}, json_ccj, skill::{FsScope, SkillCapabilities}};
+use crate::{Result, WireError, ident::{AttachmentSlot, HarnessExt, SeatName, ServiceName}, json_ccj, skill::{FsScope, SkillCapabilities}};
 use curator_core::types::{Harness, SkillRuntimeMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -276,6 +276,124 @@ fn safe_launch_env(key: &str, value: &str) -> bool {
     valid_env_key(key)
         && !value.contains('\0')
         && !["DYLD_", "LD_", "HALIGWARD_", "ARCHON_", "CURATOR_"].iter().any(|p| key.starts_with(p))
+}
+pub const MAX_SERVICE_ENTRY_BYTES: usize = 16_384;
+pub const MAX_SERVICES: usize = 64;
+pub const MAX_SEAT_SERVICE_BINDINGS: usize = 16;
+fn some_non_null<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(d: D) -> std::result::Result<Option<T>, D::Error> { T::deserialize(d).map(Some) }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceEntry {
+    pub executable: String,
+    pub start_args: Vec<String>,
+    pub stop_args: Vec<String>,
+    pub status_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")] pub start_timeout_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")] pub stop_timeout_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")] pub status_timeout_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")] pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")] pub allow_extra_args: Option<bool>,
+}
+fn default_stop_on_down() -> bool { true }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SeatServiceBinding {
+    pub name: ServiceName,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub args: Vec<String>,
+    #[serde(default = "default_stop_on_down")] pub stop_on_down: bool,
+}
+impl<'de> Deserialize<'de> for SeatServiceBinding {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)] #[serde(deny_unknown_fields)]
+        struct Raw { name: ServiceName, #[serde(default)] args: Vec<String>, #[serde(default = "default_stop_on_down")] stop_on_down: bool }
+        let v = Value::deserialize(d)?;
+        if !v.is_object() { return Err(serde::de::Error::custom("binding must be an object")); }
+        let r: Raw = serde_json::from_value(v).map_err(serde::de::Error::custom)?;
+        validate_service_extra_tokens(&r.args).map_err(|_| serde::de::Error::custom("invalid service args"))?;
+        Ok(Self { name: r.name, args: r.args, stop_on_down: r.stop_on_down })
+    }
+}
+pub fn validate_service_extra_tokens(args: &[String]) -> Result<()> {
+    if args.len() > 16 || args.iter().any(|t| {
+        let b = t.as_bytes();
+        b.len() > 64 || !b.first().is_some_and(u8::is_ascii_alphanumeric) || t.contains("..")
+            || !b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    }) { return Err(WireError::InvalidKnobValue); }
+    Ok(())
+}
+pub fn validate_service_extra_args(args: &[String], allow: bool) -> Result<()> {
+    if !allow { return if args.is_empty() { Ok(()) } else { Err(WireError::InvalidKnobValue) }; }
+    validate_service_extra_tokens(args)
+}
+pub fn decode_service_entry(value: &Value) -> Result<ServiceEntry> {
+    if !value.is_object() || json_ccj::canonical(value)?.len() > MAX_SERVICE_ENTRY_BYTES { return Err(WireError::InvalidKnobValue); }
+    let entry: ServiceEntry = serde_json::from_value(value.clone()).map_err(|_| WireError::InvalidKnobValue)?;
+    entry.validate()?;
+    Ok(entry)
+}
+pub fn decode_seat_service_bindings(value: &Value) -> Result<Vec<SeatServiceBinding>> {
+    let arr = value.as_array().ok_or(WireError::InvalidKnobValue)?;
+    if arr.iter().any(|v| !v.is_object()) { return Err(WireError::InvalidKnobValue); }
+    let list: Vec<SeatServiceBinding> = serde_json::from_value(value.clone()).map_err(|_| WireError::InvalidKnobValue)?;
+    validate_seat_service_bindings(&list)?;
+    Ok(list)
+}
+pub fn validate_seat_service_bindings(bindings: &[SeatServiceBinding]) -> Result<()> {
+    if bindings.is_empty() || bindings.len() > MAX_SEAT_SERVICE_BINDINGS { return Err(WireError::InvalidKnobValue); }
+    let mut seen = std::collections::BTreeSet::new();
+    for b in bindings {
+        if !seen.insert(b.name.clone()) { return Err(WireError::InvalidKnobValue); }
+        validate_service_extra_tokens(&b.args)?;
+    }
+    Ok(())
+}
+/// Returns the first service name that violates the 1:1 exclusive `stop_on_down: true` invariant:
+/// any service with `stop_on_down: true` on any seat MUST be bound to at most ONE seat (`HW-SVC-001`).
+pub fn find_exclusive_service_conflict(
+    all: &std::collections::BTreeMap<String, Vec<SeatServiceBinding>>,
+) -> Option<String> {
+    let mut counts: std::collections::BTreeMap<&str, (usize, bool)> = std::collections::BTreeMap::new();
+    for bindings in all.values() {
+        for b in bindings {
+            let e = counts.entry(b.name.as_str()).or_insert((0, false));
+            e.0 += 1;
+            e.1 |= b.stop_on_down;
+        }
+    }
+    counts.into_iter().find(|(_, (n, sod))| *n > 1 && *sod).map(|(k, _)| k.to_owned())
+}
+pub fn validate_seat_services_exclusivity(
+    all: &std::collections::BTreeMap<String, Vec<SeatServiceBinding>>,
+) -> Result<()> {
+    if find_exclusive_service_conflict(all).is_some() { Err(WireError::InvalidKnobValue) } else { Ok(()) }
+}
+impl ServiceEntry {
+    pub fn is_enabled(&self) -> bool { self.enabled.unwrap_or(true) }
+    pub fn allows_extra_args(&self) -> bool { self.allow_extra_args.unwrap_or(false) }
+    pub fn effective_start_timeout(&self) -> i64 { self.start_timeout_seconds.unwrap_or(30) }
+    pub fn effective_stop_timeout(&self) -> i64 { self.stop_timeout_seconds.unwrap_or(15) }
+    pub fn effective_status_timeout(&self) -> i64 { self.status_timeout_seconds.unwrap_or(5) }
+    pub fn validate(&self) -> Result<()> {
+        let e = &self.executable;
+        if !e.starts_with('/') || e.ends_with('/') || e.trim() != e || e.chars().count() > 512
+            || e.chars().any(|c| c.is_control() || ";&|`$<>\"'*?[]{}()!".contains(c))
+            || e.split('/').any(|s| s == "..") { return Err(WireError::InvalidProviderExecutable); }
+        if !(1..=600).contains(&self.effective_start_timeout())
+            || !(1..=120).contains(&self.effective_stop_timeout())
+            || !(1..=30).contains(&self.effective_status_timeout()) { return Err(WireError::InvalidKnobValue); }
+        let ok = |v: &[String]| !v.is_empty() && v.len() <= 32 && v.iter().all(|a| !a.is_empty() && a.len() <= 256 && !has_ascii_control(a));
+        let prefix_clash = self.allows_extra_args() && [
+            (&self.start_args, &self.stop_args), (&self.start_args, &self.status_args),
+            (&self.stop_args, &self.start_args), (&self.stop_args, &self.status_args),
+            (&self.status_args, &self.start_args), (&self.status_args, &self.stop_args),
+        ].iter().any(|(a, b)| b.strip_prefix(a.as_slice()).is_some_and(|t| validate_service_extra_tokens(t).is_ok()));
+        if !ok(&self.start_args) || !ok(&self.stop_args) || !ok(&self.status_args) || prefix_clash
+            || self.start_args == self.stop_args || self.start_args == self.status_args || self.stop_args == self.status_args
+            || json_ccj::canonical(&serde_json::to_value(self)?)?.len() > MAX_SERVICE_ENTRY_BYTES {
+            return Err(WireError::InvalidKnobValue);
+        }
+        Ok(())
+    }
+    pub fn canonical_digest(&self) -> Result<String> { Ok(json_ccj::sha256_hex(&json_ccj::canonical(&serde_json::to_value(self)?)?)) }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

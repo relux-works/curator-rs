@@ -147,6 +147,10 @@ impl SeatStore {
     pub fn active_home(&self) -> &Path {
         &self.active_root
     }
+    /// All authenticated `SeatStore` tier roots discovered for this operator home.
+    pub fn read_roots(&self) -> &[PathBuf] {
+        &self.read_roots
+    }
     /// Session directory under the active discovered Sanctuary tier for `seat`.
     pub fn active_session_dir(&self, seat: &str) -> Result<PathBuf, ProfileError> {
         SeatName::parse(seat)?;

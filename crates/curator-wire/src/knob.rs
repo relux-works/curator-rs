@@ -1,9 +1,9 @@
 //! Closed addresses with schema-directed values. Strings are never JSON-sniffed.
 use crate::{
     Result, WireError,
-    ident::{HarnessExt, PresetName, ProfileId, SourceId, provider_name, provider_role},
+    ident::{HarnessExt, PresetName, ProfileId, SeatName, ServiceName, SourceId, provider_name, provider_role},
     json_ccj,
-    providers_wire::PresetEntry,
+    providers_wire::{PresetEntry, SeatServiceBinding, ServiceEntry, decode_seat_service_bindings, decode_service_entry},
 };
 use curator_core::types::{Harness, ProviderRole};
 use serde_json::Value;
@@ -68,6 +68,8 @@ pub enum KnobAddress {
     Attachment {
         slot: String,
     },
+    Service { name: ServiceName },
+    SeatServices { seat: SeatName },
     Runtime {
         harness: Harness,
     },
@@ -80,9 +82,10 @@ pub fn parse_knob_string(s: &str) -> Result<KnobAddress> {
             source: SourceId::parse(source)?,
         });
     }
+    if let Some(seat) = s.strip_prefix("seat_services.") { return Ok(KnobAddress::SeatServices { seat: SeatName::parse(seat)? }); }
     let parts: Vec<String> = s.split('.').map(str::to_owned).collect();
     let limit = match parts.first().map(String::as_str) {
-        Some("permissions" | "overlays" | "presets") => 2,
+        Some("permissions" | "overlays" | "presets" | "services") => 2,
         Some("credential_store" | "isolation") => 3,
         _ => usize::MAX,
     };
@@ -142,6 +145,8 @@ pub fn parse_knob_path(segments: &[String]) -> Result<KnobAddress> {
                 slot: (*slot).to_owned(),
             }
         }
+        ["services", name] => Service { name: ServiceName::parse(name)? },
+        ["seat_services", seat] => SeatServices { seat: SeatName::parse(seat)? },
         ["runtimes", h] => Runtime {
             harness: Harness::parse(h)?,
         },
@@ -175,6 +180,8 @@ pub fn render_knob_path(address: &KnobAddress) -> Vec<String> {
         Preset { name } => vec!["presets".into(), name.to_string()],
         Provider { role } => vec!["providers".into(), provider_name(*role).into()],
         Attachment { slot } => vec!["attachments".into(), slot.clone()],
+        Service { name } => vec!["services".into(), name.to_string()],
+        SeatServices { seat } => vec!["seat_services".into(), seat.to_string()],
         Runtime { harness } => vec!["runtimes".into(), harness.canonical().into()],
         _ => vec![
             match address {
@@ -211,7 +218,8 @@ impl KnobAddress {
             Self::CredentialStoreDefault { .. } => KnobKind::CredentialStoreDefault,
             Self::CredentialStoreProfile { .. } => KnobKind::CredentialStoreProfile,
             Self::NativeHome { .. } => KnobKind::NativeHomeFor,
-            Self::Preset { .. } | Self::Provider { .. } | Self::Attachment { .. } => KnobKind::ProviderRoleEntry,
+            Self::Preset { .. } | Self::Provider { .. } | Self::Attachment { .. }
+            | Self::Service { .. } | Self::SeatServices { .. } => KnobKind::ProviderRoleEntry,
             Self::Runtime { .. } => KnobKind::RuntimeEntry,
             Self::StartupVerification => KnobKind::StartupVerification,
         }
@@ -231,6 +239,8 @@ pub enum KnobValue {
     Preset(PresetEntry),
     Provider(crate::providers_wire::ProviderEntry),
     Attachment(crate::providers_wire::AttachmentEntry),
+    Service(ServiceEntry),
+    SeatServices(Vec<SeatServiceBinding>),
     Runtime(Value),
     StartupVerification(u8),
 }
@@ -270,6 +280,8 @@ pub fn parse_knob_value(address: &KnobAddress, value: Value) -> Result<KnobValue
             a.validate()?;
             Ok(KnobValue::Attachment(a))
         }
+        Service { .. } => Ok(KnobValue::Service(decode_service_entry(&value)?)),
+        SeatServices { .. } => Ok(KnobValue::SeatServices(decode_seat_service_bindings(&value)?)),
         Runtime { harness } => {
             crate::config::validate_runtime_for(*harness, &value)?;
             Ok(KnobValue::Runtime(value))

@@ -1248,7 +1248,10 @@ fn doctor_keeps_partial_diagnostics_and_up_skips_non_seats() -> Result {
     fs::create_dir_all(sessions.join("invalid..seat"))?;
     fs::write(sessions.join(".DS_Store"), "ignored")?;
     symlink(g.root.join("absent"), sessions.join("link"))?;
-    g.ok(&["up", "--all"])?;
+    let out = g.ok(&["up", "--all"])?;
+    assert_eq!(out.get("seats"), Some(&json!([])));
+    assert!(!g.root.join("provider-log/session-up").exists(), "empty live up --all must not delegate fleet discovery to session_host");
+    g.ok(&["--dry-run", "up", "--all"])?;
     let input: Value = serde_json::from_slice(&fs::read(g.root.join("provider-log/session-up"))?)?;
     assert_eq!(input.get("launch_specs"), Some(&json!([])));
     Ok(())
@@ -1839,7 +1842,7 @@ fn term_program_propagates_through_run_up_and_attach_without_leaking_secrets() -
     let session = f.root.join("figantuary");
     script(
         &session,
-        "#!/bin/sh\ncmd=\"$1\"\nprintf '%s\\n' \"$@\" >> \"$LOG/session-args\"\nenv > \"$LOG/session-$cmd.env\"\ncat > \"$LOG/session-$cmd\"\nif [ \"$cmd\" = \"up\" ]; then\n  printf '%s\\n' '{\"ok\":true,\"seats\":[{\"seat\":\"desk\",\"status\":\"started\",\"ok\":true},{\"seat\":\"headless-lead\",\"status\":\"started\",\"ok\":true}]}'\nelse\n  printf '%s\\n' '{\"ok\":true}'\nfi\n",
+        "#!/bin/sh\ncmd=\"$1\"; target=\"$2\"\nprintf '%s\\n' \"$@\" >> \"$LOG/session-args\"\nenv > \"$LOG/session-$cmd.env\"\ncat > \"$LOG/session-$cmd\"\nif [ \"$cmd\" = \"up\" ]; then\n  printf '{\"ok\":true,\"seats\":[{\"seat\":\"%s\",\"status\":\"started\",\"ok\":true}]}\\n' \"$target\"\nelse\n  printf '%s\\n' '{\"ok\":true}'\nfi\n",
     )?;
 
     // 1. `haligward --dry-run run` forwards TERM_PROGRAM into launch-compile env and strips secrets.

@@ -833,20 +833,21 @@ fn hw_preset_006_ordered_launch_rollback_and_aggregation() -> Result<()> {
         for name in ["seat-b","seat-a"] {
             f.respond(name, 0, &json!({"seats":[{"seat":name,"status":"started",(field):"x".repeat(550_000)}]}))?;
         }
+        let out = f.run(CLI, &up)?;
+        assert!(out.status.success(), "{field}: {out:?}");
+        assert!(String::from_utf8(out.stderr)?.contains("[WARN]"));
+        let compact: Value = serde_json::from_slice(&out.stdout)?;
+        assert!(json_ccj::canonical(&compact).is_ok(), "compacted {field} must stay <= 1 MiB");
+        assert_eq!(compact.get("truncated"), Some(&json!(true)));
+        assert_eq!(compact.pointer("/seats/0/ok"), Some(&json!(true)));
+        assert_eq!(seat_names(&compact)?, ["seat-b","seat-a"]);
         if field == "extra" {
-            let out = f.run(CLI, &up)?;
-            assert!(out.status.success());
-            assert!(String::from_utf8(out.stderr)?.contains("[WARN]"));
-            let compact: Value = serde_json::from_slice(&out.stdout)?;
-            assert_eq!(compact.get("truncated"), Some(&json!(true)));
-            assert_eq!(compact.pointer("/seats/0/ok"), Some(&json!(true)));
             assert!(compact.pointer("/seats/0/extra").is_none());
-            assert_eq!(seat_names(&compact)?, ["seat-b","seat-a"]);
             let summary = compact.pointer("/startup_attachments/seat-b").and_then(Value::as_object).context("summary")?;
             assert_eq!(summary.len(), 1);
             assert!(summary.contains_key("overall_status"));
         } else {
-            assert!(f.refuse(CLI, &up, 3, "provider_response_overflow")?.contains("dispatched 2 seats"));
+            assert!(compact.pointer("/seats/0/error").and_then(Value::as_str).is_some_and(|s| s.len() <= 512));
         }
         assert_eq!(f.calls()?, "seat-b\nseat-a\n");
     }
@@ -857,7 +858,7 @@ fn hw_preset_006_ordered_launch_rollback_and_aggregation() -> Result<()> {
 fn hw_preset_007_amended_gate4_ceilings() -> Result<()> {
     let c = loc::Ceilings::SPEC;
     assert_eq!((c.total,c.tests,c.grand_total,c.core,c.shell,c.lean),
-               (26_050,17_350,43_400,7_490,11_150,5_200));
+               (27_150,18_150,45_300,7_490,11_650,5_200));
     let root = Ctx::discover().workspace_root;
     let checks = loc::gate(&root, c);
     for id in ["loc-core","loc-shell","loc-lean","loc-total","loc-tests","loc-grand-total","strip-boundary","core-purity"] {

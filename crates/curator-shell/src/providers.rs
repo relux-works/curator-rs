@@ -126,8 +126,12 @@ impl ProviderRunner {
     }
     pub fn invoke_entry_status(&self, entry: &ProviderEntry, args: &[String], input: &[u8], reap_group: bool)
         -> Result<(ExitStatus, Vec<u8>)> {
-        let (status, out, _) = execute_status(entry, args, input, reap_group, Some(&self.store.paths.home_dir))?;
+        let (status, out, _) = execute_status(entry, args, input, reap_group, Some(&self.store.paths.home_dir), true)?;
         Ok((status, out))
+    }
+    pub fn invoke_entry_split(&self, entry: &ProviderEntry, args: &[String], input: &[u8], reap_group: bool)
+        -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+        execute_status(entry, args, input, reap_group, Some(&self.store.paths.home_dir), true)
     }
     pub fn invoke_role(&self, role: ProviderRole, args: &[String], stdin: &[u8]) -> Result<Value> {
         self.invoke_role_with_executable(role, None, args, stdin)
@@ -140,7 +144,8 @@ impl ProviderRunner {
         stdin: &[u8],
     ) -> Result<Value> {
         let entry = self.resolve(role, explicit)?;
-        let bytes = execute(&entry, args, stdin, matches!(role, ProviderRole::SkillRuntime))?;
+        let (status, bytes, _) = execute_status(&entry, args, stdin, matches!(role, ProviderRole::SkillRuntime), None, matches!(role, ProviderRole::SessionHost))?;
+        if !status.success() { return Err(ShellError::ProviderExecFailed); }
         json_ccj::parse(&bytes).map_err(|_| WireError::ProviderInvalidResponse.into())
     }
     pub fn runtime_capabilities(&self, harness: Option<Harness>) -> Result<Value> {
@@ -158,7 +163,7 @@ impl ProviderRunner {
         -> std::result::Result<LaunchCompileResult, ProviderCallError> {
         if let Some(s) = &req.spec { s.validate().map_err(ShellError::from)?; }
         let bytes = serde_json::to_vec(req).map_err(ShellError::from)?;
-        let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false, None)?;
+        let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false, None, false)?;
         if !status.success() {
             let body = if out.is_empty() { &err } else { &out };
             if status.code() == Some(1) && body.len() <= 65_536 && let Ok(v) = json_ccj::parse(body)
@@ -423,11 +428,11 @@ fn execute(
     input: &[u8],
     reap_group_on_success: bool,
 ) -> Result<Vec<u8>> {
-    let (status, out, _) = execute_status(entry, args, input, reap_group_on_success, None)?;
+    let (status, out, _) = execute_status(entry, args, input, reap_group_on_success, None, false)?;
     if !status.success() { return Err(ShellError::ProviderExecFailed); }
     Ok(out)
 }
-fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_group_on_success: bool, home: Option<&Path>)
+fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_group_on_success: bool, home: Option<&Path>, allow_early_stdin_close: bool)
     -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut command = Command::new(&entry.executable);
     command.args(entry.args.as_deref().unwrap_or_default()).args(args).env_clear();
@@ -449,7 +454,7 @@ fn execute_status(entry: &ProviderEntry, args: &[String], input: &[u8], reap_gro
     let seconds = u64::try_from(entry.effective_timeout_seconds())
         .map_err(|_| CoreError::ProviderTimeoutOutOfBounds)?;
     let deadline = Duration::from_secs(seconds);
-    run_bounded_inner(command, input, deadline, MAX_PROVIDER_RESPONSE_BYTES, true, reap_group_on_success)
+    run_bounded_caps(command, input, deadline, (MAX_PROVIDER_RESPONSE_BYTES, None), true, reap_group_on_success, allow_early_stdin_close)
 }
 /// Runs `command`, in its own process group when `group`. Combined stdout+stderr above `cap`
 /// closes `provider_response_overflow` and the deadline `provider_timeout`, discarding all
@@ -473,7 +478,50 @@ pub fn run_bounded_split_cap(
     stderr_cap: u64,
     group: bool,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-    run_bounded_caps(command, input, deadline, stdout_cap, Some(stderr_cap), group, group)
+    run_bounded_caps(command, input, deadline, (stdout_cap, Some(stderr_cap)), group, group, false)
+}
+/// Runs a host service command in its own process group (`HW-SVC-003`): kills the group ONCE
+/// on timeout/overflow/I/O error/non-zero exit or `reap_on_success`; preserves detached daemons
+/// ONLY on confirmed exit `0` of `start`, with a bounded `50ms` post-exit drain separate from `deadline`.
+pub fn run_bounded_service(
+    mut command: Command, deadline: Duration, cap: u64, reap_on_success: bool,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    struct Guard { child: Child, pgid: Option<i32>, keep: bool, reaped: bool }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if !self.keep {
+                if let Some(pg) = self.pgid.take() { let _ = killpg(Pid::from_raw(pg), Signal::SIGKILL); }
+                if !self.reaped { let _ = self.child.kill(); let _ = self.child.wait(); }
+            }
+        }
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let started = Instant::now();
+    let child = command.spawn().map_err(|e| if e.kind() == io::ErrorKind::NotFound { ShellError::ProviderNotFound } else { ShellError::ProviderExecFailed })?;
+    let pgid = i32::try_from(child.id()).ok();
+    let mut g = Guard { child, pgid, keep: false, reaped: false };
+    let mut stdout = g.child.stdout.take().ok_or(CoreError::EvidenceUnavailable)?;
+    let mut stderr = g.child.stderr.take().ok_or(CoreError::EvidenceUnavailable)?;
+    nonblocking(&stdout)?; nonblocking(&stderr)?;
+    let (mut out, mut err, mut od, mut ed, mut total) = (Vec::new(), Vec::new(), false, false, 0);
+    let mut exited: Option<(ExitStatus, Instant)> = None;
+    loop {
+        if exited.is_none() && started.elapsed() >= deadline { return Err(ShellError::ProviderTimeout); }
+        if !od { od = drain(&mut stdout, &mut out, &mut total, cap)?; }
+        if !ed { ed = drain(&mut stderr, &mut err, &mut total, cap)?; }
+        if exited.is_none() && let Some(st) = g.child.try_wait()? {
+            g.reaped = true;
+            if (reap_on_success || !st.success()) && let Some(pg) = g.pgid.take() {
+                let _ = killpg(Pid::from_raw(pg), Signal::SIGKILL);
+            }
+            exited = Some((st, Instant::now()));
+        }
+        if let Some((st, at)) = exited && ((od && ed) || at.elapsed() >= Duration::from_millis(50)) {
+            g.keep = true;
+            return Ok((st, out, err));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 fn run_bounded_inner(
     command: Command,
@@ -483,16 +531,16 @@ fn run_bounded_inner(
     group: bool,
     reap_on_success: bool,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-    run_bounded_caps(command, input, deadline, cap, None, group, reap_on_success)
+    run_bounded_caps(command, input, deadline, (cap, None), group, reap_on_success, false)
 }
 fn run_bounded_caps(
     mut command: Command,
     input: &[u8],
     deadline: Duration,
-    cap: u64,
-    stderr_cap: Option<u64>,
+    (cap, stderr_cap): (u64, Option<u64>),
     group: bool,
     reap_on_success: bool,
+    allow_early_stdin_close: bool,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if group {
@@ -534,6 +582,7 @@ fn run_bounded_caps(
                             e.kind(),
                             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                         ) => {}
+                    Err(e) if allow_early_stdin_close && e.kind() == io::ErrorKind::BrokenPipe => { stdin = None; }
                     Err(_) => return Err(ShellError::ProviderExecFailed),
                 }
             } else {
@@ -553,6 +602,9 @@ fn run_bounded_caps(
             if !out_done || !err_done {
                 thread::sleep(Duration::from_millis(1));
                 continue;
+            }
+            if !allow_early_stdin_close && status.success() && written < input.len() {
+                return Err(ShellError::ProviderExecFailed);
             }
             child.1 = true;
             return Ok((status, out, err));

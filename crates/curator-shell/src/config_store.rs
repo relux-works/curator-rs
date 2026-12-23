@@ -10,10 +10,13 @@ use curator_core::{
 use curator_wire::{
     PresetEntry, PresetName, WireError,
     config::{MachineConfig, SystemConfig},
-    ident::{AttachmentSlot, HarnessExt, ProfileId, SourceId},
+    ident::{AttachmentSlot, HarnessExt, ProfileId, SeatName, ServiceName, SourceId},
     json_ccj,
     knob::{KnobAddress, KnobValue, ProfileSel, parse_knob_value, render_knob_path},
-    providers_wire::{AttachmentEntry, ProviderEntry},
+    providers_wire::{
+        AttachmentEntry, ProviderEntry, SeatServiceBinding, ServiceEntry,
+        validate_seat_service_bindings,
+    },
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -37,6 +40,7 @@ const SYSTEM_ENV: [&str; 3] = [
 #[derive(Debug, Clone)]
 pub struct ConfigPaths {
     pub home_dir: PathBuf,
+    pub raw_home_dir: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
     /// Explicit embedding/test seam; never sourced from an environment variable.
     pub system_config_path: PathBuf,
@@ -45,10 +49,12 @@ impl ConfigPaths {
     pub fn new(home_dir: impl Into<PathBuf>, config_path: Option<PathBuf>) -> Self {
         Self {
             home_dir: home_dir.into(),
+            raw_home_dir: None,
             config_path,
             system_config_path: SYSTEM_CONFIG_PATH.into(),
         }
     }
+    pub fn with_raw_home(mut self, raw: PathBuf) -> Self { self.raw_home_dir = Some(raw); self }
     pub fn user_override(&self) -> Option<PathBuf> {
         if let Some(path) = &self.config_path {
             return Some(path.clone());
@@ -89,7 +95,7 @@ impl ConfigPaths {
                 .collect(),
         }
     }
-    fn fixed_system_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn fixed_system_paths(&self) -> Vec<PathBuf> {
         if self.system_config_path != Path::new(SYSTEM_CONFIG_PATH) {
             return vec![self.system_config_path.clone()];
         }
@@ -124,7 +130,7 @@ pub struct LoadedConfig {
     pub preimage_sha256: BTreeMap<PathBuf, Option<String>>,
     pub source_path: Option<PathBuf>,
     system_raw: Value,
-    system_config_path: PathBuf,
+    pub system_config_path: PathBuf,
 }
 impl LoadedConfig {
     pub fn posture(&self) -> Posture {
@@ -170,6 +176,10 @@ pub enum ConfigOp {
         replace: bool,
     },
     UnsetAttachment(String),
+    SetService { name: ServiceName, patch: Value, replace: bool },
+    UnsetService(ServiceName),
+    BindService { seat: SeatName, binding: SeatServiceBinding },
+    UnbindService { seat: SeatName, service: Option<ServiceName> },
     SetTop(String, Value),
     UnsetTop(String),
     SetStartupVerification(u8),
@@ -228,6 +238,9 @@ fn segments(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| (*s).to_owned()).collect()
 }
 fn lock_path(key: &str) -> Vec<String> {
+    if let Some(seat) = key.strip_prefix("seat_services.") {
+        return vec!["seat_services".into(), seat.into()];
+    }
     key.split('.').map(str::to_owned).collect()
 }
 fn overlaps(a: &[String], b: &[String]) -> bool {
@@ -245,6 +258,20 @@ fn merge(base: &mut Value, overlay: &Value) {
     } else {
         *base = overlay.clone();
     }
+}
+fn check_seat_services_exclusivity(raw: &Value) -> Result<()> {
+    if let Some(map) = raw.get("seat_services").and_then(Value::as_object) {
+        let mut all = std::collections::BTreeMap::new();
+        for (seat, entry) in map {
+            all.insert(seat.clone(), curator_wire::providers_wire::decode_seat_service_bindings(entry)?);
+        }
+        if let Some(svc) = curator_wire::providers_wire::find_exclusive_service_conflict(&all) {
+            return Err(crate::ShellError::from(WireError::InvalidKnobValue).with_detail(format!(
+                "service '{svc}' is bound to multiple seats; set stop_on_down=false on shared bindings and manage with 'curator service stop {svc}'"
+            )));
+        }
+    }
+    Ok(())
 }
 /// Combine validated config layers for an effective view. Does not authorize system files.
 pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineConfig> {
@@ -267,10 +294,12 @@ pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineC
         obj.remove("locked");
     }
     merge(&mut raw, user);
-    // A preset is one declaration, including the absence of a description.
-    if let Some(entries) = user.get("presets").and_then(Value::as_object) {
-        for (name, entry) in entries {
-            put(&mut raw, &segments(&["presets", name]), Some(entry.clone()))?;
+    // Presets, host services and per-seat service bindings replace whole entries atomically.
+    for section in ["presets", "services", "seat_services"] {
+        if let Some(entries) = user.get(section).and_then(Value::as_object) {
+            for (name, entry) in entries {
+                put(&mut raw, &segments(&[section, name]), Some(entry.clone()))?;
+            }
         }
     }
     for key in locks {
@@ -304,6 +333,7 @@ pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineC
             put(&mut raw, &authority, Some(value))?;
         }
     }
+    check_seat_services_exclusivity(&raw)?;
     Ok(MachineConfig::parse(&json_ccj::canonical(&raw)?)?)
 }
 
@@ -537,6 +567,23 @@ impl ConfigStore {
             let user_raw = candidate(&state, op.clone(), dry_run)?;
             MachineConfig::parse(&json_ccj::canonical(&user_raw)?)?;
             let effective = merged(&user_raw, &state.system_raw, &state.system_locks)?;
+            let unbind = match op {
+                ConfigOp::UnbindService { seat, service } => Some((seat, service.as_ref())),
+                ConfigOp::UnsetEnv(KnobAddress::SeatServices { seat }) => Some((seat, None)),
+                _ => None,
+            };
+            if let Some((seat, svc)) = unbind {
+                fn seat_names<'a>(v: &'a Value, seat: &str) -> std::collections::BTreeSet<&'a str> {
+                    at(v, &segments(&["seat_services", seat])).and_then(Value::as_array)
+                        .into_iter().flatten().filter_map(|b| b.get("name").and_then(Value::as_str)).collect()
+                }
+                let (before, after) = (seat_names(state.effective.raw(), seat.as_str()), seat_names(effective.raw(), seat.as_str()));
+                let bad = svc.map_or(!after.is_empty(), |s| after.contains(s.as_str())) || after.iter().any(|n| !before.contains(n));
+                if bad {
+                    return Err(crate::ShellError::from(CoreError::EvidenceUnavailable)
+                        .with_detail(format!("system policy still supplies seat_services binding for '{seat}'; remove from system config or override explicitly")));
+                }
+            }
             state.user_raw = user_raw.clone();
             state.effective = effective.clone();
             outcomes.push(EditOutcome {
@@ -673,6 +720,18 @@ impl ConfigStore {
     pub fn show_attachments(&self) -> Result<Value> {
         Ok(self.load_effective()?.effective.raw().get("attachments").cloned().unwrap_or_else(|| json!({})))
     }
+    pub fn show_services(&self) -> Result<Value> { Ok(self.load_effective()?.effective.raw().get("services").cloned().unwrap_or_else(|| json!({}))) }
+    pub fn show_service(&self, name: &ServiceName) -> Result<Value> {
+        let raw = self.load_effective()?.effective.raw().get("services").and_then(|m| m.get(name.as_str())).cloned().ok_or(CoreError::EvidenceUnavailable)?;
+        let parsed: ServiceEntry = serde_json::from_value(raw)?;
+        parsed.validate()?;
+        Ok(serde_json::to_value(parsed)?)
+    }
+    pub fn show_seat_services(&self, seat: Option<&SeatName>) -> Result<Value> {
+        let loaded = self.load_effective()?;
+        let map = loaded.effective.raw().get("seat_services");
+        Ok(seat.map_or_else(|| map.cloned().unwrap_or_else(|| json!({})), |s| map.and_then(|m| m.get(s.as_str())).cloned().unwrap_or_else(|| json!([]))))
+    }
     pub fn show_status(&self) -> Result<Value> {
         let loaded = self.load_effective()?;
         let destination = loaded.source_path.clone().unwrap_or_else(|| self.paths.write_path());
@@ -726,6 +785,8 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
         | ConfigOp::UnsetPreset(_)
         | ConfigOp::UnsetProvider(_)
         | ConfigOp::UnsetAttachment(_)
+        | ConfigOp::UnsetService(_)
+        | ConfigOp::UnbindService { .. }
         | ConfigOp::UnsetRuntime(_) => return Ok(true),
         ConfigOp::SetEnv(a, v) => (a.clone(), knob_value(v.clone())?),
         ConfigOp::SetSourceSigners(source, v) => (
@@ -737,6 +798,12 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
         ConfigOp::SetProvider(_, entry) => return Ok(entry.enabled == Some(false)),
         ConfigOp::SetAttachment { patch, .. } => {
             return Ok(patch.get("enabled").and_then(Value::as_bool) == Some(false));
+        }
+        ConfigOp::SetService { name, patch, replace } => {
+            let addr = KnobAddress::Service { name: name.clone() };
+            let merged = merge_obj_patch(&loaded.user_raw, loaded, &addr, patch.clone(), *replace)?;
+            let prev_off = at(loaded.effective.raw(), &address_path(&addr)).and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(false);
+            return Ok(prev_off || merged.get("enabled").and_then(Value::as_bool) == Some(false));
         }
         _ => return Ok(false),
     };
@@ -751,6 +818,16 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
         KnobAddress::Provider { .. } | KnobAddress::Attachment { .. } => {
             value.get("enabled").and_then(Value::as_bool) == Some(false)
         }
+        KnobAddress::Service { .. } => {
+            let prev_off = at(loaded.effective.raw(), &address_path(&address)).and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(false);
+            prev_off || value.get("enabled").and_then(Value::as_bool) == Some(false)
+        }
+        KnobAddress::SeatServices { .. } => {
+            let new = value.as_array().ok_or(WireError::InvalidKnobValue)?;
+            at(loaded.effective.raw(), &address_path(&address)).and_then(Value::as_array).is_some_and(|old| {
+                old.iter().any(|o| !new.iter().any(|n| n.get("name") == o.get("name")))
+            })
+        }
         _ => false,
     })
 }
@@ -764,6 +841,8 @@ pub fn address_path(address: &KnobAddress) -> Vec<String> {
             | KnobAddress::Preset { .. }
             | KnobAddress::Provider { .. }
             | KnobAddress::Attachment { .. }
+            | KnobAddress::Service { .. }
+            | KnobAddress::SeatServices { .. }
             | KnobAddress::Runtime { .. }
             | KnobAddress::StartupVerification
     ) {
@@ -781,6 +860,8 @@ pub fn knob_value(value: KnobValue) -> Result<Value> {
         KnobValue::Preset(v) => serde_json::to_value(v)?,
         KnobValue::Provider(v) => serde_json::to_value(v)?,
         KnobValue::Attachment(v) => serde_json::to_value(v)?,
+        KnobValue::Service(v) => serde_json::to_value(v)?,
+        KnobValue::SeatServices(v) => serde_json::to_value(v)?,
         KnobValue::StartupVerification(v) => json!({"level":v}),
     })
 }
@@ -814,6 +895,15 @@ fn promoted_schema(raw: &Value, kind: KnobKind, locked: bool, dry_run: bool) -> 
         return Err(CoreError::UnsupportedSchemaVersion.into());
     }
     Ok(promoted)
+}
+fn merge_obj_patch(raw: &Value, loaded: &LoadedConfig, address: &KnobAddress, patch: Value, replace: bool) -> Result<Value> {
+    if replace { return if patch.is_object() { Ok(patch) } else { Err(WireError::InvalidKnobValue.into()) }; }
+    let mut base = at(raw, &address_path(address)).or_else(|| at(loaded.effective.raw(), &address_path(address))).cloned().unwrap_or_else(|| json!({}));
+    for (k, v) in patch.as_object().ok_or(WireError::InvalidKnobValue)? { put(&mut base, std::slice::from_ref(k), Some(v.clone()))?; }
+    Ok(base)
+}
+fn read_seat_services(raw: &Value, loaded: &LoadedConfig, address: &KnobAddress) -> Result<Vec<SeatServiceBinding>> {
+    Ok(at(raw, &address_path(address)).or_else(|| at(loaded.effective.raw(), &address_path(address))).cloned().map(serde_json::from_value).transpose()?.unwrap_or_default())
 }
 fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value> {
     let mut raw = loaded.user_raw.clone();
@@ -865,32 +955,38 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             Some(serde_json::to_value(entry)?),
         ),
         ConfigOp::UnsetProvider(role) => (KnobAddress::Provider { role }, None),
-        ConfigOp::SetAttachment {
-            slot,
-            patch,
-            replace,
-        } => {
+        ConfigOp::SetAttachment { slot, patch, replace } => {
             AttachmentSlot::parse(&slot)?;
             let address = KnobAddress::Attachment { slot };
-            let merged_obj = if replace {
-                patch
-            } else {
-                let mut base = at(&raw, &address_path(&address))
-                    .or_else(|| at(loaded.effective.raw(), &address_path(&address))).cloned()
-                    .unwrap_or_else(|| json!({}));
-                let patch_obj = patch.as_object().ok_or(WireError::InvalidKnobValue)?;
-                for (k, v) in patch_obj {
-                    put(&mut base, &segments(&[k]), Some(v.clone()))?;
-                }
-                base
-            };
-            let entry: AttachmentEntry = serde_json::from_value(merged_obj)?;
+            let entry: AttachmentEntry = serde_json::from_value(merge_obj_patch(&raw, loaded, &address, patch, replace)?)?;
             entry.validate()?;
             (address, Some(serde_json::to_value(entry)?))
         }
-        ConfigOp::UnsetAttachment(slot) => {
-            AttachmentSlot::parse(&slot)?;
-            (KnobAddress::Attachment { slot }, None)
+        ConfigOp::UnsetAttachment(slot) => { AttachmentSlot::parse(&slot)?; (KnobAddress::Attachment { slot }, None) }
+        ConfigOp::SetService { name, patch, replace } => {
+            let address = KnobAddress::Service { name };
+            let entry = curator_wire::providers_wire::decode_service_entry(&merge_obj_patch(&raw, loaded, &address, patch, replace)?)?;
+            (address, Some(serde_json::to_value(entry)?))
+        }
+        ConfigOp::UnsetService(name) => (KnobAddress::Service { name }, None),
+        ConfigOp::BindService { seat, binding } => {
+            let address = KnobAddress::SeatServices { seat };
+            let mut list = read_seat_services(&raw, loaded, &address)?;
+            if let Some(slot) = list.iter_mut().find(|b| b.name == binding.name) { *slot = binding; } else { list.push(binding); }
+            validate_seat_service_bindings(&list)?;
+            (address, Some(serde_json::to_value(list)?))
+        }
+        ConfigOp::UnbindService { seat, service } => {
+            let address = KnobAddress::SeatServices { seat };
+            let next = match service {
+                None => None,
+                Some(svc) => {
+                    let mut list = read_seat_services(&raw, loaded, &address)?;
+                    list.retain(|b| b.name != svc);
+                    (!list.is_empty()).then(|| serde_json::to_value(list)).transpose()?
+                }
+            };
+            (address, next)
         }
         ConfigOp::SetStartupVerification(level) => (
             KnobAddress::StartupVerification,
@@ -905,6 +1001,17 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
     };
     if let Some(v) = &value {
         parse_knob_value(&address, v.clone())?;
+        if matches!(address, KnobAddress::SeatServices { .. }) {
+            for b in curator_wire::providers_wire::decode_seat_service_bindings(v)? {
+                if !b.args.is_empty() {
+                    let sv = at(loaded.effective.raw(), &segments(&["services", b.name.as_str()]))
+                        .ok_or_else(|| crate::ShellError::from(CoreError::EvidenceUnavailable)
+                            .with_detail(format!("service '{}' is not registered", b.name)))?;
+                    let entry = curator_wire::providers_wire::decode_service_entry(sv)?;
+                    curator_wire::providers_wire::validate_service_extra_args(&b.args, entry.allows_extra_args())?;
+                }
+            }
+        }
     }
     let path = address_path(&address);
     let locked = loaded.system_locks.iter().any(|k| overlaps(&path, &lock_path(k)));
@@ -937,6 +1044,9 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
         put(&mut raw, &segments(&["schema_version"]), Some(json!(promoted)))?;
     }
     put(&mut raw, &path, value.clone())?;
+    if matches!(address, KnobAddress::SeatServices { .. }) {
+        check_seat_services_exclusivity(&raw)?;
+    }
     // The environment default is authoritative; synchronize its compatibility runtime mirror
     // on every operation that can modify either representation. Named profiles have no mirror.
     let mirror = match address {
@@ -1556,6 +1666,48 @@ mod tests {
             load_system_policy(&permissive_user, std::slice::from_ref(&fixed_path), Some(override_path)),
             Err(crate::ShellError::Core(CoreError::PolicyPathUntrusted))
         ));
+        Ok(())
+    }
+    #[test]
+    fn unbind_refuses_residual_system_seat_service_binding() -> Result<()> {
+        let sys = json!({
+            "schema_version": 12,
+            "services": {"llm": {"executable": "/usr/local/bin/svc", "start_args": ["start"], "stop_args": ["stop"], "status_args": ["status"]}},
+            "seat_services": {"seat-a": [{"name": "llm", "stop_on_down": true}]}
+        });
+        let user = json!({
+            "schema_version": 12, "skills_root": "skills", "projects": {},
+            "seat_services": {"seat-a": [{"name": "llm", "stop_on_down": false}]}
+        });
+        let effective = merged(&user, &sys, &[])?;
+        let loaded = LoadedConfig {
+            user_raw: user, effective, system_locks: vec![], preimage_sha256: BTreeMap::new(),
+            source_path: Some(PathBuf::from("/tmp/u.json")), system_raw: sys.clone(), system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+        };
+        for op in [
+            ConfigOp::UnbindService { seat: SeatName::parse("seat-a")?, service: Some(ServiceName::parse("llm")?) },
+            ConfigOp::UnbindService { seat: SeatName::parse("seat-a")?, service: None },
+            ConfigOp::UnsetEnv(KnobAddress::SeatServices { seat: SeatName::parse("seat-a")? }),
+        ] {
+            let err = ConfigStore::evaluate_chain(&loaded, Path::new("/tmp/u.json"), &[(op, true, true)], true)
+                .expect_err("unbind must refuse when unlocked system stop_on_down:true binding would re-emerge");
+            assert_eq!(err.code(), "evidence_unavailable");
+        }
+        // Named unbind of a different user binding (`cache`) must also refuse when it would resurrect system `llm`!
+        let user_other = json!({
+            "schema_version": 12, "skills_root": "skills", "projects": {},
+            "seat_services": {"seat-a": [{"name": "cache", "stop_on_down": false}]}
+        });
+        let eff2 = merged(&user_other, &sys, &[])?;
+        let loaded2 = LoadedConfig {
+            user_raw: user_other, effective: eff2, system_locks: vec![], preimage_sha256: BTreeMap::new(),
+            source_path: Some(PathBuf::from("/tmp/u.json")), system_raw: sys, system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+        };
+        let err = ConfigStore::evaluate_chain(
+            &loaded2, Path::new("/tmp/u.json"),
+            &[(ConfigOp::UnbindService { seat: SeatName::parse("seat-a")?, service: Some(ServiceName::parse("cache")?) }, true, true)], true,
+        ).expect_err("named unbind must refuse when a different system binding would resurrect");
+        assert_eq!(err.code(), "evidence_unavailable");
         Ok(())
     }
 }

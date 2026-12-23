@@ -43,6 +43,7 @@ identifier!(RepoRelPath);
 identifier!(ProfileId);
 identifier!(SeatName);
 identifier!(AttachmentSlot);
+identifier!(ServiceName);
 identifier!(PresetName);
 impl PresetName {
     pub fn parse(s: &str) -> Result<Self> {
@@ -56,14 +57,18 @@ impl SeatName {
         ProfileId::parse(s).map(|id| Self(id.into()))
     }
 }
-impl AttachmentSlot {
-    pub fn parse(s: &str) -> Result<Self> {
-        if s.len() > 32 || !s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            || !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')) {
-            return Err(WireError::InvalidKnobValue);
-        }
-        Ok(Self(s.to_owned()))
+fn parse_lower_ident(s: &str) -> Result<String> {
+    if s.len() > 32 || !s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')) {
+        return Err(WireError::InvalidKnobValue);
     }
+    Ok(s.to_owned())
+}
+impl AttachmentSlot {
+    pub fn parse(s: &str) -> Result<Self> { parse_lower_ident(s).map(Self) }
+}
+impl ServiceName {
+    pub fn parse(s: &str) -> Result<Self> { parse_lower_ident(s).map(Self) }
 }
 fn portable_component(s: &str) -> bool {
     let base = s.split('.').next().unwrap_or_default().to_ascii_uppercase();

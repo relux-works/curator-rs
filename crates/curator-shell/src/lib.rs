@@ -16,7 +16,8 @@ pub mod mcp_native;
 pub mod profiles;
 pub mod providers;
 pub mod repo_validate;
+pub mod services;
 pub mod skill_runtime;
 
 pub use error::{Result, ShellError};
-pub use agentapi::preset_query;
+pub use agentapi::{SERVICE_HELP, is_service_help, preset_query, service_query};

@@ -462,7 +462,7 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
     }
     let obj = shape(
         v,
-        "schema_version!:n skills_root:s default_agents:l preferred_locale:s? adapter_mode:s worktree_alias_pattern:s projects:o allowed_sources:l audit:o? security_posture:s audit_registries:a? disable_builtin_registries:b execution:o? build_ssh:o? build_https:o? script_interpreters:o? script_diagnostics_dir:s? environments:o extensions:o runtimes:o providers:o attachments:o presets:o startup_verification:o locked:l",
+        "schema_version!:n skills_root:s default_agents:l preferred_locale:s? adapter_mode:s worktree_alias_pattern:s projects:o allowed_sources:l audit:o? security_posture:s audit_registries:a? disable_builtin_registries:b execution:o? build_ssh:o? build_https:o? script_interpreters:o? script_diagnostics_dir:s? environments:o extensions:o runtimes:o providers:o attachments:o services:o seat_services:o presets:o startup_verification:o locked:l",
     )?;
     let raw_schema = member(v, "schema_version")?
         .as_u64()
@@ -503,6 +503,26 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                     return Err(WireError::UnsupportedSchemaVersion);
                 }
                 validate_startup(value)?;
+            }
+            "services" => {
+                if schema < 12 { return Err(WireError::UnsupportedSchemaVersion); }
+                let map = object(value)?;
+                if map.len() > crate::providers_wire::MAX_SERVICES { return Err(WireError::InvalidKnobValue); }
+                for (name, entry) in map {
+                    crate::ident::ServiceName::parse(name)?;
+                    crate::providers_wire::decode_service_entry(entry)?;
+                }
+            }
+            "seat_services" => {
+                if schema < 12 { return Err(WireError::UnsupportedSchemaVersion); }
+                let map = object(value)?;
+                if map.len() > 256 { return Err(WireError::InvalidKnobValue); }
+                let mut all = std::collections::BTreeMap::new();
+                for (seat, entry) in map {
+                    crate::ident::SeatName::parse(seat)?;
+                    all.insert(seat.clone(), crate::providers_wire::decode_seat_service_bindings(entry)?);
+                }
+                crate::providers_wire::validate_seat_services_exclusivity(&all)?;
             }
             "presets" => {
                 if schema < 12 { return Err(WireError::UnsupportedSchemaVersion); }
@@ -616,6 +636,10 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
 }
 fn lockable(key: &str) -> bool {
     if key == "presets" || key.strip_prefix("presets.").is_some_and(|n| PresetName::parse(n).is_ok()) {
+        return true;
+    }
+    if key == "services" || key.strip_prefix("services.").is_some_and(|n| crate::ident::ServiceName::parse(n).is_ok())
+        || key == "seat_services" || key.strip_prefix("seat_services.").is_some_and(|n| crate::ident::SeatName::parse(n).is_ok()) {
         return true;
     }
     if let Some(role) = key.strip_prefix("providers.") {

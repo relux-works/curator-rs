@@ -1,5 +1,6 @@
 //! Thin Edition 2024 adapter over the shared policy, storage and provider engines.
 #![forbid(unsafe_code)]
+mod services;
 use curator_core::{
     CoreError, Harness, ProviderRole, evaluate_require_signers, harness_bit,
     harness_effect_allowed, parse_harness_mask,
@@ -16,12 +17,13 @@ use curator_shell::{
     mcp_native::McpBatchReport,
     profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity, validate_codex_vendor_skills_dir},
     providers::ProviderRunner,
+    services::{LifecycleLock, authenticate_service_registry},
 };
 use curator_wire::{
     PresetName, WireError,
     agentquery::OutputFormat,
     context::{FileSelection, QuickValidateExit, SkillFile, SkillFilter, quick_validate},
-    ident::{AttachmentSlot, HarnessExt, ProfileId, RepoRelPath, SeatName, provider_role},
+    ident::{AttachmentSlot, HarnessExt, ProfileId, RepoRelPath, SeatName, ServiceName, provider_role},
     json_ccj,
     knob::{KnobAddress, parse_knob_string},
     providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, parse_provider_system, valid_env_key},
@@ -51,11 +53,14 @@ Usage: curator [--home DIR] [--config PATH] [--format compact|json] [--dry-run] 
   runtime guide|list|set|enable|disable|unset [HARNESS] [--binary PATH] [--enabled BOOL] [--credential-store STORE] [--notes TEXT]\n\
   provider list|set|unset|check [ROLE] [--executable PATH] [--args JSON] [--env JSON] [--timeout-seconds N] [--enabled BOOL]\n\
   attachment list|get|set|unset|check|resolve [SLOT] [--executable PATH] [--args JSON] [--allow-env JSON] [--ingress-args JSON] [--timeout-seconds N] [--enabled BOOL]\n\
+  service [list|get NAME|set NAME ...|unset NAME --confirm|bind SEAT SVC ...|unbind SEAT [SVC] --confirm] [--dry-run] [--json]\n\
+  service <start NAME [ARGS...]|stop NAME|status NAME [ARGS...]> [--json]\n\
   preset [list|get NAME|set NAME (--seats A,B | --seat A [--seat B...]) [--description TEXT]|unset NAME --confirm] [--dry-run] [--json]\n\
   seat list [--preset NAME] [--home DIR] [--json]\n\
   seat sync-config [--seat NAME | NAME] [--profile ROLE] [--home DIR] [--dry-run] [--json]\n\
   run HARNESS [--profile NAME] [--model M] [--reasoning R] [--workspace DIR] [--seat NAME] [-- ARGS]\n\
-  up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach] [--dry-run] [--json] | doctor [--harness ID] [--strict] [--live] | skill check PATH\n\
+  up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach] [--dry-run] [--json]\n\
+  down [SEAT|--all|--preset NAME] [--dry-run] [--json] | doctor [--harness ID] [--strict] [--live] | skill check PATH\n\
   skill exec --skill NAME --command CMD [--profile NAME] [--project-root DIR] [--cwd DIR] [--timeout N] [--max-output N] [--env K=V]... [-- ARGS]\n\
   --version, -V | --help, -h | <command> [subcommand] --help\n\
 Global options precede COMMAND; profile install/remove also accept --confirm. Replacement and removal require confirmation.\n\
@@ -134,6 +139,7 @@ Options:\n\
             "Usage: curator attachment <list|get|set|unset|check|resolve> [SLOT] [--executable PATH] [--args JSON] [--allow-env JSON] [--ingress-args JSON] [--timeout-seconds N] [--enabled BOOL]\nManage and resolve host-bound abstract seat attachment providers (`attachment-provider/v1`, `attachment-ingress/v1`)."
         }
         ("preset", _) => "Usage: curator preset [list|get NAME|set NAME (--seats A,B | --seat A [--seat B...]) [--description TEXT]|unset NAME --confirm] [--dry-run] [--json]\nManage ordered seat presets offline. Setting a preset replaces its entire entry.",
+        ("service", _) => curator_shell::SERVICE_HELP,
         ("seat", None | Some("list")) => "Usage: curator seat list [--preset NAME] [--home DIR] [--json]\nList saved seats or report missing seats in preset order.",
         ("seat", _) => {
             "Usage: curator seat sync-config [--seat <SEAT> | <SEAT>] [--profile <ROLE>] [--home DIR] [--dry-run] [--json]\nSync a seat's real, zero-symlink Antigravity config/ from its role profile."
@@ -143,6 +149,9 @@ Options:\n\
         }
         ("up", _) => {
             "Usage: curator up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach] [--dry-run] [--json]\nA preset checks all seats before launching them in order. Use --attach only with a single seat.\nAfter a partial --fresh failure, retry without --fresh to keep running seats."
+        }
+        ("down", _) => {
+            "Usage: curator down <SEAT|--all|--preset NAME> [--dry-run] [--json]\nStop target seat(s) cleanly and report bound host services for explicit 'curator service stop NAME'."
         }
         ("doctor", _) => {
             "Usage: curator doctor [--harness ID] [--strict] [--live]\nCheck config health, runtime provider drift, attachments, and session host health; --live runs real launch-compile/env/up smoke checks."
@@ -349,20 +358,24 @@ impl Cli {
                 }
             }
         }
-        let home = if is_repo_validation(&args) {
-            PathBuf::new()
+        let (home, raw_home) = if is_repo_validation(&args) {
+            (PathBuf::new(), None)
         } else {
             let home = home.ok_or(WireError::ConfigUnavailable)?;
-            match fs::symlink_metadata(&home) {
+            let raw = if home.is_absolute() { home.clone() } else { std::env::current_dir()?.join(&home) };
+            let canonical = match fs::symlink_metadata(&home) {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     return Err(CoreError::PathEscapeRefused.into());
                 }
                 Ok(_) => fs::canonicalize(&home)?,
                 Err(_) => home,
-            }
+            };
+            (canonical, Some(raw))
         };
+        let mut paths = ConfigPaths::new(home, config.clone());
+        if let Some(raw) = raw_home { paths = paths.with_raw_home(raw); }
         Ok(Self {
-            api: AgentApi::new(ConfigStore::new(ConfigPaths::new(home, config.clone()))),
+            api: AgentApi::new(ConfigStore::new(paths)),
             config_override: config,
             options,
             args,
@@ -1502,13 +1515,11 @@ impl Cli {
             entry.seats.iter().map(|name| shared(store.read_launch_in_active(name)))
                 .collect::<Result<Vec<_>>>()?.into_iter().unzip()
         } else if all {
-            let specs = shared(store.list_seat_names())?.iter()
-                .map(|seat| shared(store.read_launch_in_active(seat)).map(|(spec, _)| spec))
-                .collect::<Result<Vec<_>>>()?;
-            (specs, Vec::new())
+            shared(store.list_seat_names())?.iter().map(|seat| shared(store.read_launch_in_active(seat)))
+                .collect::<Result<Vec<_>>>()?.into_iter().unzip()
         } else {
-            let (spec, _) = shared(store.read_launch_in_active(args.required("seat")?))?;
-            (vec![spec], Vec::new())
+            let (spec, sha) = shared(store.read_launch_in_active(args.required("seat")?))?;
+            (vec![spec], vec![sha])
         };
         // `HW-ENV-010`: every saved seat cwd is validated, and every trust merge checked, before
         // any seat is pre-trusted; a saved seat never upgrades an explicitly untrusted entry.
@@ -1517,13 +1528,19 @@ impl Cli {
         let mut trusted = Vec::new();
         let mut current = None;
         let enabled = parse_harness_mask(Self::mask_from(&loaded.effective))?;
+        let has_services = loaded.effective.raw().get("seat_services").and_then(Value::as_object)
+            .is_some_and(|m| specs.iter().any(|s| m.get(&s.seat).and_then(Value::as_array).is_some_and(|v| !v.is_empty())));
+        if has_services && services::non_canonical_config(&self.api.store, &loaded) {
+            return Err(ShellError::from(CoreError::PolicyPathUntrusted)
+                .with_detail("service-bound up requires canonical ~/.curator/config.json"));
+        }
         for spec in &mut specs {
             let harness = Harness::parse(&spec.harness)?;
             harness_effect_allowed(enabled, harness)?;
             if fresh { spec.resume = Some("new".into()); }
-            if preset.is_none() && spec.cwd.is_none() { continue; }
-            let profile = match spec.environment.as_deref() {
-                None if preset.is_some() && spec.mode.as_deref() != Some("headless") => {
+            if preset.is_none() && !has_services && spec.cwd.is_none() { continue; }
+            let profile = match spec.environment.as_deref().filter(|s| !s.is_empty()) {
+                None if (preset.is_some() || has_services) && spec.mode.as_deref() != Some("headless") => {
                     if current.is_none() { current = self.selected_from(None, &loaded)?; }
                     Some(current.as_deref().ok_or(CoreError::EvidenceUnavailable)?)
                 }
@@ -1543,6 +1560,8 @@ impl Cli {
             spec.cwd = Some(canonical.to_string_lossy().into_owned());
             trusted.extend(resolved.map(|resolved| (harness, resolved, canonical)));
         }
+        // Plan & validate services BEFORE attachment checks/startup.log effects (`HW-SVC-005`).
+        let svc_plan = services::plan_up_services(&self.api.store, &loaded, &specs)?;
         // `HW-ATT-003`/`HW-ATT-004`: pre-flight attachment probes (`op: "check"`) avoid double
         // `prepare` or duplicate `startup.log` entries when Sanctuary subsequently invokes
         // `haligward run --seat` (or reports `already_running`). If a `required: true` slot is
@@ -1557,7 +1576,7 @@ impl Cli {
             let ctx = AttachmentContext {
                 op: "check",
                 seat: &spec.seat,
-                profile: spec.environment.as_deref().or(implicit).unwrap_or(""),
+                profile: spec.environment.as_deref().filter(|s| !s.is_empty()).or(implicit).unwrap_or(""),
                 workspace: spec.cwd.as_deref().unwrap_or(""),
                 session_dir: &session_dir,
             };
@@ -1583,24 +1602,35 @@ impl Cli {
             startup_attachments.insert(spec.seat.clone(), serde_json::to_value(&run.snapshot)?);
             attachment_runs.push(run);
         }
+        if all && !dry_run && specs.is_empty() {
+            return Ok(json!({"ok": true, "dry_run": false, "seats": []}));
+        }
         let runner = self.runner();
-        let session_host = if preset.is_some() {
+        let session_host = if preset.is_some() || !svc_plan.is_empty() || (all && !dry_run) {
             let host = runner.admit_role(ProviderRole::SessionHost, &loaded)?;
-            if host.env.as_ref().is_some_and(|env| env.keys().any(|k| matches!(
-                k.as_str(),
-                "HALIGWARD_CONFIG" | "HALIGWARD_HOME" | "HALIGWARD_SYSTEM_CONFIG"
-                    | "ARCHON_CONFIG" | "ARCHON_HOME" | "ARCHON_SYSTEM_CONFIG"
-                    | "CURATOR_CONFIG" | "CURATOR_HOME" | "CURATOR_SYSTEM_CONFIG"
-            ))) {
-                return invalid_detail("session_host provider env cannot override config selectors");
-            }
-            self.api.store.verify_loaded_preimages(&loaded)?;
-            for (spec, sha) in specs.iter().zip(&hashes) {
-                shared(store.verify_launch_preimage_in_active(&spec.seat, sha))?;
-            }
+            check_host_env(&host)?;
+            self.verify_up_preimages(&loaded, &store, &specs, &hashes)?;
             host
         } else {
             runner.resolve_loaded(ProviderRole::SessionHost, None, &loaded)?
+        };
+        let verify_pre = || -> Result<()> {
+            if !svc_plan.is_empty() { authenticate_service_registry(&self.api.store, &loaded)?; }
+            self.verify_up_preimages(&loaded, &store, &specs, &hashes)
+        };
+        let (svc_lock, svc_rows) = if dry_run {
+            (None, if svc_plan.is_empty() { Vec::new() } else { services::dry_run_up_rows(&svc_plan) })
+        } else {
+            if !svc_plan.is_empty() { authenticate_service_registry(&self.api.store, &loaded)?; }
+            let lock = if svc_plan.is_empty() { None } else { Some(LifecycleLock::acquire(&self.api.store.paths)?) };
+            verify_pre()?;
+            if svc_plan.is_empty() { (lock, Vec::new()) }
+            else {
+                match services::ensure_up_services(&self.api.store, &loaded, &svc_plan, &verify_pre) {
+                    Ok(rows) => { verify_pre()?; (lock, rows) }
+                    Err((err, rows)) => return Ok(json!({"ok": false, "dry_run": false, "seats": [], "services": rows, "error": err.code(), "message": services::sanitize_summary(err.detail().unwrap_or(err.code()).as_bytes())})),
+                }
+            }
         };
         if !dry_run {
             for (harness, resolved, canonical) in &trusted {
@@ -1624,76 +1654,80 @@ impl Cli {
             let dir = shared(store.active_session_dir(&spec.seat))?;
             remove_owned_seat_file(&dir, "runtime.json")
         };
-        if let Some(name) = preset {
+        let per_seat_loop = preset.is_some() || (all && (!dry_run || !svc_plan.is_empty()));
+        if per_seat_loop {
             let mut results = PresetResults::default();
             for spec in &specs {
-                let snapshots = startup_attachments.get(&spec.seat).map(|v| (spec.seat.clone(), v.clone()))
-                    .into_iter().collect();
+                let snapshots = startup_attachments.get(&spec.seat).map(|v| (spec.seat.clone(), v.clone())).into_iter().collect();
                 let (argv, payload) = request(&spec.seat, std::slice::from_ref(spec), &snapshots)?;
-                self.api.store.verify_loaded_preimages(&loaded)?;
-                for (pre_spec, pre_sha) in specs.iter().zip(&hashes) {
-                    shared(store.verify_launch_preimage_in_active(&pre_spec.seat, pre_sha))?;
-                }
+                verify_pre()?;
                 let saved = take_runtime(spec)?;
-                let outcome = runner.invoke_entry_status(&session_host, &argv, &payload, false)
-                    .and_then(|(status, out)| seat_outcome(status, &out, &spec.seat).map(|(_, row, failed)| (row, failed)));
-                let (row, failed) = match outcome {
-                    Ok(outcome) => outcome,
+                if !dry_run && let Err(err) = verify_pre() { return Err(rollback_error(err, saved)); }
+                let (row, failed, clean_refusal) = match runner.invoke_entry_status(&session_host, &argv, &payload, false)
+                    .and_then(|(status, out)| seat_outcome(status, &out, &spec.seat, dry_run, !svc_plan.is_empty()).map(|(_, row, failed, cr)| (row, failed, cr))) {
+                    Ok(v) => v,
                     Err(err) => return Err(rollback_error(err, saved)),
                 };
-                if failed && text(&row, "/code") == Some("headless_plan_not_found") {
-                    restore_runtime(saved)?;
-                }
-                if let Some(banner) = render_quarantine_skipped_banner(&row) {
-                    let _ = output(&mut io::stderr().lock(), banner);
-                }
+                if clean_refusal { restore_runtime(saved)?; }
+                if let Some(banner) = render_quarantine_skipped_banner(&row) { let _ = output(&mut io::stderr().lock(), banner); }
                 results.record(row, failed);
             }
-            return results.finish(name, dry_run, startup_attachments);
+            drop(svc_lock);
+            return results.finish(preset, dry_run, startup_attachments, svc_rows);
         }
         let target = if all { "--all" } else { args.required("seat")? };
         let (provider_args, payload) = request(target, &specs, &startup_attachments)?;
+        if !dry_run { verify_pre()?; }
         let mut saved_runtimes = Vec::new();
-        let result = specs.iter().try_for_each(|spec| -> Result<()> {
+        for spec in &specs {
             if let Some(saved) = take_runtime(spec)? { saved_runtimes.push(saved); }
-            Ok(())
-        }).and_then(|()| if all {
-            runner.invoke_role(ProviderRole::SessionHost, &provider_args, &payload)
+        }
+        if !dry_run && let Err(err) = verify_pre() {
+            return Err(saved_runtimes.into_iter().fold(err, |acc, s| rollback_error(acc, Some(s))));
+        }
+        let result = if all {
+            runner.invoke_entry_status(&session_host, &provider_args, &payload, false).and_then(|(st, out)| {
+                if !st.success() { return Err(ShellError::ProviderExecFailed); }
+                json_ccj::parse(&out).map_err(|_| WireError::ProviderInvalidResponse.into())
+            })
         } else {
-            let (status, out) = runner.invoke_entry_status(&session_host, &provider_args, &payload, false)?;
-            if status.success() {
-                return json_ccj::parse(&out).map_err(|_| WireError::ProviderInvalidResponse.into());
-            }
-            let (mut reply, mut row, failed) = seat_outcome(status, &out, target)?;
-            if failed && text(&row, "/code") == Some("headless_plan_not_found") {
-                for saved in saved_runtimes.drain(..) { restore_runtime(Some(saved))?; }
-            }
-            if let Some(obj) = reply.as_object_mut() {
-                obj.insert("seats".into(), Value::Array(vec![row.clone()]));
-                if failed { obj.insert("ok".into(), Value::Bool(false)); }
-                if !startup_attachments.is_empty() {
-                    obj.insert("startup_attachments".into(), Value::Object(startup_attachments.clone()));
-                }
-                if json_ccj::canonical(&Value::Object(obj.clone())).is_err() {
-                    PresetResults::compact(&mut row);
-                    obj.retain(|k, _| words("ok dry_run error code message startup_attachments", k));
-                    obj.insert("seats".into(), Value::Array(vec![row]));
-                    obj.insert("truncated".into(), json!(true));
-                    if let Some(map) = obj.get_mut("startup_attachments").and_then(Value::as_object_mut) {
-                        for snapshot in map.values_mut() {
-                            *snapshot = json!({"overall_status":snapshot.get("overall_status")});
+            runner.invoke_entry_status(&session_host, &provider_args, &payload, false).and_then(|(status, out)| {
+                if status.success() && svc_plan.is_empty() {
+                    let parsed = json_ccj::parse(&out).map_err(|_| WireError::ProviderInvalidResponse)?;
+                    if parsed.get("seats").is_none() {
+                        if !parsed.is_object()
+                            || parsed.get("dry_run").is_some_and(|v| !v.is_boolean())
+                            || (!dry_run && parsed.get("dry_run") == Some(&Value::Bool(true)))
+                            || parsed.get("ok") != Some(&Value::Bool(true))
+                            || text(&parsed, "/code").is_some_and(|c| !c.is_empty())
+                            || text(&parsed, "/seat").is_some_and(|s| s != target)
+                            || matches!(text(&parsed, "/action"), Some("error"))
+                            || matches!(text(&parsed, "/status"), Some("error"))
+                        {
+                            return Err(WireError::ProviderInvalidResponse.into());
                         }
+                        return Ok(parsed);
                     }
-                    let _ = output(&mut io::stderr().lock(), format_args!(
-                        "[WARN] seat {} failure reply exceeded 1 MiB and was compacted",
-                        sanitize_token(target)
-                    ));
                 }
-            }
-            Ok(reply)
-        });
-        let mut reply = result.map_err(|err| saved_runtimes.into_iter()
-            .fold(err, |err, saved| rollback_error(err, Some(saved))))?;
+                let (mut reply, row, failed, clean_refusal) = seat_outcome(status, &out, target, dry_run, !svc_plan.is_empty())?;
+                if clean_refusal { for saved in saved_runtimes.drain(..) { restore_runtime(Some(saved))?; } }
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.insert("seats".into(), Value::Array(vec![row]));
+                    if failed { obj.insert("ok".into(), Value::Bool(false)); }
+                    if !startup_attachments.is_empty() { obj.insert("startup_attachments".into(), Value::Object(startup_attachments.clone())); }
+                    if !svc_rows.is_empty() { obj.insert("services".into(), Value::Array(svc_rows.clone())); }
+                }
+                Ok(reply)
+            })
+        };
+        let mut reply = match result {
+            Ok(r) => r,
+            Err(err) => return Err(saved_runtimes.into_iter().fold(err, |acc, s| rollback_error(acc, Some(s)))),
+        };
+        drop(svc_lock);
+        if !svc_rows.is_empty() && reply.get("services").is_none() && reply.get("truncated") != Some(&Value::Bool(true)) && let Some(o) = reply.as_object_mut() {
+            o.insert("services".into(), Value::Array(svc_rows));
+        }
         if !startup_attachments.is_empty()
             && reply.get("truncated") != Some(&Value::Bool(true))
             && let Some(obj) = reply.as_object_mut() {
@@ -1734,6 +1768,7 @@ impl Cli {
                 if let Some(obj) = reply.as_object_mut() {
                     obj.insert("ok".into(), Value::Bool(false));
                 }
+                bound_up_envelope(&mut reply, 1, true, seat);
                 return Ok(reply);
             }
             // Re-emit degraded warnings right before entering the interactive attach TTY.
@@ -1765,9 +1800,84 @@ impl Cli {
             let status = cmd.status()?;
             self.attached_local.set(true);
             let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-            return Ok(json!({"ok":status.success(),"exit_code":code,"attached":seat,"up":reply}));
+            let mut wrapped = json!({"ok":status.success(),"exit_code":code,"attached":seat,"up":reply});
+            bound_up_envelope(&mut wrapped, 1, !status.success(), seat);
+            return Ok(wrapped);
         }
+        bound_up_envelope(&mut reply, specs.len(), any_failed, target);
         Ok(reply)
+    }
+    fn verify_up_preimages(&self, loaded: &curator_shell::config_store::LoadedConfig, store: &SeatStore, specs: &[LaunchSpec], hashes: &[String]) -> Result<()> {
+        self.api.store.verify_loaded_preimages(loaded)?;
+        for (spec, sha) in specs.iter().zip(hashes) { shared(store.verify_launch_preimage_in_active(&spec.seat, sha))?; }
+        Ok(())
+    }
+    fn run_shared_query(&self, build: impl FnOnce(&mut ApiOptions, &mut BTreeSet<String>) -> Result<(curator_wire::agentquery::Query, bool)>, human_preset: bool) -> Result<Value> {
+        let (mut options, mut seen) = (self.options, BTreeSet::new());
+        if self.format_explicit { seen.insert("--format".into()); }
+        if options.confirm { seen.insert("--confirm".into()); }
+        if options.dry_run { seen.insert("--dry-run".into()); }
+        let (query, mutation) = build(&mut options, &mut seen)?;
+        self.force_json.set(matches!(options.format, OutputFormat::Json));
+        let (value, rendered) = self.api.execute_rendered(&query, mutation, options)?;
+        let rendered = if human_preset && matches!(options.format, OutputFormat::Compact) { curator_shell::human::format_preset(&query, &value) } else { rendered };
+        self.raw.set(true);
+        Ok(Value::String(rendered))
+    }
+    fn service_cmd(&self, action: &str, rest: &[String]) -> Result<Value> {
+        if !matches!(action, "start" | "stop" | "status") {
+            return self.run_shared_query(|o, s| curator_shell::service_query(action, rest, o, s), false);
+        }
+        if self.options.dry_run { return invalid_detail("service start/stop/status does not support --dry-run"); }
+        let (mut it, mut name, mut extra, mut seen_fmt, mut dash) = (rest.iter().map(String::as_str), None, Vec::new(), self.format_explicit, false);
+        while let Some(arg) = it.next() {
+            if !dash && arg == "--" { dash = true; continue; }
+            if !dash && arg.starts_with("--") {
+                let (f, inline) = arg.split_once('=').map_or((arg, None), |(a, b)| (a, Some(b)));
+                if f == "--dry-run" { return invalid_detail("service start/stop/status does not support --dry-run"); }
+                if !matches!(f, "--json" | "--format") { return Err(WireError::UnknownField.into()); }
+                if seen_fmt { return Err(WireError::DuplicateArgument.into()); }
+                seen_fmt = true;
+                match f {
+                    "--json" if inline.is_none() => self.force_json.set(true),
+                    "--format" => match inline.or_else(|| it.next()).ok_or(WireError::InvalidKnobValue)? { "json" => self.force_json.set(true), "compact" => {}, _ => return invalid() },
+                    _ => return invalid(),
+                }
+            } else if name.is_none() { name = Some(ServiceName::parse(arg)?); } else { extra.push(arg.to_owned()); }
+        }
+        let svc = name.ok_or(WireError::InvalidKnobValue)?;
+        let loaded = self.api.store.load_effective()?;
+        match action {
+            "start" => services::run_service_start(&self.api.store, &loaded, &svc, &extra),
+            "stop" => if !extra.is_empty() { invalid() } else { services::run_service_stop(&self.api.store, &loaded, &svc) },
+            _ => services::run_service_status(&self.api.store, &loaded, &svc, &extra),
+        }
+    }
+    fn down(&self, tail: &[String]) -> Result<Value> {
+        let args = Args::parse(tail, "seat", "preset", "all dry_run json")?;
+        let preset = args.get("preset").map(PresetName::parse).transpose()?;
+        if usize::from(args.has("seat")) + usize::from(args.has("all")) + usize::from(preset.is_some()) != 1 { return invalid_detail("specify exactly one of SEAT, --all, or --preset"); }
+        if preset.is_some() && (self.config_override.is_some() || self.api.store.paths.user_override().is_some()) { return invalid(); }
+        let dry_run = self.options.dry_run || args.has("dry_run");
+        if args.has("json") { self.force_json.set(true); }
+        let loaded = self.api.store.load_effective()?;
+        let store = shared(SeatStore::discover_from(&self.api.store.paths.home_dir))?;
+        if !dry_run && store.active_home() != store.sanctuary_home { return Err(ShellError::from(CoreError::PolicyPathUntrusted).with_detail("legacy session root is read-only; migrate sessions to ~/.curator/host before running down")); }
+        let (specs, hashes): (Vec<LaunchSpec>, Vec<String>) = if let Some(ref name) = preset {
+            ConfigStore::preset_from_loaded(&loaded, name)?.seats.iter().map(|s| shared(store.read_launch_in_active(s))).collect::<Result<Vec<_>>>()?.into_iter().unzip()
+        } else if args.has("all") {
+            shared(store.list_seat_names())?.iter().map(|s| shared(store.read_launch_in_active(s))).collect::<Result<Vec<_>>>()?.into_iter().unzip()
+        } else {
+            let (spec, sha) = shared(store.read_launch_in_active(SeatName::parse(args.required("seat")?)?.as_str()))?;
+            (vec![spec], vec![sha])
+        };
+        let runner = self.runner();
+        let host = if dry_run { None } else {
+            let h = runner.admit_role(ProviderRole::SessionHost, &loaded)?;
+            check_host_env(&h)?;
+            Some(h)
+        };
+        services::run_down(&self.api.store, &loaded, &store, &runner, host.as_ref(), &specs, &hashes, dry_run)
     }
     fn doctor(&self, tail: &[String]) -> Result<Value> {
         let args = Args::parse(tail, "", "harness", "strict live")?;
@@ -2043,7 +2153,7 @@ impl Cli {
     }
     fn dispatch(&self) -> Result<Value> {
         let (command, tail) = split(&self.args, "guide");
-        let (action, rest) = if matches!(command, "preset" | "seat") && tail.first().is_some_and(|s| s.starts_with('-')) {
+        let (action, rest) = if matches!(command, "preset" | "seat" | "service") && tail.first().is_some_and(|s| s.starts_with('-')) {
             ("list", tail)
         } else { split(tail, "list") };
         match command {
@@ -2061,28 +2171,14 @@ impl Cli {
             },
             "runtime" | "provider" => self.registry(command, action, rest),
             "attachment" => self.attachment(action, rest),
-            "preset" => {
-                let mut options = self.options;
-                let mut seen = BTreeSet::new();
-                if self.format_explicit { seen.insert("--format".into()); }
-                if options.confirm { seen.insert("--confirm".into()); }
-                if options.dry_run { seen.insert("--dry-run".into()); }
-                let (query, mutation) = curator_shell::preset_query(action, rest, &mut options, &mut seen)?;
-                self.force_json.set(matches!(options.format, OutputFormat::Json));
-                let (value, rendered) = self.api.execute_rendered(&query, mutation, options)?;
-                let rendered = if matches!(options.format, OutputFormat::Compact) {
-                    curator_shell::human::format_preset(&query, &value)
-                } else {
-                    rendered
-                };
-                self.raw.set(true);
-                Ok(Value::String(rendered))
-            }
+            "service" => self.service_cmd(action, rest),
+            "preset" => self.run_shared_query(|o, s| curator_shell::preset_query(action, rest, o, s), true),
             "seat" => self.seat(action, rest),
             "profile" => self.profile(action, rest),
             "env" => self.environment(action, rest),
             "run" => self.launch(tail),
             "up" => self.up(tail),
+            "down" => self.down(tail),
             "doctor" => self.doctor(tail),
             "skill" if action == "check" => {
                 let args = Args::parse(rest, "path", "", "")?;
@@ -2093,6 +2189,14 @@ impl Cli {
             _ => invalid(),
         }
     }
+}
+fn check_host_env(host: &curator_wire::providers_wire::ProviderEntry) -> Result<()> {
+    if host.env.as_ref().is_some_and(|env| env.keys().any(|k| matches!(k.as_str(),
+        "HALIGWARD_CONFIG" | "HALIGWARD_HOME" | "HALIGWARD_SYSTEM_CONFIG" | "ARCHON_CONFIG" | "ARCHON_HOME"
+        | "ARCHON_SYSTEM_CONFIG" | "CURATOR_CONFIG" | "CURATOR_HOME" | "CURATOR_SYSTEM_CONFIG"))) {
+        return invalid_detail("session_host provider env cannot override config selectors");
+    }
+    Ok(())
 }
 fn restore_runtime(saved: Option<(PathBuf, Vec<u8>)>) -> Result<()> {
     if let Some((path, bytes)) = saved {
@@ -2112,21 +2216,33 @@ fn rollback_error(err: ShellError, saved: Option<(PathBuf, Vec<u8>)>) -> ShellEr
         }
     }
 }
-fn seat_outcome(status: std::process::ExitStatus, out: &[u8], seat: &str) -> Result<(Value, Value, bool)> {
+fn seat_outcome(status: std::process::ExitStatus, out: &[u8], seat: &str, dry_run: bool, strict_lifecycle: bool) -> Result<(Value, Value, bool, bool)> {
     let invalid = || ShellError::from(WireError::ProviderInvalidResponse);
     let bad_exit = || if status.success() { invalid() } else { ShellError::ProviderExecFailed };
     if !status.success() && status.code() != Some(1) { return Err(bad_exit()); }
     let mut reply = json_ccj::parse(out).map_err(|_| bad_exit())?;
     let seats = reply.get_mut("seats").and_then(Value::as_array_mut).ok_or_else(bad_exit)?;
-    // Once exit 1 carries a structured `seats` envelope, structural defects are protocol errors.
     if seats.len() != 1 { return Err(invalid()); }
     let row = seats.pop().ok_or_else(invalid)?;
     if text(&row, "/seat") != Some(seat) { return Err(invalid()); }
-    let failed = row.get("ok") == Some(&Value::Bool(false))
-        || text(&row, "/status") == Some("error") || text(&row, "/action") == Some("error");
-    if !status.success() && !failed { return Err(invalid()); }
     let ok = |v: &Value| v.get("ok").map(|b| b.as_bool().ok_or_else(invalid)).transpose();
     let (top_ok, row_ok) = (ok(&reply)?, ok(&row)?);
+    if reply.get("dry_run").is_some_and(|v| !v.is_boolean()) { return Err(invalid()); }
+    let top_code = match reply.get("code") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => (!s.is_empty()).then_some(s.as_str()),
+        _ => return Err(invalid()),
+    };
+    let code_str = match row.get("code") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => (!s.is_empty()).then_some(s.as_str()),
+        _ => return Err(invalid()),
+    };
+    let has_err_code = code_str.is_some();
+    if (has_err_code && row_ok == Some(true)) || (top_code.is_some() && (top_ok == Some(true) || row_ok == Some(true))) { return Err(invalid()); }
+    let failed = row_ok == Some(false) || text(&row, "/status") == Some("error")
+        || text(&row, "/action") == Some("error") || has_err_code || top_code.is_some();
+    if !status.success() && !failed { return Err(invalid()); }
     let tag = |key: &str| row.get(key).map(|v| match v.as_str() {
         Some(s @ ("started" | "restarted" | "already_running" | "dry_run" | "error")) => Ok(s),
         _ => Err(invalid()),
@@ -2135,11 +2251,62 @@ fn seat_outcome(status: std::process::ExitStatus, out: &[u8], seat: &str) -> Res
     if state.is_some() && action.is_some() && state != action { return Err(invalid()); }
     let attempted = state.or(action);
     if attempted == Some("error") && row_ok == Some(true) { return Err(invalid()); }
-    // A start attempt can fail, even when the provider reports action "started".
-    if !failed && (top_ok == Some(false) || (row_ok.is_none() && attempted.is_none())) {
-        return Err(invalid());
+    if status.success() && has_err_code && row_ok != Some(false) && matches!(attempted, Some("started" | "restarted" | "already_running" | "dry_run")) { return Err(invalid()); }
+    if !dry_run && (reply.get("dry_run") == Some(&Value::Bool(true)) || attempted == Some("dry_run")) { return Err(invalid()); }
+    if !failed && (top_ok == Some(false) || (row_ok.is_none() && attempted.is_none())) { return Err(invalid()); }
+    if !failed && strict_lifecycle && !dry_run && !matches!(attempted, Some("started" | "restarted" | "already_running")) { return Err(invalid()); }
+    let clean_refusal = failed && matches!(code_str, Some(
+        "invalid_seat_launch_spec" | "seat_launch_spec_not_found" | "invalid_interactive_backend"
+        | "invalid_seat_name" | "headless_plan_not_found" | "invalid_request"
+        | "invalid_haligward_bin" | "up_lock_failed" | "up_in_progress"
+    ));
+    Ok((reply, row, failed, clean_refusal))
+}
+fn sanitize_obj_fields(obj: &mut serde_json::Map<String, Value>, keys: &[&str]) {
+    for &k in keys {
+        if let Some(v) = obj.get(k).cloned() {
+            let s = v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string());
+            obj.insert(k.into(), json!(services::sanitize_summary(s.as_bytes())));
+        }
     }
-    Ok((reply, row, failed))
+}
+fn bound_up_envelope(reply: &mut Value, seat_count: usize, failed: bool, label: &str) {
+    if json_ccj::canonical(reply).is_ok() { return; }
+    let Some(obj) = reply.as_object_mut() else { return };
+    if let Some(up) = obj.get_mut("up") { bound_up_envelope(up, seat_count, failed, label); }
+    obj.retain(|k, _| words("ok dry_run preset error code message seats services startup_attachments attached exit_code up", k));
+    sanitize_obj_fields(obj, &["preset", "error", "code", "message", "attached"]);
+    if let Some(Value::Array(rows)) = obj.get_mut("seats") { rows.iter_mut().for_each(PresetResults::compact); }
+    if let Some(Value::Array(svcs)) = obj.get_mut("services") { svcs.iter_mut().for_each(PresetResults::compact_service); }
+    if let Some(Value::Object(map)) = obj.get_mut("startup_attachments") {
+        for snap in map.values_mut() { *snap = json!({"overall_status": snap.get("overall_status")}); }
+    }
+    if failed { obj.insert("ok".into(), json!(false)); }
+    obj.insert("truncated".into(), json!(true));
+    let _ = output(&mut io::stderr().lock(), format_args!("[WARN] {} reply exceeded 1 MiB and was compacted.", sanitize_token(label)));
+    if json_ccj::canonical(&Value::Object(obj.clone())).is_err() {
+        let failed_count = obj.get("seats").and_then(Value::as_array)
+            .map_or(usize::from(failed), |r| r.iter().filter(|s| s.get("ok") == Some(&Value::Bool(false))).count());
+        obj.remove("startup_attachments");
+        if let Some(Value::Array(svcs)) = obj.get_mut("services") { svcs.truncate(16); }
+        if let Some(Value::Array(rows)) = obj.get_mut("seats") {
+            let (mut fail_rows, mut ok_rows): (Vec<_>, Vec<_>) = rows.drain(..).partition(|s| s.get("ok") == Some(&Value::Bool(false)));
+            fail_rows.truncate(64);
+            ok_rows.truncate(64usize.saturating_sub(fail_rows.len()));
+            fail_rows.extend(ok_rows);
+            *rows = fail_rows;
+        }
+        obj.insert("seat_count".into(), json!(seat_count));
+        obj.insert("failed_count".into(), json!(failed_count));
+        if json_ccj::canonical(&Value::Object(obj.clone())).is_err() {
+            let dry_val = obj.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            *reply = if obj.contains_key("up") {
+                json!({"ok": !failed, "exit_code": obj.get("exit_code").and_then(Value::as_i64).unwrap_or(1), "attached": sanitize_token(label), "truncated": true, "up": {"ok": !failed, "truncated": true, "seat_count": seat_count, "failed_count": failed_count}})
+            } else {
+                json!({"ok": !failed, "dry_run": dry_val, "truncated": true, "seat_count": seat_count, "failed_count": failed_count, "seats": []})
+            };
+        }
+    }
 }
 #[derive(Default)]
 struct PresetResults {
@@ -2155,6 +2322,10 @@ impl PresetResults {
             let ok = !["status", "action"].iter().any(|&k| obj.get(k).and_then(Value::as_str) == Some("error"));
             obj.entry("ok").or_insert(json!(ok));
             obj.retain(|k, _| words("seat ok status action code error quarantine_skipped", k));
+            sanitize_obj_fields(obj, &["code", "error"]);
+            if let Some(q) = obj.get("quarantine_skipped").cloned() {
+                obj.insert("quarantine_skipped".into(), json!({"summary": services::sanitize_summary(q.to_string().as_bytes())}));
+            }
         }
     }
     fn record(&mut self, mut row: Value, failed: bool) {
@@ -2172,36 +2343,32 @@ impl PresetResults {
             self.bytes = self.rows.iter().map(size).sum();
         }
     }
-    fn finish(self, name: PresetName, dry_run: bool, snapshots: serde_json::Map<String, Value>) -> Result<Value> {
+    fn compact_service(row: &mut Value) {
+        if let Some(obj) = row.as_object_mut() {
+            obj.retain(|k, _| words("name ok action code error hint", k));
+            sanitize_obj_fields(obj, &["code", "error", "hint"]);
+        }
+    }
+    fn finish(self, name: Option<PresetName>, dry_run: bool, snapshots: serde_json::Map<String, Value>, svc_rows: Vec<Value>) -> Result<Value> {
         let mut reply = serde_json::Map::from_iter([
-            ("ok".into(), json!(!self.failed)), ("preset".into(), json!(name)), ("dry_run".into(), json!(dry_run)),
+            ("ok".into(), json!(!self.failed)), ("dry_run".into(), json!(dry_run)),
             ("seats".into(), Value::Array(self.rows)),
         ]);
+        if let Some(ref p) = name { reply.insert("preset".into(), json!(p)); }
         if !snapshots.is_empty() { reply.insert("startup_attachments".into(), Value::Object(snapshots)); }
-        if !self.truncated {
-            match json_ccj::canonical(&reply) {
-                Ok(_) => return Ok(Value::Object(reply)),
-                Err(WireError::ProviderResponseOverflow) => {}
-                Err(e) => return Err(e.into()),
+        if !svc_rows.is_empty() { reply.insert("services".into(), Value::Array(svc_rows)); }
+        if self.truncated { reply.insert("truncated".into(), json!(true)); }
+        let mut val = Value::Object(reply);
+        let label = name.as_ref().map_or("--all", |p| p.as_str());
+        if self.truncated {
+            if let Some(Value::Array(svcs)) = val.get_mut("services") { svcs.iter_mut().for_each(Self::compact_service); }
+            if let Some(Value::Object(map)) = val.get_mut("startup_attachments") {
+                for snap in map.values_mut() { *snap = json!({"overall_status": snap.get("overall_status")}); }
             }
-            if let Some(Value::Array(rows)) = reply.get_mut("seats") {
-                rows.iter_mut().for_each(Self::compact);
-            }
+            let _ = output(&mut io::stderr().lock(), "[WARN] preset output exceeded 1 MiB. Showing seat summaries.");
         }
-        let _ = output(&mut io::stderr().lock(), "[WARN] preset output exceeded 1 MiB. Showing seat summaries.");
-        reply.insert("truncated".into(), json!(true));
-        if let Some(Value::Object(map)) = reply.get_mut("startup_attachments") {
-            for snapshot in map.values_mut() {
-                *snapshot = json!({"overall_status":snapshot.get("overall_status")});
-            }
-        }
-        if json_ccj::canonical(&reply).is_err() {
-            let _ = output(&mut io::stderr().lock(), format_args!(
-                "[WARN] preset {name} dispatched {} seats (dry_run={dry_run}, any_failed={}). Summaries exceed 1 MiB.",
-                self.count, self.failed));
-            return Err(CoreError::ProviderResponseOverflow.into());
-        }
-        Ok(Value::Object(reply))
+        bound_up_envelope(&mut val, self.count, self.failed, label);
+        Ok(val)
     }
 }
 fn shared<T>(result: std::result::Result<T, ProfileError>) -> Result<T> {
@@ -2281,7 +2448,10 @@ fn command_value_flags(command: &str, action: Option<&str>) -> &'static str {
         ("attachment", Some("set")) => "executable entry args allow_env allowed_env_keys ingress_args timeout_seconds enabled",
         ("attachment", Some("check")) => "seat profile workspace",
         ("attachment", Some("resolve")) => "seat home",
-        ("up", _) => "preset",
+        ("up", _) | ("down", _) => "preset",
+        ("service", Some("set")) => "executable start_arg stop_arg status_arg start_timeout stop_timeout status_timeout enabled format",
+        ("service", Some("bind")) => "arg stop_on_down format",
+        ("service", Some("start" | "stop" | "status")) => "format",
         ("seat", Some("list")) => "preset home",
         ("preset", Some("set")) => "seats seat description",
         ("seat", Some("sync-config")) => "seat profile home",
@@ -2314,20 +2484,23 @@ fn detect_help(args: &[String]) -> Option<&'static str> {
     }
     let command = args.get(i)?.as_str();
     let tail = args.get(i + 1..)?;
+    if command == "service" {
+        return curator_shell::is_service_help(args.get(i..)?).then_some(curator_shell::SERVICE_HELP);
+    }
     if matches!(command, "q" | "m") {
         return tail.first().filter(|a| matches!(a.as_str(), "--help" | "-h"))
             .map(|_| subcommand_help(command, None));
     }
     let two_level = matches!(
         command,
-        "profile" | "env" | "runtime" | "provider" | "attachment" | "seat" | "preset" | "skill"
+        "profile" | "env" | "runtime" | "provider" | "attachment" | "service" | "seat" | "preset" | "skill"
     );
     let (action, rest) = if two_level {
         match tail.split_first() {
             Some((first, _)) if matches!(first.as_str(), "--help" | "-h") => {
                 return Some(subcommand_help(command, None));
             }
-            Some((first, _)) if matches!(command, "preset" | "seat") && first.starts_with('-') => (Some("list"), tail),
+            Some((first, _)) if matches!(command, "preset" | "seat" | "service") && first.starts_with('-') => (Some("list"), tail),
             Some((first, rest)) => (Some(first.as_str()), rest),
             None => (None, tail),
         }
@@ -2829,7 +3002,7 @@ fn run() -> Result<u8> {
         cli.options.format
     };
     let (command, tail) = split(&cli.args, "guide");
-    let action = if matches!(command, "preset" | "seat") && tail.first().is_some_and(|s| s.starts_with('-')) {
+    let action = if matches!(command, "preset" | "seat" | "service") && tail.first().is_some_and(|s| s.starts_with('-')) {
         "list"
     } else {
         split(tail, "list").0
@@ -2837,6 +3010,7 @@ fn run() -> Result<u8> {
     let human = matches!(format, OutputFormat::Compact).then(|| match (command, action) {
         ("seat", "list") => Some(curator_shell::human::format_seat_list(&value)),
         ("up", _) => Some(curator_shell::human::format_up(&value)),
+        ("down", _) => Some(curator_shell::human::format_down(&value)),
         ("profile", "list") => Some(curator_shell::human::format_profile_list(&value)),
         _ => None,
     }).flatten();
@@ -3130,7 +3304,7 @@ mod tests {
         let perm = curator_wire::config::MachineConfig::parse(&serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"permissive","allowed_sources":[sid.as_str()],"environments":{"require_source_signers":false}}))?)?;
         let hard_p = root.join("hardened.json");
         fs::write(&hard_p, serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","allowed_sources":[sid.as_str()],"environments":{"require_source_signers":true,"source_signers":{sid.as_str():[{"type":"ssh","key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}]}}}))?)?;
-        let loaded_hard = ConfigStore::new(ConfigPaths { home_dir: root.clone(), config_path: Some(hard_p), system_config_path: root.join("absent-sys.json") }).load_effective()?;
+        let loaded_hard = ConfigStore::new(ConfigPaths { home_dir: root.clone(), raw_home_dir: None, config_path: Some(hard_p), system_config_path: root.join("absent-sys.json") }).load_effective()?;
         let resolved = preview_resolve_install_source(&root.join("cache"), src_s, &sid, "", "range:latest", &perm)?;
         let req = InstallRequest { name: "starter".into(), source: src_s.into(), source_id: sid.as_str().into(), ref_spec: "range:latest".into(), directory: String::new(), config: loaded_hard.effective.clone(), enabled_mask: curator_core::HARNESS_CODEX_CLI_BIT };
         let Err(pe) = ProfileManager::new(root.join("pm")).install_profile_checked_effective_resolved(req, &loaded_hard, false, false, Some(resolved)) else { return Err("mismatched policy must fail".into()); };

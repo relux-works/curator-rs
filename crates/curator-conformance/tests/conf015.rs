@@ -808,13 +808,13 @@ fn parity_ceilings(m: &loc::Measurement) -> Result<(), String> {
     }
 }
 
-// Verify the amended SPEC-028 ceilings and strip boundary on the real workspace.
+// Verify the amended SPEC-030 ceilings and strip boundary on the real workspace.
 #[test]
 fn conf015_gate4_amended_ceilings_and_strip_boundary() -> TestResult {
     let c = loc::Ceilings::SPEC;
     assert_eq!(
         (c.total, c.tests, c.grand_total, c.core, c.shell, c.lean),
-        (26_050, 17_350, 43_400, 7_490, 11_150, 5_200)
+        (27_150, 18_150, 45_300, 7_490, 11_650, 5_200)
     );
     let ctx = ctx();
     let m = loc::measure(&ctx.workspace_root)?;
@@ -830,10 +830,11 @@ fn conf015_gate4_amended_ceilings_and_strip_boundary() -> TestResult {
 #[test]
 fn conf015_control_parity_ceilings_detect_overflow() {
     let c = loc::Ceilings::SPEC;
+    let std_other = c.total - c.core - c.shell - c.lean;
     let at = loc::Measurement {
         core: c.core,
         shell: c.shell,
-        std_other: 2_210,
+        std_other,
         lean: c.lean,
         tests: c.tests,
         conformance: 0,
@@ -849,7 +850,7 @@ fn conf015_control_parity_ceilings_detect_overflow() {
             },
             "tests",
         ),
-        (loc::Measurement { std_other: 2_211, ..at }, "production"),
+        (loc::Measurement { std_other: std_other + 1, ..at }, "production"),
         (loc::Measurement { core: c.core + 1, ..at }, "core"),
         (loc::Measurement { shell: c.shell + 1, ..at }, "shell"),
         (loc::Measurement { lean: c.lean + 1, ..at }, "lean"),

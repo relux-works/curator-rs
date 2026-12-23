@@ -7,9 +7,9 @@ use curator_core::{Harness, VerdictKind, homes_txn::harness_from_index};
 use curator_wire::{
     PresetEntry, PresetName, WireError,
     agentquery::{self, OutputFormat, Query, Statement},
-    ident::{AttachmentSlot, HarnessExt, SourceId, provider_role},
+    ident::{AttachmentSlot, HarnessExt, SeatName, ServiceName, SourceId, provider_role},
     knob::{KnobAddress, ProfileSel, parse_knob_path, parse_knob_string, parse_knob_value},
-    providers_wire::ProviderEntry,
+    providers_wire::{ProviderEntry, SeatServiceBinding, validate_service_extra_tokens},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -56,6 +56,14 @@ const OPS: &[OpSpec] = &[
     op("unset_preset", &["name"], true, true, false),
     op("providers", &[], false, false, false),
     op("attachments", &[], false, false, false),
+    op("services", &[], false, false, false),
+    op("get_service", &["name"], false, false, false),
+    op("seat_services", &["seat"], false, false, false),
+    op("get_seat_services", &["seat"], false, false, false),
+    op("set_service", &["name", "entry", "executable", "start_args", "stop_args", "status_args", "start_timeout_seconds", "stop_timeout_seconds", "status_timeout_seconds", "enabled", "allow_extra_args"], true, false, false),
+    op("unset_service", &["name"], true, true, false),
+    op("bind_service", &["seat", "service", "args", "stop_on_down"], true, false, false),
+    op("unbind_service", &["seat", "service"], true, true, false),
     op("set_env", &["knob", "value", "path"], true, false, false),
     op("unset_env", &["knob", "path"], true, true, false),
     op("set_source_signers", &["source", "signers"], true, false, false),
@@ -78,40 +86,32 @@ const OPS: &[OpSpec] = &[
     op("remove_runtime_model", &["harness", "id", "vendor"], true, true, true),
 ];
 pub fn is_mutation_op(name: &str) -> Result<bool> { Ok(operation(name)?.mutation) }
+fn take_common_flag<'a>(flag: &str, inline: Option<&'a str>, it: &mut impl Iterator<Item = &'a str>, options: &mut ApiOptions) -> Result<bool> {
+    match flag {
+        "--json" if inline.is_none() => options.format = OutputFormat::Json,
+        "--dry-run" if inline.is_none() => options.dry_run = true,
+        "--confirm" if inline.is_none() => options.confirm = true,
+        "--format" => options.format = match inline.or_else(|| it.next()).ok_or(WireError::InvalidKnobValue)? {
+            "json" => OutputFormat::Json, "compact" => OutputFormat::Compact, _ => return Err(WireError::InvalidKnobValue.into()),
+        },
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
 /// Consume values in order, including descriptions that happen to spell switches.
-pub fn preset_query(action: &str, tail: &[String], options: &mut ApiOptions,
-    seen: &mut std::collections::BTreeSet<String>) -> Result<(Query, bool)> {
-    let op = match action {
-        "list" => "presets", "get" => "get_preset", "set" => "set_preset", "unset" => "unset_preset",
-        _ => return Err(WireError::InvalidKnobValue.into()),
-    };
-    let mut input = tail.iter().map(String::as_str);
-    let (mut name, mut description, mut seats) = (None, None, Vec::new());
+pub fn preset_query(action: &str, tail: &[String], options: &mut ApiOptions, seen: &mut std::collections::BTreeSet<String>) -> Result<(Query, bool)> {
+    let op = match action { "list" => "presets", "get" => "get_preset", "set" => "set_preset", "unset" => "unset_preset", _ => return Err(WireError::InvalidKnobValue.into()) };
+    let (mut input, mut name, mut description, mut seats) = (tail.iter().map(String::as_str), None, None, Vec::new());
     while let Some(arg) = input.next() {
         let (flag, inline) = arg.split_once('=').map_or((arg, None), |(f, v)| (f, Some(v)));
         let key = if flag == "--json" { "--format" } else { flag };
-        if key.starts_with("--") && key != "--seat" && !seen.insert(key.into()) {
-            return Err(WireError::DuplicateArgument.into());
-        }
+        if key.starts_with("--") && key != "--seat" && !seen.insert(key.into()) { return Err(WireError::DuplicateArgument.into()); }
+        if take_common_flag(flag, inline, &mut input, options)? { continue; }
         let mut value = || inline.or_else(|| input.next()).ok_or(WireError::InvalidKnobValue);
         match flag {
-            "--json" if inline.is_none() => options.format = OutputFormat::Json,
-            "--dry-run" if inline.is_none() => options.dry_run = true,
-            "--confirm" if inline.is_none() => options.confirm = true,
-            "--format" => options.format = match value()? {
-                "json" => OutputFormat::Json, "compact" => OutputFormat::Compact,
-                _ => return Err(WireError::InvalidKnobValue.into()),
-            },
             "--description" if action == "set" => description = Some(value()?.to_owned()),
-            "--seats" | "--seat" if action == "set" => {
-                if flag == "--seats" {
-                    if !seats.is_empty() { return Err(WireError::DuplicateArgument.into()); }
-                    seats.extend(value()?.split(',').map(str::to_owned));
-                } else {
-                    if seen.contains("--seats") { return Err(WireError::DuplicateArgument.into()); }
-                    seats.push(value()?.to_owned());
-                }
-            }
+            "--seats" if action == "set" => { if !seats.is_empty() { return Err(WireError::DuplicateArgument.into()); } seats.extend(value()?.split(',').map(str::to_owned)); }
+            "--seat" if action == "set" => { if seen.contains("--seats") { return Err(WireError::DuplicateArgument.into()); } seats.push(value()?.to_owned()); }
             _ if arg.starts_with("--") => return Err(WireError::UnknownField.into()),
             _ if action != "list" && name.is_none() => name = Some(PresetName::parse(arg)?),
             _ => return Err(WireError::InvalidKnobValue.into()),
@@ -126,8 +126,71 @@ pub fn preset_query(action: &str, tail: &[String], options: &mut ApiOptions,
         add("seats", json!(entry.seats));
         if let Some(d) = entry.description { add("description", Value::String(d)); }
     }
-    let stmt = Statement { operation: op.into(), args, fields: vec![] };
-    Ok((Query { statements: vec![stmt] }, is_mutation_op(op)?))
+    Ok((Query { statements: vec![Statement { operation: op.into(), args, fields: vec![] }] }, is_mutation_op(op)?))
+}
+pub const SERVICE_HELP: &str = "Usage:\n  curator service <list|get NAME|set NAME --executable PATH --start-arg A --stop-arg B --status-arg C [--allow-extra-args[=true|false]] [--enabled BOOL] [--start-timeout N] [--stop-timeout N] [--status-timeout N]|unset NAME --confirm|bind SEAT SVC [--arg T...] [--no-stop-on-down|--stop-on-down BOOL]|unbind SEAT [SVC] --confirm> [--dry-run] [--json]\n  curator service <start NAME [ARGS...]|stop NAME|status NAME [ARGS...]> [--json]  (does not accept --dry-run)\nManage host-owned services and per-seat service bindings (`SPEC-030`). Exclusive stop_on_down=true services bind to at most one seat; shared services use --no-stop-on-down and explicit `curator service stop NAME`.";
+pub fn is_service_help(args: &[String]) -> bool {
+    let Some(("service", tail_all)) = args.split_first().map(|(h, t)| (h.as_str(), t)) else { return false; };
+    let Some((first, rest)) = tail_all.split_first() else { return false; };
+    if matches!(first.as_str(), "--help" | "-h" | "help") { return true; }
+    let (action, tail) = if first.starts_with('-') { ("list", tail_all) } else { (first.as_str(), rest) };
+    let vf: &[&str] = match action {
+        "set" => &["--executable", "--start-arg", "--stop-arg", "--status-arg", "--start-timeout", "--stop-timeout", "--status-timeout", "--enabled", "--format"],
+        "bind" => &["--arg", "--stop-on-down", "--format"], _ => &["--format"],
+    };
+    let mut it = tail.iter();
+    while let Some(t) = it.next() {
+        if t == "--" { return false; }
+        if matches!(t.as_str(), "--help" | "-h") { return true; }
+        if !t.contains('=') && vf.contains(&t.as_str()) { let _ = it.next(); }
+    }
+    false
+}
+pub fn service_query(action: &str, tail: &[String], options: &mut ApiOptions, seen: &mut std::collections::BTreeSet<String>) -> Result<(Query, bool)> {
+    let op = match action {
+        "list" => "services", "get" => "get_service", "set" => "set_service", "unset" => "unset_service",
+        "bind" => "bind_service", "unbind" => "unbind_service", _ => return Err(WireError::InvalidKnobValue.into()),
+    };
+    let (mut it, mut pos, mut map, mut lists, mut extra) = (tail.iter().map(String::as_str), Vec::new(), BTreeMap::<&str, Value>::new(), BTreeMap::<&str, Vec<String>>::new(), Vec::<String>::new());
+    let parse_b = |s: &str| match s { "true" => Ok(true), "false" => Ok(false), _ => Err(WireError::InvalidKnobValue) };
+    let parse_i = |s: &str| s.parse::<i64>().map_err(|_| WireError::InvalidKnobValue);
+    while let Some(arg) = it.next() {
+        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(f, v)| (f, Some(v)));
+        let key = match flag { "--json" => "--format", "--no-stop-on-down" => "--stop-on-down", _ => flag };
+        if key.starts_with("--") && !matches!(flag, "--start-arg" | "--stop-arg" | "--status-arg" | "--arg") && !seen.insert(key.into()) { return Err(WireError::DuplicateArgument.into()); }
+        if take_common_flag(flag, inline, &mut it, options)? { continue; }
+        let mut val = || inline.or_else(|| it.next()).ok_or(WireError::InvalidKnobValue);
+        match flag {
+            "--executable" if action == "set" => { map.insert("executable", json!(val()?)); }
+            "--start-arg" if action == "set" => lists.entry("start_args").or_default().push(val()?.into()),
+            "--stop-arg" if action == "set" => lists.entry("stop_args").or_default().push(val()?.into()),
+            "--status-arg" if action == "set" => lists.entry("status_args").or_default().push(val()?.into()),
+            "--start-timeout" if action == "set" => { map.insert("start_timeout_seconds", json!(parse_i(val()?)?)); }
+            "--stop-timeout" if action == "set" => { map.insert("stop_timeout_seconds", json!(parse_i(val()?)?)); }
+            "--status-timeout" if action == "set" => { map.insert("status_timeout_seconds", json!(parse_i(val()?)?)); }
+            "--enabled" if action == "set" => { map.insert("enabled", json!(parse_b(val()?)?)); }
+            "--allow-extra-args" if action == "set" => { map.insert("allow_extra_args", json!(inline.map_or(Ok(true), parse_b)?)); }
+            "--arg" if action == "bind" => extra.push(val()?.into()),
+            "--stop-on-down" if action == "bind" => { map.insert("stop_on_down", json!(parse_b(val()?)?)); }
+            "--no-stop-on-down" if action == "bind" && inline.is_none() => { map.insert("stop_on_down", json!(false)); }
+            _ if arg.starts_with("--") => return Err(WireError::UnknownField.into()),
+            _ => pos.push(arg.to_owned()),
+        }
+    }
+    let mut args = Vec::new();
+    let mut add = |k: &str, v: Value| args.push(agentquery::Argument { key: Some(k.into()), value: v });
+    match (action, pos.as_slice()) {
+        ("list", []) => {}
+        ("get" | "unset" | "set", [name]) => { add("name", json!(ServiceName::parse(name)?)); for (k, v) in map { add(k, v); } for (k, v) in lists { add(k, json!(v)); } }
+        ("bind", [seat, svc]) => {
+            add("seat", json!(SeatName::parse(seat)?)); add("service", json!(ServiceName::parse(svc)?));
+            if !extra.is_empty() { add("args", json!(extra)); }
+            if let Some(v) = map.remove("stop_on_down") { add("stop_on_down", v); }
+        }
+        ("unbind", [seat, rest @ ..]) if rest.len() <= 1 => { add("seat", json!(SeatName::parse(seat)?)); if let Some(s) = rest.first() { add("service", json!(ServiceName::parse(s)?)); } }
+        _ => return Err(WireError::InvalidKnobValue.into()),
+    }
+    Ok((Query { statements: vec![Statement { operation: op.into(), args, fields: vec![] }] }, is_mutation_op(op)?))
 }
 type Arguments = BTreeMap<String, Value>;
 fn operation(name: &str) -> Result<&'static OpSpec> {
@@ -268,6 +331,26 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
             AttachmentSlot::parse(slot)?;
             ConfigOp::UnsetAttachment(slot.into())
         }
+        "set_service" => {
+            let name = ServiceName::parse(string(args, "name")?)?;
+            let (patch, replace) = if let Some(entry) = args.get("entry") {
+                if args.keys().any(|k| !["name", "entry", "confirm", "dry_run"].contains(&k.as_str())) { return Err(WireError::DuplicateArgument.into()); }
+                (entry.clone(), true)
+            } else {
+                let fields: serde_json::Map<String, Value> = args.iter().filter(|(k, _)| !["name", "confirm", "dry_run"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+                if fields.is_empty() { return Err(WireError::InvalidKnobValue.into()); }
+                (Value::Object(fields), false)
+            };
+            ConfigOp::SetService { name, patch, replace }
+        }
+        "unset_service" => ConfigOp::UnsetService(ServiceName::parse(string(args, "name")?)?),
+        "bind_service" => {
+            let (seat, svc) = (SeatName::parse(string(args, "seat")?)?, ServiceName::parse(string(args, "service")?)?);
+            let extra: Vec<String> = args.get("args").cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
+            validate_service_extra_tokens(&extra)?;
+            ConfigOp::BindService { seat, binding: SeatServiceBinding { name: svc, args: extra, stop_on_down: optional_bool(args, "stop_on_down")?.unwrap_or(true) } }
+        }
+        "unbind_service" => ConfigOp::UnbindService { seat: SeatName::parse(string(args, "seat")?)?, service: optional_string(args, "service")?.map(|s| ServiceName::parse(&s)).transpose()? },
         "set_top" => ConfigOp::SetTop(string(args, "key")?.into(), required(args, "value")?.clone()),
         "unset_top" => ConfigOp::UnsetTop(string(args, "key")?.into()),
         "set_startup_verification" => ConfigOp::SetStartupVerification(
@@ -371,6 +454,9 @@ impl AgentApi {
             "get_preset" => self.store.show_preset(&PresetName::parse(string(args, "name")?)?),
             "providers" => self.store.show_providers(),
             "attachments" => self.store.show_attachments(),
+            "services" => self.store.show_services(),
+            "get_service" => self.store.show_service(&ServiceName::parse(string(args, "name")?)?),
+            "seat_services" | "get_seat_services" => self.store.show_seat_services(optional_string(args, "seat")?.map(|s| SeatName::parse(&s)).transpose()?.as_ref()),
             "config" => Ok(redact(self.store.load_effective()?.effective.raw().clone())),
             _ => Err(WireError::UnknownKnob.into()),
         }

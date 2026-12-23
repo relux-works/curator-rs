@@ -162,14 +162,29 @@ pub fn format_up(value: &Value) -> String {
         vec![opt_cell(str_field(row, "seat")), opt_cell(str_field(row, "mode")), status, action, detail]
     }).collect()).unwrap_or_default();
     if rows.is_empty() {
-        out.push("(none)".into());
+        if let Some(err) = str_field(value, "message").or_else(|| str_field(value, "error")) { out.push(format!("error: {}", cell(err))); }
+        else { out.push("(none)".into()); }
     } else {
         out.push(table(&["SEAT", "MODE", "STATUS", "ACTION", "DETAIL"], &rows));
     }
-    if value.get("truncated") == Some(&Value::Bool(true)) {
-        out.push("(output compacted)".into());
+    if let Some(svcs) = value.get("services").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        let srows: Vec<Vec<String>> = svcs.iter().map(|s| {
+            let ok = if s.get("ok") == Some(&Value::Bool(false)) { "error" } else { "ok" }.into();
+            let detail = str_field(s, "error").or_else(|| str_field(s, "code")).or_else(|| str_field(s, "hint")).map(cell).unwrap_or_else(|| "-".into());
+            vec![opt_cell(str_field(s, "name")), ok, opt_cell(str_field(s, "action")), detail]
+        }).collect();
+        out.push(table(&["SERVICE", "STATUS", "ACTION", "DETAIL"], &srows));
     }
+    if value.get("truncated") == Some(&Value::Bool(true)) { out.push("(output compacted)".into()); }
     out.join("\n")
+}
+pub fn format_down(value: &Value) -> String {
+    let mut clone = value.clone();
+    if let Some(obj) = clone.as_object_mut() && obj.get("dry_run") == Some(&Value::Bool(true)) {
+        obj.remove("dry_run");
+        return format!("Down (dry-run)\n{}", format_up(&clone));
+    }
+    format_up(value)
 }
 pub fn format_profile_list(value: &Value) -> String {
     let names: Vec<String> = value.as_array()
