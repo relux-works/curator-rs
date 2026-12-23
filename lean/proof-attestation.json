@@ -1,6 +1,6 @@
 {
   "conformance_tests": {
-    "discovered_count": 15,
+    "discovered_count": 22,
     "executed": true,
     "executed_tests": [
       {
@@ -78,6 +78,69 @@
       {
         "status": "passed",
         "test": {
+          "full_path": "hw_svc_001_schema_locks_dotted_seats_and_confirm",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_svc_002_safe_args_and_clean_env",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_svc_003_trust_and_process_group_runner",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_svc_004_cli_configurator_and_status_parity",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_svc_005_up_ensure_and_dry_run",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_svc_006_down_exclusive_and_truth_table",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_svc_007_amended_gate4_ceilings",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
           "full_path": "config_store::tests::b10_hardened_posture_refuses_system_env_override_before_opening",
           "package": "curator-shell",
           "target_kind": "lib",
@@ -139,8 +202,8 @@
         }
       }
     ],
-    "passed_count": 15,
-    "required_count": 15,
+    "passed_count": 22,
+    "required_count": 22,
     "rule_edges": [
       {
         "kind": "conformance_only",
@@ -306,6 +369,83 @@
           "target_kind": "test",
           "target_name": "conf019"
         }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-001",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_001_schema_locks_dotted_seats_and_confirm",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-002",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_002_safe_args_and_clean_env",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-003",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_003_trust_and_process_group_runner",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-004",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_004_cli_configurator_and_status_parity",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-005",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_005_up_ensure_and_dry_run",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-006",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_006_down_exclusive_and_truth_table",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-SVC-007",
+        "spec_key": "SPEC-030",
+        "test": {
+          "full_path": "hw_svc_007_amended_gate4_ceilings",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf021"
+        }
       }
     ],
     "skipped_count": 0
@@ -313,11 +453,11 @@
   "conformance_tests_executed": true,
   "controller_sha256": "fac3b1540b4358ec53bf70e05c3ce2c7fdc482a16c185afe51ac7963dcd4d6d7",
   "counts": {
-    "conformance_only": 15,
+    "conformance_only": 22,
     "gap": 0,
     "proven": 63,
-    "rules_total": 78,
-    "specs": 3,
+    "rules_total": 85,
+    "specs": 4,
     "theorems_check_axioms_gated": 52
   },
   "dirty": false,
@@ -331,16 +471,16 @@
   "leaves": {
     "aeneas_lean_sha256": "ec5dc08005138c096322f7741cdf52559c573be35b3240de4a6da8d8fb39b33c",
     "check_axioms_sha256": "0b8392ca57498b89607a7d99ed9b3218697f2150d473b9e204934b100c5e66ba",
-    "inputs_sha256": "3b491bc7420f4152d7312bf646e341c79652c52fd486db58c6b58b2f6dd9a9cf",
-    "manifest_rules_sha256": "6f9a7af8e69c356bd530fe98d66d38dafa015223d6ff7e1a46527372e4e6ffea",
+    "inputs_sha256": "41393fd912322c288e7063ada0bd844b195793e574077b97eab87b83c7125021",
+    "manifest_rules_sha256": "b34578e61e37c52385fe5bf0cae637737202cd3153ddaf37fe56b9be064f2bd9",
     "proofs_lean_sha256": "47369eec59b67591fac823587fb3455b95cf7f6c875a11ad9fbfb75267476009",
     "rust_core_files_sha256": "837d7ce5a9af144c5631a9f50b7ece1d96e1d90d759b6a6b5b2a0c8f328c4296",
-    "shell_crates_sha256": "c2b2d1fd3ecd4dd2f4957c5a69eb55df2a60097425ba001552f9c195efd0b7db",
-    "spec_revs_sha256": "d6436604e22b5e861f862b6a177920579dbb57375e16c3dc072a0fc68d09cf53",
-    "test_crates_sha256": "7553f4c2e5cdd109fcf6b72a48918d58210f3cd5111a99cee15108cdcfa7ddf7"
+    "shell_crates_sha256": "ac300ad9f11ea94fd519e55bc63d603c884516a407532a7866342c310b13a80c",
+    "spec_revs_sha256": "a1145065bf87edcb1cc5ef614fcde99c212db45993fa27e567d2578456163df3",
+    "test_crates_sha256": "63f54b0dce2508aa5c6e7b70491e325ca56b118744b9c42f6c3ead9ee0c84884"
   },
   "project": "curator-rs",
-  "proof_tree_sha256": "6b096abc4220fdf4ac7a26ce582311848aead844301ce1114d8a86d37ec5a514",
+  "proof_tree_sha256": "fb0560f82e6fc7b45936c82a1e1be9005fbb8bbd9fd7a10d93651deea230f098",
   "schema_version": 3,
   "shell_seam_audit": {
     "audited_targets": [
@@ -382,7 +522,7 @@
         "col": 37,
         "core_symbol": "curator_core::homes_txn::harness_bit",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 487,
+        "line": 500,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -392,7 +532,7 @@
         "col": 9,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 493,
+        "line": 506,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -402,7 +542,7 @@
         "col": 32,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 493,
+        "line": 506,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -412,7 +552,7 @@
         "col": 20,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 831,
+        "line": 844,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -422,7 +562,7 @@
         "col": 15,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 832,
+        "line": 845,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -432,7 +572,7 @@
         "col": 24,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 891,
+        "line": 904,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -442,7 +582,7 @@
         "col": 46,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 896,
+        "line": 909,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -452,7 +592,7 @@
         "col": 38,
         "core_symbol": "curator_core::policy::evaluate_require_signers",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 942,
+        "line": 955,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -462,7 +602,7 @@
         "col": 27,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 967,
+        "line": 980,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -472,7 +612,7 @@
         "col": 9,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 968,
+        "line": 981,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -482,7 +622,7 @@
         "col": 23,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1519,
+        "line": 1530,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -492,7 +632,7 @@
         "col": 13,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1522,
+        "line": 1539,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -502,7 +642,7 @@
         "col": 30,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1923,
+        "line": 2033,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -512,7 +652,7 @@
         "col": 25,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1927,
+        "line": 2037,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -522,7 +662,7 @@
         "col": 17,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2661,
+        "line": 2834,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -532,7 +672,7 @@
         "col": 18,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2666,
+        "line": 2839,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -542,7 +682,7 @@
         "col": 31,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2667,
+        "line": 2840,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -552,7 +692,7 @@
         "col": 12,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2672,
+        "line": 2845,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -562,7 +702,7 @@
         "col": 28,
         "core_symbol": "curator_core::homes_txn::harness_from_index",
         "file": "crates/curator-shell/src/agentapi.rs",
-        "line": 292,
+        "line": 375,
         "package": "curator-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -572,7 +712,7 @@
         "col": 29,
         "core_symbol": "curator_core::policy::effective_posture",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 252,
+        "line": 279,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -582,7 +722,7 @@
         "col": 5,
         "core_symbol": "curator_core::policy::evaluate_require_signers",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 260,
+        "line": 287,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -592,7 +732,7 @@
         "col": 24,
         "core_symbol": "curator_core::policy::evaluate_require_signers",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 289,
+        "line": 318,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -602,7 +742,7 @@
         "col": 23,
         "core_symbol": "curator_core::homes_txn::harness_from_index",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 298,
+        "line": 327,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -612,7 +752,7 @@
         "col": 28,
         "core_symbol": "curator_core::policy::system_policy_gate",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 329,
+        "line": 359,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -622,7 +762,7 @@
         "col": 13,
         "core_symbol": "curator_core::policy::system_policy_gate",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 333,
+        "line": 363,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -632,7 +772,7 @@
         "col": 17,
         "core_symbol": "curator_core::policy::system_policy_gate",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 344,
+        "line": 374,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -642,7 +782,7 @@
         "col": 21,
         "core_symbol": "curator_core::knob::validate_system_schema",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 354,
+        "line": 384,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -652,7 +792,7 @@
         "col": 31,
         "core_symbol": "curator_core::policy::effective_posture",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 405,
+        "line": 435,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -662,7 +802,7 @@
         "col": 5,
         "core_symbol": "curator_core::policy::evaluate_system_path_override",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 412,
+        "line": 442,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -672,7 +812,7 @@
         "col": 21,
         "core_symbol": "curator_core::knob::validate_knob_edit",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 810,
+        "line": 891,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -682,7 +822,7 @@
         "col": 19,
         "core_symbol": "curator_core::knob::parse_supported_config_schema",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 811,
+        "line": 892,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -692,7 +832,7 @@
         "col": 20,
         "core_symbol": "curator_core::knob::supported_config_schema_raw",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 812,
+        "line": 893,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -702,7 +842,7 @@
         "col": 54,
         "core_symbol": "curator_core::knob::promote_schema_monotone",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 812,
+        "line": 893,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -712,7 +852,7 @@
         "col": 20,
         "core_symbol": "curator_core::knob::supported_config_schema_raw",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 813,
+        "line": 894,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -722,7 +862,7 @@
         "col": 9,
         "core_symbol": "curator_core::knob::validate_isolation_profile_sel",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 912,
+        "line": 1019,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -732,7 +872,7 @@
         "col": 9,
         "core_symbol": "curator_core::policy::evaluate_locked_override",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 954,
+        "line": 1064,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -742,7 +882,7 @@
         "col": 5,
         "core_symbol": "curator_core::policy::evaluate_locked_override",
         "file": "crates/curator-shell/src/config_store.rs",
-        "line": 977,
+        "line": 1087,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1252,7 +1392,7 @@
         "col": 59,
         "core_symbol": "curator_core::skills::skill_support_mask_bits",
         "file": "crates/curator-shell/src/providers.rs",
-        "line": 293,
+        "line": 298,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1262,7 +1402,7 @@
         "col": 9,
         "core_symbol": "curator_core::skills::evaluate_skill_admission",
         "file": "crates/curator-shell/src/providers.rs",
-        "line": 297,
+        "line": 302,
         "package": "curator-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -1272,7 +1412,7 @@
         "col": 24,
         "core_symbol": "curator_core::skills::parse_skill_capability_set",
         "file": "crates/curator-shell/src/providers.rs",
-        "line": 313,
+        "line": 318,
         "package": "curator-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -1282,7 +1422,7 @@
         "col": 9,
         "core_symbol": "curator_core::skills::evaluate_skill_capability",
         "file": "crates/curator-shell/src/providers.rs",
-        "line": 314,
+        "line": 319,
         "package": "curator-shell",
         "resolution_kind": "lexical_import",
         "target_kind": "lib",
@@ -1292,7 +1432,7 @@
         "col": 17,
         "core_symbol": "curator_core::policy::evaluate_provider_response_cap",
         "file": "crates/curator-shell/src/providers.rs",
-        "line": 411,
+        "line": 416,
         "package": "curator-shell",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1482,7 +1622,7 @@
         "col": 5,
         "core_symbol": "curator_core::ident::validate_repo_rel_component",
         "file": "crates/curator-wire/src/ident.rs",
-        "line": 72,
+        "line": 77,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1492,7 +1632,7 @@
         "col": 12,
         "core_symbol": "curator_core::ident::validate_canonical_length",
         "file": "crates/curator-wire/src/ident.rs",
-        "line": 83,
+        "line": 88,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1502,7 +1642,7 @@
         "col": 17,
         "core_symbol": "curator_core::ident::is_valid_component_byte",
         "file": "crates/curator-wire/src/ident.rs",
-        "line": 100,
+        "line": 105,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1512,7 +1652,7 @@
         "col": 13,
         "core_symbol": "curator_core::ident::is_valid_host_byte",
         "file": "crates/curator-wire/src/ident.rs",
-        "line": 112,
+        "line": 117,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1522,7 +1662,7 @@
         "col": 9,
         "core_symbol": "curator_core::ident::validate_canonical_length",
         "file": "crates/curator-wire/src/ident.rs",
-        "line": 161,
+        "line": 166,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1532,7 +1672,7 @@
         "col": 5,
         "core_symbol": "curator_core::ident::prefix_match_boundary",
         "file": "crates/curator-wire/src/ident.rs",
-        "line": 189,
+        "line": 194,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1562,7 +1702,7 @@
         "col": 9,
         "core_symbol": "curator_core::knob::knob_min_schema",
         "file": "crates/curator-wire/src/knob.rs",
-        "line": 220,
+        "line": 228,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1572,7 +1712,7 @@
         "col": 9,
         "core_symbol": "curator_core::homes_txn::validate_provider_timeout",
         "file": "crates/curator-wire/src/providers_wire.rs",
-        "line": 412,
+        "line": 530,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1582,7 +1722,7 @@
         "col": 9,
         "core_symbol": "curator_core::skills::parse_skill_support_mask",
         "file": "crates/curator-wire/src/providers_wire.rs",
-        "line": 637,
+        "line": 755,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1656,8 +1796,8 @@
     "unresolved_possible_calls": [],
     "waived_unresolved_calls": []
   },
-  "snapshot_sha256": "570f989a4421f994a648f41b8473679c7b456233320f2fd0416079752bf289e5",
-  "source_rev": "b9e3f335c98799e938516f7935a47ab4da6938cc",
+  "snapshot_sha256": "8161fff9622018207785ee46f6d98d765f133080ce167cb48e2207abbb2415a8",
+  "source_rev": "28eb1bad6f9a3400825529693d6cbe8ee8a3ec49",
   "strict_fspec": true,
   "strict_shell_seam": true,
   "theorem_bindings": [
@@ -2060,6 +2200,18 @@
         "HW-PRESET-005",
         "HW-PRESET-006",
         "HW-PRESET-007"
+      ]
+    },
+    "SPEC-030": {
+      "head_revision_id": "rev_vgbiawut643yy6jyukzlrvqubu",
+      "rule_ids": [
+        "HW-SVC-001",
+        "HW-SVC-002",
+        "HW-SVC-003",
+        "HW-SVC-004",
+        "HW-SVC-005",
+        "HW-SVC-006",
+        "HW-SVC-007"
       ]
     }
   },
