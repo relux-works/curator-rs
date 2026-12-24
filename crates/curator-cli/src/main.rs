@@ -1542,7 +1542,7 @@ impl Cli {
             let profile = match spec.environment.as_deref().filter(|s| !s.is_empty()) {
                 None if (preset.is_some() || has_services) && spec.mode.as_deref() != Some("headless") => {
                     if current.is_none() { current = self.selected_from(None, &loaded)?; }
-                    Some(current.as_deref().ok_or(CoreError::EvidenceUnavailable)?)
+                    if preset.is_some() { Some(current.as_deref().ok_or(CoreError::EvidenceUnavailable)?) } else { current.as_deref() }
                 }
                 other => other,
             };

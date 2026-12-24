@@ -636,6 +636,43 @@ fn hw_svc_005_up_ensure_and_dry_run() -> Result<()> {
     let empty_all = f.ok_json(CLI, &["up", "--all", "--json"])?;
     assert_eq!(empty_all.get("seats"), Some(&json!([])));
     assert!(!host_log.exists(), "empty live up --all must not invoke session_host");
+
+    // Profile-free interactive `pi` seat with bound host service and NO `current_profile` in config:
+    // both `environment` omitted and `environment: ""` succeed on `--dry-run` and live `up`, while
+    // `canonicalize_trusted_workspace` still enforces workspace trust fail-closed before `start_args`.
+    let pf = Fixture::new()?;
+    let pf_ws = pf.root.join("ws");
+    fs::create_dir_all(&pf_ws)?;
+    let pf_svc_log = pf.root.join("pf_svc.log");
+    let pf_svc = pf.root.join("pf_svc.sh");
+    let pf_host = pf.root.join("pf_host.sh");
+    script(&pf_svc, &format!("echo \"$*\" >> '{}'; exit 0", pf_svc_log.display()))?;
+    script(&pf_host, "printf '{\"ok\":true,\"seats\":[{\"seat\":\"%s\",\"action\":\"started\",\"ok\":true}]}' \"$2\"; exit 0")?;
+    write_json(&pf.config(), &json!({"schema_version": 12, "projects": {}, "skills_root": "skills", "runtimes": {"pi": {"enabled": true}}}))?;
+    pf.ok_json(CLI, &["--json", "provider", "set", "session_host", "--executable", &pf_host.to_string_lossy()])?;
+    pf.ok_json(CLI, &["service", "set", "llm", "--executable", &pf_svc.to_string_lossy(), "--start-arg", "start", "--stop-arg", "stop", "--status-arg", "status", "--allow-extra-args", "--json"])?;
+    for (seat, empty_env) in [("seat-pi", false), ("seat-pi-empty", true)] {
+        let mut spec = json!({"version": "launch-spec/v1", "seat": seat, "harness": "pi", "mode": "interactive", "cwd": pf_ws.to_string_lossy()});
+        if empty_env { spec.as_object_mut().context("obj")?.insert("environment".into(), json!("")); }
+        write_json(&pf.seat_dir(seat).join("launch.json"), &spec)?;
+        pf.ok_json(CLI, &["service", "bind", seat, "llm", "--arg", "m1", "--no-stop-on-down", "--json"])?;
+        let before = fs::read_to_string(&pf_svc_log).unwrap_or_default().lines().count();
+        let d = pf.ok_json(CLI, &["up", seat, "--dry-run", "--json"])?;
+        assert_eq!(d.pointer("/services/0/action"), Some(&json!("would_ensure")));
+        assert_eq!(fs::read_to_string(&pf_svc_log).unwrap_or_default().lines().count(), before);
+        let u = pf.ok_json(CLI, &["up", seat, "--json"])?;
+        assert_eq!(u.pointer("/services/0/action"), Some(&json!("ensured")));
+        let log = fs::read_to_string(&pf_svc_log)?;
+        assert_eq!(log.lines().count(), before + 1);
+        assert_eq!(log.lines().last(), Some("start m1"));
+    }
+    // Negative control: untrusted workspace (`cwd` pointing at operator home) still fails before `start_args`.
+    write_json(&pf.seat_dir("seat-pi-badws").join("launch.json"), &json!({"version": "launch-spec/v1", "seat": "seat-pi-badws", "harness": "pi", "mode": "interactive", "cwd": pf.home.to_string_lossy()}))?;
+    pf.ok_json(CLI, &["service", "bind", "seat-pi-badws", "llm", "--arg", "m1", "--no-stop-on-down", "--json"])?;
+    let before = fs::read_to_string(&pf_svc_log)?.lines().count();
+    let bad = pf.run(CLI, &["up", "seat-pi-badws", "--json"])?;
+    assert!(!bad.status.success(), "untrusted cwd on profile-free service-bound seat must fail closed");
+    assert_eq!(fs::read_to_string(&pf_svc_log)?.lines().count(), before);
     Ok(())
 }
 
