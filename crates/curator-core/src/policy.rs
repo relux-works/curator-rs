@@ -85,16 +85,23 @@ pub fn evaluate_locked_override(locked: bool, same_as_system: bool) -> Result<()
 /// Effective `require_source_signers`.
 ///
 /// Hardened posture forces `true` and rejects an explicit `false` with
-/// `hardened_floor_violation` (`B11`). Permissive posture defaults to `false`.
+/// `hardened_floor_violation` (`B11`), except when an authenticated
+/// system-locked waiver (`system_locked_waiver`) authorizes `Ok(false)`.
+/// Permissive posture defaults to `false`.
 pub fn evaluate_require_signers(
     posture: Posture,
     explicit_present: bool,
     explicit_value: bool,
+    system_locked_waiver: bool,
 ) -> Result<bool, CoreError> {
     match posture {
         Posture::Hardened => {
             if explicit_present && !explicit_value {
-                Err(CoreError::HardenedFloorViolation)
+                if system_locked_waiver {
+                    Ok(false)
+                } else {
+                    Err(CoreError::HardenedFloorViolation)
+                }
             } else {
                 Ok(true)
             }

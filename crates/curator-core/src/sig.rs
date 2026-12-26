@@ -51,9 +51,18 @@ fn check_source_allowed(source_allowed: bool) -> Result<(), CoreError> {
     }
 }
 
-/// Hardened posture always requires signers.
-fn signers_required(posture: Posture, require_signers: bool) -> bool {
-    require_signers || matches!(posture, Posture::Hardened)
+/// Hardened posture requires signers unless an authenticated system-locked waiver
+/// is active and signatures are not independently required.
+fn signers_required(
+    posture: Posture,
+    require_signers: bool,
+    system_locked_waiver: bool,
+) -> bool {
+    if matches!(posture, Posture::Hardened) {
+        require_signers || !system_locked_waiver
+    } else {
+        require_signers
+    }
 }
 
 fn check_signer_configured(signer_configured: bool) -> Result<(), CoreError> {
@@ -104,7 +113,7 @@ fn check_signed_source(
 /// checked even when signers are not required.
 pub fn evaluate_source_trust(input: SourceTrustInput) -> Result<(), CoreError> {
     check_source_allowed(input.source_allowed)?;
-    if signers_required(input.posture, input.require_signers) {
+    if signers_required(input.posture, input.require_signers, input.system_locked_waiver) {
         check_signed_source(
             input.posture,
             input.signer_configured,

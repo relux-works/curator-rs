@@ -342,6 +342,11 @@ pub fn repo_cache_dir(home: &Path, source: &SourceId) -> PathBuf {
 pub fn is_local_source(raw: &str) -> bool {
     Path::new(raw).is_absolute() || raw.starts_with("./") || raw.starts_with("../")
 }
+pub fn is_local_git_repo(raw: &str) -> bool {
+    let p = Path::new(raw);
+    let ok = |c: PathBuf| c.to_str().is_some_and(|s| git(None, &["rev-parse", "--resolve-git-dir", s]).is_ok());
+    ok(p.join(".git")) || ok(p.to_path_buf())
+}
 pub fn local_cache_dir(home: &Path, raw: &str) -> Result<PathBuf, ProfileError> {
     let canonical = std::fs::canonicalize(raw)?;
     let path = canonical
@@ -680,6 +685,20 @@ pub fn verify_git_object_trust(
     require_signers: bool,
     trusted_signers: &[PublicKey],
 ) -> Result<SourceTrustReceipt, ProfileError> {
+    verify_git_object_trust_with_waiver(
+        repo_dir, resolved, posture, source_allowed, require_signers,
+        crate::config_store::SystemSignersWaiver::inactive(), trusted_signers,
+    )
+}
+pub(crate) fn verify_git_object_trust_with_waiver(
+    repo_dir: &Path,
+    resolved: &ResolvedGitRef,
+    posture: Posture,
+    source_allowed: bool,
+    require_signers: bool,
+    waiver: crate::config_store::SystemSignersWaiver,
+    trusted_signers: &[PublicKey],
+) -> Result<SourceTrustReceipt, ProfileError> {
     let source = verify_origin(repo_dir)?;
     oid(&resolved.object)?;
     oid(&resolved.commit)?;
@@ -697,86 +716,62 @@ pub fn verify_git_object_trust(
     // A configured signer policy for the source demands a verified signature even when the
     // posture and `require_source_signers` leave signatures optional.
     let require_signers = require_signers || !trusted_signers.is_empty();
-    // `HW-PARITY-003`: with no signer authority in play nothing is parsed, so PGP/x509-signed
-    // objects install as unsigned; once verification is active only SSHSIG is a format.
-    let verifying = matches!(posture, Posture::Hardened) || require_signers;
+    let verifying = require_signers || (matches!(posture, Posture::Hardened) && !waiver.is_active());
     const SSH_ARMOR: &[u8] = b"-----BEGIN SSH SIGNATURE-----";
-    let signed = if resolved.is_tag {
-        let target = tag_target(&raw, resolved.expected_tag.as_deref())?;
-        let has_signature = raw
-            .windows(b"-----BEGIN ".len())
-            .any(|w| w == b"-----BEGIN ");
-        let ssh_armor = raw
-            .windows(SSH_ARMOR.len() + 2)
-            .any(|w| w.strip_prefix(b"\n").and_then(|w| w.strip_suffix(b"\n")) == Some(SSH_ARMOR));
-        if !verifying || !has_signature {
-            binding = target == resolved.commit;
-            None
-        } else if !ssh_armor {
+    const NON_SSH: [&[u8]; 4] = [
+        b"-----BEGIN PGP SIGNATURE-----", b"-----BEGIN SIGNED MESSAGE-----",
+        b"-----BEGIN X509 SIGNATURE-----", b"-----BEGIN PKCS7-----",
+    ];
+    enum SigKind { Absent, NonSsh, Ssh, Malformed }
+    let has_line = |m: &[u8]| raw.windows(m.len() + 2).any(|w| w.strip_prefix(b"\n").and_then(|w| w.strip_suffix(b"\n")) == Some(m));
+    let sig_kind = if resolved.is_tag {
+        binding = tag_target(&raw, resolved.expected_tag.as_deref())? == resolved.commit;
+        if has_line(SSH_ARMOR) { SigKind::Ssh }
+        else if NON_SSH.iter().any(|m| has_line(m)) { SigKind::NonSsh }
+        else if raw.windows(b"-----BEGIN ".len()).any(|w| w == b"-----BEGIN ") { SigKind::Malformed }
+        else { SigKind::Absent }
+    } else {
+        let signatures: Vec<_> = lines.iter().filter_map(|l| l.split(|b| *b == b' ').next()).filter(|n| *n == b"gpgsig" || *n == b"gpgsig-sha256").collect();
+        let expected = if resolved.object.len() == 40 { b"gpgsig".as_slice() } else { b"gpgsig-sha256".as_slice() };
+        if !signatures.is_empty() && (signatures.len() != 1 || signatures.first().copied() != Some(expected)) {
             return Err(WireError::UnsupportedSignatureFormat.into());
+        }
+        if signatures.is_empty() {
+            SigKind::Absent
         } else {
+            match lines.iter().find_map(|l| l.strip_prefix(expected).and_then(|v| v.strip_prefix(b" "))) {
+                Some(a) if a == SSH_ARMOR => SigKind::Ssh,
+                Some(a) if NON_SSH.contains(&a) => SigKind::NonSsh,
+                _ => SigKind::Malformed,
+            }
+        }
+    };
+    let signed = match (posture, verifying, sig_kind) {
+        (Posture::Permissive, false, _) | (_, _, SigKind::Absent) | (Posture::Hardened, false, SigKind::NonSsh) => None,
+        (_, _, SigKind::NonSsh | SigKind::Malformed) => return Err(WireError::UnsupportedSignatureFormat.into()),
+        (_, _, SigKind::Ssh) => if resolved.is_tag {
             let (signed, target) = sshsig::extract_git_tag_parts(&raw)?;
             binding = target == resolved.commit;
             Some(signed)
-        }
-    } else {
-        let signatures: Vec<_> = lines
-            .iter()
-            .filter_map(|line| line.split(|b| *b == b' ').next())
-            .filter(|name| *name == b"gpgsig" || *name == b"gpgsig-sha256")
-            .collect();
-        let expected = if resolved.object.len() == 40 {
-            b"gpgsig".as_slice()
-        } else {
-            b"gpgsig-sha256".as_slice()
-        };
-        if !signatures.is_empty()
-            && (signatures.len() != 1 || signatures.first().copied() != Some(expected))
-        {
-            return Err(ProfileError::Invalid(
-                "git signature header does not match object format",
-            ));
-        }
-        let armor = lines.iter().find_map(|line| {
-            line.strip_prefix(expected)
-                .and_then(|value| value.strip_prefix(b" "))
-        });
-        if signatures.is_empty() || !verifying {
-            None
-        } else if armor != Some(SSH_ARMOR) {
-            return Err(WireError::UnsupportedSignatureFormat.into());
-        } else {
-            Some(sshsig::extract_git_commit_signed_payload(&raw)?)
-        }
+        } else { Some(sshsig::extract_git_commit_signed_payload(&raw)?) },
     };
-    let mut algorithm = SigAlg::Unsigned;
-    let mut authorized = false;
-    let mut verified = false;
+    let (mut algorithm, mut authorized, mut verified) = (SigAlg::Unsigned, false, false);
     if let Some(signed) = &signed {
         let signature = SshSig::parse_armor(&signed.signature)?;
+        signature.validate_envelope("git")?;
         algorithm = match signature.public_key.algorithm() {
             SignerAlg::SshEd25519 => SigAlg::SshEd25519,
             SignerAlg::SkSshEd25519 => SigAlg::SkSshEd25519,
             SignerAlg::ReservedPq(_) => SigAlg::ReservedPq,
             SignerAlg::Unsupported(_) => SigAlg::Unknown,
         };
-        authorized = trusted_signers
-            .iter()
-            .any(|key| key.blob() == signature.public_key.blob());
-        verified = signature
-            .verify(&signed.payload, "git", trusted_signers)
-            .is_ok();
+        authorized = trusted_signers.iter().any(|key| key.blob() == signature.public_key.blob());
+        verified = !trusted_signers.is_empty() && signature.verify(&signed.payload, "git", trusted_signers).is_ok();
     }
     evaluate_source_trust(SourceTrustInput {
-        posture,
-        source_allowed,
-        require_signers,
-        signer_configured: !trusted_signers.is_empty(),
-        signer_in_allowlist: authorized,
-        alg: algorithm,
-        sig_verified: verified,
-        is_tag: resolved.is_tag,
-        tag_target_matches: binding,
+        posture, source_allowed, require_signers, system_locked_waiver: waiver.is_active(),
+        signer_configured: !trusted_signers.is_empty(), signer_in_allowlist: authorized,
+        alg: algorithm, sig_verified: verified, is_tag: resolved.is_tag, tag_target_matches: binding,
     })?;
     let proof = verified.then(|| VerifiedObjectProof { source, commit: resolved.commit.clone(), repo: repo_dir.into() });
     let outcome = if verified { SourcePolicyOutcome::Verified } else { SourcePolicyOutcome::PermissiveUnsigned };

@@ -114,6 +114,7 @@ pub fn parse_public_key(line: &str) -> Result<PublicKey> {
     }
     Ok(key)
 }
+struct FidoEnvelope<'a> { app: &'a [u8], flags: &'a [u8], counter: &'a [u8] }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshSig {
     pub public_key: PublicKey,
@@ -174,6 +175,25 @@ impl SshSig {
             signature,
         })
     }
+    /// Validate namespace and inner SSHSIG signature structure before signer-allowlist checks.
+    pub fn validate_envelope(&self, namespace: &str) -> Result<()> {
+        if namespace != self.namespace { return Err(WireError::SshSigInvalidNamespace); }
+        self.parse_signature_envelope(false).map(|_| ())
+    }
+    fn parse_signature_envelope(&self, require_uv: bool) -> Result<(Signature, Option<FidoEnvelope<'_>>)> {
+        let mut r = Reader(&self.signature);
+        let alg = std::str::from_utf8(r.string()?).map_err(|_| WireError::InvalidSshSig)?;
+        if SignerAlg::from_name(alg) != self.public_key.algorithm { return Err(WireError::SignerAlgUnsupported); }
+        let signature = Signature::from_slice(r.string()?).map_err(|_| WireError::InvalidSshSig)?;
+        let fido = if let Some(app) = &self.public_key.application {
+            let flags = r.take(1)?;
+            if flags.first().is_some_and(|f| f & 0x80 != 0) { return Err(WireError::SignerAlgUnsupported); }
+            if !flags.first().is_some_and(|f| f & 0x01 != 0 && (!require_uv || f & 0x04 != 0)) { return Err(WireError::SignatureInvalid); }
+            Some(FidoEnvelope { app: app.as_slice(), flags, counter: r.take(4)? })
+        } else { None };
+        r.done()?;
+        Ok((signature, fido))
+    }
     pub fn verify(&self, message: &[u8], namespace: &str, trusted: &[PublicKey]) -> Result<()> {
         self.verify_with_user_verification(message, namespace, trusted, false)
     }
@@ -188,35 +208,18 @@ impl SshSig {
         if namespace != self.namespace {
             return Err(WireError::SshSigInvalidNamespace);
         }
+        let (signature, fido) = self.parse_signature_envelope(require_uv)?;
         if !trusted.iter().any(|k| k.blob == self.public_key.blob) {
             return Err(WireError::SignerNotAuthorized);
         }
         let mut data = signed_data_blob(message, namespace, &self.hash_algorithm)?;
-        let mut r = Reader(&self.signature);
-        let alg = std::str::from_utf8(r.string()?).map_err(|_| WireError::InvalidSshSig)?;
-        if SignerAlg::from_name(alg) != self.public_key.algorithm {
-            return Err(WireError::SignerAlgUnsupported);
+        if let Some(f) = fido {
+            let mut fido_buf = Sha256::digest(f.app).to_vec();
+            fido_buf.extend(f.flags);
+            fido_buf.extend(f.counter);
+            fido_buf.extend(Sha256::digest(&data));
+            data = fido_buf;
         }
-        let signature = Signature::from_slice(r.string()?).map_err(|_| WireError::InvalidSshSig)?;
-        if let Some(app) = &self.public_key.application {
-            let flags = r.take(1)?;
-            if flags.first().is_some_and(|f| f & 0x80 != 0) {
-                return Err(WireError::SignerAlgUnsupported);
-            }
-            if !flags
-                .first()
-                .is_some_and(|f| f & 0x01 != 0 && (!require_uv || f & 0x04 != 0))
-            {
-                return Err(WireError::SignatureInvalid);
-            }
-            let counter = r.take(4)?;
-            let mut fido = Sha256::digest(app).to_vec();
-            fido.extend(flags);
-            fido.extend(counter);
-            fido.extend(Sha256::digest(&data));
-            data = fido;
-        }
-        r.done()?;
         let key = VerifyingKey::from_bytes(&self.public_key.key).map_err(|_| WireError::SignatureInvalid)?;
         key.verify_strict(&data, &signature).map_err(|_| WireError::SignatureInvalid)
     }

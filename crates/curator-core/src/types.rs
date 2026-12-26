@@ -130,6 +130,7 @@ pub struct SourceTrustInput {
     pub posture: Posture,
     pub source_allowed: bool,
     pub require_signers: bool,
+    pub system_locked_waiver: bool,
     pub signer_configured: bool,
     pub signer_in_allowlist: bool,
     pub alg: SigAlg,

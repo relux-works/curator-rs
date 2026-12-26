@@ -119,7 +119,7 @@ fn destination(sb: &Sandbox) -> PathBuf {
     sb.store
         .load_effective()
         .ok()
-        .and_then(|loaded| loaded.source_path)
+        .and_then(|loaded| loaded.source_path().map(Path::to_path_buf))
         .unwrap_or_else(|| sb.store.paths.write_path())
 }
 
@@ -154,14 +154,14 @@ fn run_step(sb: &Sandbox, step: &Step) -> Result<(), String> {
             .store
             .load_effective()
             .map_err(|e| format!("reload: {}", e.code()))?;
-        pointer_checks("user", &loaded.user_raw, &step.user)?;
-        pointer_checks("effective", loaded.effective.raw(), &step.effective)?;
+        pointer_checks("user", loaded.user_raw(), &step.user)?;
+        pointer_checks("effective", loaded.effective().raw(), &step.effective)?;
         for ptr in &step.user_absent {
-            if loaded.user_raw.pointer(ptr).is_some() {
+            if loaded.user_raw().pointer(ptr).is_some() {
                 return Err(format!("user {ptr} must be absent"));
             }
         }
-        check_source(loaded.source_path.as_deref(), &step.source)?;
+        check_source(loaded.source_path(), &step.source)?;
     }
     for rel in &step.unchanged {
         let want = sb
@@ -617,7 +617,7 @@ pub fn rmw(scenario: &str) -> Result<(), String> {
                     json!("/tmp/example-native"),
                 ),
             ] {
-                if loaded.user_raw.pointer(ptr) != Some(&want) {
+                if loaded.user_raw().pointer(ptr) != Some(&want) {
                     return Err(format!("lost update at {ptr}"));
                 }
             }

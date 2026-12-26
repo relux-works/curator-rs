@@ -139,6 +139,66 @@ private theorem m9_t6_inert_file_mode_sound (m : Std.U32) :
     (∀ b ∈ [2048#u32, 1024#u32, 512#u32, 64#u32, 16#u32, 8#u32, 2#u32, 1#u32],
       skills.check_inert_file_mode b = ERR .UnsupportedExecutableSkill) :=
   CuratorCore.Proofs.inert_file_mode_sound m
+
+private theorem m9_t7_hardened_floor_no_weakening (p : types.Posture) (ep ev slw b : Bool) :
+    (policy.evaluate_require_signers p ep ev slw = ok (.Ok b) ↔
+      (p = .Hardened ∧ ((ep = true ∧ ev = false ∧ slw = true ∧ b = false) ∨ (¬ (ep = true ∧ ev = false) ∧ b = true))) ∨ (p = .Permissive ∧ b = (ep && ev))) ∧
+    (policy.evaluate_require_signers p ep ev slw = ok (.Err .HardenedFloorViolation) ↔ p = .Hardened ∧ ep = true ∧ ev = false ∧ slw = false) ∧
+    (∃ r, policy.evaluate_require_signers p ep ev slw = ok r) ∧
+    (slw = false → (policy.evaluate_require_signers p ep ev slw = ok (.Ok b) ↔ (p = .Hardened ∧ ¬ (ep = true ∧ ev = false) ∧ b = true) ∨ (p = .Permissive ∧ b = (ep && ev)))) ∧
+    policy.evaluate_require_signers .Hardened true false false = ok (.Err .HardenedFloorViolation) ∧
+    policy.evaluate_require_signers .Hardened true false true = ok (.Ok false) ∧
+    policy.evaluate_require_signers .Hardened true true true = ok (.Ok true) ∧
+    policy.evaluate_require_signers .Hardened false false true = ok (.Ok true) ∧
+    policy.evaluate_require_signers .Hardened true true false = ok (.Ok true) ∧
+    policy.evaluate_require_signers .Hardened false ev slw = ok (.Ok true) ∧
+    policy.evaluate_require_signers .Permissive true false slw = ok (.Ok false) ∧
+    policy.evaluate_require_signers .Permissive true true slw = ok (.Ok true) :=
+  CuratorCore.Proofs.hardened_floor_no_weakening p ep ev slw b
+
+private theorem m9_t8_source_admit_authorized (inp : types.SourceTrustInput) :
+    (sig.evaluate_source_trust inp = OK ↔
+      inp.source_allowed = true ∧ (inp.is_tag = true → inp.tag_target_matches = true) ∧
+      (((inp.require_signers = true ∨ (inp.posture = .Hardened ∧ inp.system_locked_waiver = false)) →
+        inp.signer_configured = true ∧ CuratorCore.SpecModel.sigAlgAdmitted inp.posture inp.alg ∧ inp.signer_in_allowlist = true ∧ inp.sig_verified = true) ∧
+       (¬(inp.require_signers = true ∨ (inp.posture = .Hardened ∧ inp.system_locked_waiver = false)) →
+        inp.alg = .Unsigned ∨ CuratorCore.SpecModel.sigAlgAdmitted inp.posture inp.alg))) ∧
+    sig.evaluate_source_trust inp = ok (CuratorCore.SpecModel.sourceTrustSpec inp) ∧
+    (inp.is_tag = true → inp.tag_target_matches = false → sig.evaluate_source_trust inp ≠ OK) ∧
+    (∃ r, sig.evaluate_source_trust inp = ok r) ∧
+    (inp.system_locked_waiver = false → (sig.evaluate_source_trust inp = OK ↔
+      inp.source_allowed = true ∧ (inp.is_tag = true → inp.tag_target_matches = true) ∧
+      ((inp.posture = .Hardened ∨ inp.require_signers = true →
+        inp.signer_configured = true ∧ CuratorCore.SpecModel.sigAlgAdmitted inp.posture inp.alg ∧ inp.signer_in_allowlist = true ∧ inp.sig_verified = true) ∧
+       (inp.posture = .Permissive → inp.require_signers = false → inp.alg = .Unsigned ∨ CuratorCore.SpecModel.sigAlgAdmitted inp.posture inp.alg)))) ∧
+    sig.evaluate_source_trust ⟨.Hardened, false, false, true, false, false, .Unknown, false, true, false⟩ = ERR .SourceNotAllowed ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, false, false, .ReservedPq, false, true, false⟩ = ERR .SourceSignersMissing ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .Unknown, true, true, false⟩ = ERR .SignerAlgUnsupported ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, true, true, true, false, .SshEd25519, false, true, false⟩ = ERR .SignerNotAuthorized ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .Unsigned, false, true, false⟩ = ERR .TagCommitBindingMismatch ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, true, true, true, true, .Unsigned, false, false, false⟩ = ERR .SignerNotAuthorized ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, true, true, false, false, .Unsigned, false, false, false⟩ = ERR .SourceSignersMissing ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .ReservedPq, false, false, false⟩ = ERR .SignerAlgUnsupported ∧
+    sig.evaluate_source_trust ⟨.Permissive, true, false, true, false, false, .Unknown, false, false, false⟩ = ERR .SignerAlgUnsupported ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .ClassicalWeak, false, false, false⟩ = ERR .SignerAlgUnsupported ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .ClassicalWeak, true, false, false⟩ = ERR .SignerAlgUnsupported ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .SshEd25519, true, false, false⟩ = OK ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .SshEd25519, true, true, true⟩ = OK ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .Unsigned, false, false, false⟩ = OK :=
+  CuratorCore.Proofs.source_admit_authorized inp
+
+private theorem m9_t9_signature_algorithm_no_fallback (p : types.Posture) (alg : types.SigAlg) (inp : types.SourceTrustInput) :
+    (sig.admit_sig_algorithm p alg = OK ↔ CuratorCore.SpecModel.sigAlgAdmitted p alg) ∧
+    (sig.admit_sig_algorithm p alg = ERR .SignerAlgUnsupported ↔ alg = .ReservedPq ∨ alg = .Unknown ∨ (alg = .ClassicalWeak ∧ p = .Hardened)) ∧
+    (sig.admit_sig_algorithm p alg = ERR .SignerNotAuthorized ↔ alg = .Unsigned) ∧
+    (∃ r, sig.admit_sig_algorithm p alg = ok r) ∧
+    ((inp.alg = .ReservedPq ∨ inp.alg = .Unknown) → sig.evaluate_source_trust inp ≠ OK) ∧
+    (inp.posture = .Hardened → inp.alg = .ClassicalWeak → sig.evaluate_source_trust inp ≠ OK) ∧
+    sig.admit_sig_algorithm p .SshEd25519 = OK ∧ sig.admit_sig_algorithm p .SkSshEd25519 = OK ∧
+    sig.admit_sig_algorithm .Permissive .ClassicalWeak = OK ∧
+    sig.admit_sig_algorithm .Hardened .ClassicalWeak = ERR .SignerAlgUnsupported ∧
+    sig.admit_sig_algorithm p .Unsigned = ERR .SignerNotAuthorized :=
+  CuratorCore.Proofs.signature_algorithm_no_fallback p alg inp
 end
 
 open Lean

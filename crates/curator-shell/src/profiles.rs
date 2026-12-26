@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 use crate::{
     ShellError,
-    config_store::{ConfigStore, LoadedConfig},
-    gitops::{self, VerifiedObjectProof}, homes,
+    config_store::{ConfigStore, EffectiveProfileConfig, LoadedConfig, SystemSignersWaiver},
+    gitops::{self, ResolvedGitRef, SourcePolicyOutcome, VerifiedObjectProof}, homes,
     mcp_native::{self, McpBatch, McpBatchReport, McpPolicy, McpRow, McpServerSpec},
     providers::ProviderRunner,
 };
@@ -385,22 +385,33 @@ pub fn validate_codex_vendor_skills_dir(path: &Path, allow_absent: bool) -> Resu
     let Some(fd) = open_dir_nofollow(&pdir.0, pdir.raw(), path.file_name().ok_or(ProfileError::Invalid("vendor skills dir"))?, allow_absent)? else { return Ok(()); };
     walk(fd, Uid::effective().as_raw(), &mut 0, 0)
 }
-pub struct ResolvedInstallSource { pub name: String, repo: PathBuf, commit: String, proof: Option<VerifiedObjectProof>, source: String, source_id: String, ref_spec: String, directory: String, policy_key: String }
-fn install_policy_key(config: &MachineConfig, source: &SourceId) -> Result<String, ProfileError> {
-    let (posture, allowed, required, signers) = trust(config, source)?;
+pub struct ResolvedInstallSource { pub name: String, repo: PathBuf, commit: String, object: String, expected_tag: Option<String>, proof: Option<VerifiedObjectProof>, source: String, source_id: String, ref_spec: String, directory: String, policy_key: String }
+fn install_policy_key(policy: &EffectiveProfileConfig, source: &SourceId, raw: &str) -> Result<String, ProfileError> {
+    let (posture, allowed, explicit, explicit_empty, signers) = source_allow_and_signers(policy.config(), source)?;
+    let required = core::evaluate_require_signers(posture, explicit.is_some(), explicit.unwrap_or(false), policy.waiver().is_active())?;
+    let path_ok = gitops::is_local_source(raw) && matches!(posture, Posture::Permissive) && allowed && !required && signers.is_empty() && !explicit_empty;
     let fps: Vec<String> = signers.iter().map(|k| k.fingerprint()).collect();
-    Ok(sha256_hex(format!("{posture:?}|{allowed}|{required}|{}|{}", path_admitted(config, source)?, fps.join("\0")).as_bytes()))
+    Ok(sha256_hex(format!("{posture:?}|{allowed}|{required}|{explicit_empty}|{}|{path_ok}|{}", policy.waiver().is_active(), fps.join("\0")).as_bytes()))
 }
 pub fn preview_resolve_install_source(cache_home: &Path, source: &str, source_id: &SourceId, directory: &str, ref_spec: &str, config: &MachineConfig) -> Result<ResolvedInstallSource, ProfileError> {
-    let policy_key = install_policy_key(config, source_id)?;
-    let (repo, commit, proof) = if gitops::is_local_source(source) && path_admitted(config, source_id)? { (fs::canonicalize(source)?, String::new(), None) } else { open_source(cache_home, source, source_id, ref_spec, config)? };
+    preview_resolve_install_source_effective(cache_home, source, source_id, directory, ref_spec, &EffectiveProfileConfig::unwaived(config.clone()))
+}
+pub fn preview_resolve_install_source_effective(cache_home: &Path, source: &str, source_id: &SourceId, directory: &str, ref_spec: &str, policy: &EffectiveProfileConfig) -> Result<ResolvedInstallSource, ProfileError> {
+    policy.verify_fresh().map_err(unwrap_shell_error)?;
+    let policy_key = install_policy_key(policy, source_id, source)?;
+    let (repo, commit, object, expected_tag, proof) = if gitops::is_local_source(source) && path_admitted(policy, source_id, source)? {
+        (fs::canonicalize(source)?, String::new(), String::new(), None, None)
+    } else {
+        let (repo, res, proof) = open_source(cache_home, source, source_id, ref_spec, policy)?;
+        (repo, res.commit, res.object, res.expected_tag, proof)
+    };
     let manifest_bytes = if commit.is_empty() {
         if !directory.is_empty() { RepoRelPath::parse(directory)?; }
         path_tree(&repo.join(directory))?.remove("agent-context.json").ok_or(ProfileError::Invalid("agent-context.json missing"))?
     } else { gitops::extract_tree_files(&repo, &commit, directory)?.into_iter().find(|(p, _)| p.as_str() == "agent-context.json").map(|(_, b)| b).ok_or(ProfileError::Invalid("agent-context.json missing"))? };
     let name = ContextManifest::parse(&manifest_bytes)?.raw().get("name").and_then(Value::as_str).ok_or(ProfileError::Invalid("context manifest name"))?.to_owned();
     ProfileId::parse(&name)?;
-    Ok(ResolvedInstallSource { name, repo, commit, proof, source: source.to_owned(), source_id: source_id.as_str().to_owned(), ref_spec: ref_spec.to_owned(), directory: directory.to_owned(), policy_key })
+    Ok(ResolvedInstallSource { name, repo, commit, object, expected_tag, proof, source: source.to_owned(), source_id: source_id.as_str().to_owned(), ref_spec: ref_spec.to_owned(), directory: directory.to_owned(), policy_key })
 }
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ProfileError> {
     atomic_write_with_sync(path, bytes, Descriptor::sync)
@@ -582,6 +593,8 @@ struct Metadata {
     enabled_mask: u32,
     lock_sha256: String,
     stores: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    objects: BTreeMap<String, (String, Option<String>)>,
 }
 #[derive(Debug, Clone)]
 pub struct ProfileStatus {
@@ -602,9 +615,11 @@ struct Member {
     lock: LockMember,
     files: BTreeMap<String, Vec<u8>>,
     manifest: Value,
+    object: Option<(String, Option<String>)>,
 }
 struct Closure<'a> {
     request: &'a InstallRequest,
+    policy: &'a EffectiveProfileConfig,
     store: Option<&'a ConfigStore>,
     loaded: Option<&'a LoadedConfig>,
     ids: context::StringInterner,
@@ -671,98 +686,95 @@ pub fn merge_profile_config(
         .collect();
     crate::config_store::merged(user.raw(), sys_raw, &locks).map_err(unwrap_shell_error)
 }
-fn effective_profile_config(user: &MachineConfig) -> Result<MachineConfig, ProfileError> {
-    let sys = crate::config_store::load_default_system_policy(user.raw()).map_err(unwrap_shell_error)?;
-    crate::config_store::merged(user.raw(), &sys.raw, &sys.locks).map_err(unwrap_shell_error)
+struct SourceVerificationPolicy {
+    posture: Posture, allowed: bool, require_signers: bool, waiver: SystemSignersWaiver, signers: Vec<PublicKey>,
 }
-fn trust(
-    config: &MachineConfig,
-    source: &SourceId,
-) -> Result<(Posture, bool, bool, Vec<PublicKey>), ProfileError> {
+impl SourceVerificationPolicy {
+    fn verifying(&self) -> bool { self.require_signers || (matches!(self.posture, Posture::Hardened) && !self.waiver.is_active()) }
+}
+type SourceAllowSigners = (Posture, bool, Option<bool>, bool, Vec<PublicKey>);
+fn source_allow_and_signers(config: &MachineConfig, source: &SourceId) -> Result<SourceAllowSigners, ProfileError> {
     let raw = config.raw();
     let posture = config_posture(config)?;
-    // `HW-PARITY-006` (`P1-4`): an empty or absent allowlist admits every source only when permissive.
     let allowed = match raw.get("allowed_sources").and_then(Value::as_array) {
-        Some(items) if !items.is_empty() => items
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|prefix| source.matches_prefix(prefix)),
+        Some(items) if !items.is_empty() => items.iter().filter_map(Value::as_str).any(|prefix| source.matches_prefix(prefix)),
         _ => matches!(posture, Posture::Permissive),
     };
     let env = raw.get("environments").unwrap_or(&Value::Null);
     let explicit = env.get("require_source_signers").and_then(Value::as_bool);
-    let required =
-        core::evaluate_require_signers(posture, explicit.is_some(), explicit.unwrap_or(false))?;
-    let mut keys = Vec::new();
-    if let Some(signers) = env
-        .get("source_signers")
-        .and_then(|v| v.get(source.as_str()))
-        .and_then(Value::as_array)
-    {
-        if signers.is_empty() {
-            return Err(CoreError::SourceSignersMissing.into());
-        }
+    let (mut explicit_empty, mut keys) = (false, Vec::new());
+    if let Some(signers) = env.get("source_signers").and_then(|v| v.get(source.as_str())).and_then(Value::as_array) {
+        if signers.is_empty() { explicit_empty = true; }
         for signer in signers {
-            if signer.get("type").and_then(Value::as_str) != Some("ssh") {
-                return Err(CoreError::SignerAlgUnsupported.into());
-            }
-            keys.push(parse_public_key(value_string(
-                signer,
-                "key",
-                "environments.source_signers",
-            )?)?);
+            if signer.get("type").and_then(Value::as_str) != Some("ssh") { return Err(CoreError::SignerAlgUnsupported.into()); }
+            keys.push(parse_public_key(value_string(signer, "key", "environments.source_signers")?)?);
         }
     }
-    // Admission before network I/O, with cryptographic evidence still to follow.
-    if !allowed {
-        return Err(CoreError::SourceNotAllowed.into());
+    Ok((posture, allowed, explicit, explicit_empty, keys))
+}
+fn source_verification_policy(policy: &EffectiveProfileConfig, source: &SourceId, raw: &str) -> Result<SourceVerificationPolicy, ProfileError> {
+    let (posture, allowed, explicit, explicit_empty, signers) = source_allow_and_signers(policy.config(), source)?;
+    let waiver = policy.waiver();
+    let required = core::evaluate_require_signers(posture, explicit.is_some(), explicit.unwrap_or(false), waiver.is_active())?;
+    if !allowed { return Err(CoreError::SourceNotAllowed.into()); }
+    let local = gitops::is_local_source(raw);
+    let require_signers = required || (local && !waiver.is_active()) || !signers.is_empty() || explicit_empty;
+    Ok(SourceVerificationPolicy { posture, allowed, require_signers, waiver, signers })
+}
+fn evaluate_selected_member_object(
+    repo: &Path, commit: &str, rec_obj: Option<&(String, Option<String>)>, legacy_refs: &[&str], pol: &SourceVerificationPolicy,
+) -> Result<gitops::SourceTrustReceipt, ProfileError> {
+    if let Some((oid, exp_tag)) = rec_obj {
+        let mut res = gitops::resolve_commit(repo, oid)?;
+        if res.is_tag { res.expected_tag = exp_tag.clone(); }
+        if res.commit != commit { return Err(CoreError::TagCommitBindingMismatch.into()); }
+        return gitops::verify_git_object_trust_with_waiver(repo, &res, pol.posture, pol.allowed, pol.require_signers, pol.waiver, &pol.signers);
     }
-    if required && keys.is_empty() {
-        return Err(CoreError::SourceSignersMissing.into());
+    let c_res = gitops::resolve_commit(repo, commit)?;
+    let first = gitops::verify_git_object_trust_with_waiver(repo, &c_res, pol.posture, pol.allowed, pol.require_signers, pol.waiver, &pol.signers);
+    if matches!(&first, Ok(r) if r.outcome == SourcePolicyOutcome::Verified) { return first; }
+    for r in legacy_refs {
+        if let Ok(alt) = gitops::resolve_reference(repo, r) && alt.commit == commit && alt.object != c_res.object {
+            let second = gitops::verify_git_object_trust_with_waiver(repo, &alt, pol.posture, pol.allowed, pol.require_signers, pol.waiver, &pol.signers);
+            if matches!(&second, Ok(r) if r.outcome == SourcePolicyOutcome::Verified) { return second; }
+            if first.is_err() && second.is_ok() { return second; }
+        }
     }
-    Ok((posture, allowed, required, keys))
+    first
 }
 /// Use the same canonical identity for fresh installs and saved CLI sources.
 pub fn source_identity(source: &str) -> Result<(String, SourceId), ProfileError> {
     if gitops::is_local_source(source) {
         let path = fs::canonicalize(source)?;
         let source = path.to_str().ok_or(WireError::InvalidKnobValue)?.to_owned();
-        // No repository configuration participates in local trust or cache keys.
         let name = path.file_name().and_then(|n| n.to_str()).filter(|n| ProfileId::parse(n).is_ok()).unwrap_or("local");
         let id = SourceId::parse(&format!("local.invalid/{}/{name}", sha256_hex(source.as_bytes())))?;
         return Ok((source, id));
     }
     let id = SourceId::parse(source)?;
-    if id.as_str().starts_with("local.invalid/") {
-        return Err(WireError::InvalidSourceIdentity.into());
-    }
+    if id.as_str().starts_with("local.invalid/") { return Err(WireError::InvalidSourceIdentity.into()); }
     Ok((source.into(), id))
 }
-fn open_source(
-    home: &Path,
-    raw: &str,
-    source: &SourceId,
-    reference: &str,
-    config: &MachineConfig,
-) -> Result<(PathBuf, String, Option<VerifiedObjectProof>), ProfileError> {
-    let (posture, allowed, required, signers) = trust(config, source)?;
-    let local = gitops::is_local_source(raw);
-    if local && signers.is_empty() {
+fn open_source(home: &Path, raw: &str, source: &SourceId, reference: &str, policy: &EffectiveProfileConfig) -> Result<(PathBuf, ResolvedGitRef, Option<VerifiedObjectProof>), ProfileError> {
+    let pol = source_verification_policy(policy, source, raw)?;
+    if (!gitops::is_local_source(raw) || !gitops::is_local_git_repo(raw)) && pol.verifying() && pol.signers.is_empty() {
         return Err(CoreError::SourceSignersMissing.into());
     }
     let repo = gitops::fetch_or_open_repo(&gitops::repo_cache_dir(home, source), raw, source)?;
     gitops::verify_cached_origin(&repo, source)?;
     let resolved = gitops::resolve_reference(&repo, reference)?;
-    let receipt = gitops::verify_git_object_trust(&repo, &resolved, posture, allowed, required || local, &signers)?;
-    Ok((repo, resolved.commit, receipt.into_proof()))
+    let receipt = gitops::verify_git_object_trust_with_waiver(&repo, &resolved, pol.posture, pol.allowed, pol.require_signers, pol.waiver, &pol.signers)?;
+    Ok((repo, resolved, receipt.into_proof()))
 }
-/// `HW-PARITY-006` (`P1-3`/`P1-4`): an unsigned `state_sha256` path package is admitted only after
-/// full source admission, under `permissive`, with no signer required or configured for its
-/// identity. A refused admission (`source_not_allowed`, `source_signers_missing`) propagates; with
-/// signers the signed local Git route applies instead.
-fn path_admitted(config: &MachineConfig, source: &SourceId) -> Result<bool, ProfileError> {
-    let (posture, allowed, required, signers) = trust(config, source)?;
-    Ok(matches!(posture, Posture::Permissive) && allowed && !required && signers.is_empty())
+fn path_admitted(policy: &EffectiveProfileConfig, source: &SourceId, raw: &str) -> Result<bool, ProfileError> {
+    let (posture, allowed, explicit, explicit_empty, signers) = source_allow_and_signers(policy.config(), source)?;
+    let required = core::evaluate_require_signers(posture, explicit.is_some(), explicit.unwrap_or(false), policy.waiver().is_active())?;
+    if !allowed { return Err(CoreError::SourceNotAllowed.into()); }
+    if matches!(posture, Posture::Permissive) && !required && signers.is_empty() && !explicit_empty { return Ok(true); }
+    if !raw.is_empty() && gitops::is_local_source(raw) && !gitops::is_local_git_repo(raw) && matches!(posture, Posture::Hardened) {
+        return Err(CoreError::HardenedFloorViolation.into());
+    }
+    Ok(false)
 }
 /// The working tree of an unsigned path package. `.git` is never content; links, special files,
 /// depth and size overflow refuse like any managed surface.
@@ -908,12 +920,15 @@ fn check_revoked(config: &MachineConfig, kind: &str, name: &str, sources: &[&str
     }
     Ok(())
 }
-type CommitKey = (PathBuf, String, Option<String>, u8, bool, bool, Vec<Vec<u8>>);
+#[derive(Debug, Clone)]
+enum CachedTrust { Verified, AdmittedUnsigned, Core(CoreError), Wire(WireError), Invalid(&'static str) }
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CommitKey { repo: PathBuf, src: String, commit: String, rec: Option<(String, Option<String>)>, rref: Option<String>, hard: u8, allow: bool, req: bool, waiver: bool, signers: Vec<Vec<u8>> }
 type TreeKey = (PathBuf, String, String);
 /// In-memory per-invocation cache for `validate_installed_policy_cached` (never persisted).
 #[derive(Default, Debug)]
 pub struct PolicyVerifyCache {
-    verified_commits: BTreeMap<CommitKey, bool>,
+    verified_commits: BTreeMap<CommitKey, CachedTrust>,
     skill_tree_hashes: BTreeMap<TreeKey, Option<String>>,
 }
 fn has_non_source_revocations(config: &MachineConfig) -> bool {
@@ -1121,13 +1136,15 @@ fn admit_runtime(
     Ok(())
 }
 struct ExternalSource {
-    source: SourceId, commit: String, repo: PathBuf, raw: String, proof: Option<VerifiedObjectProof>,
+    source: SourceId, commit: String, object: String, expected_tag: Option<String>, repo: PathBuf, raw: String, proof: Option<VerifiedObjectProof>,
 }
 struct Pin<'a> {
     proof: Option<&'a VerifiedObjectProof>,
     directory: &'a str,
     source: &'a SourceId,
     commit: &'a str,
+    object: &'a str,
+    expected_tag: Option<&'a str>,
     repo: &'a Path,
     /// The clone URL or path as written, a revocation identity beside the canonical source.
     raw: &'a str,
@@ -1176,7 +1193,7 @@ impl Closure<'_> {
                     let external = self.resolve_child(home, &name, &pin, child, declaration)?;
                     let directory = declaration.get("directory").and_then(Value::as_str).unwrap_or("");
                     let child_pin = match &external {
-                        Some(e) => Pin { directory, source: &e.source, commit: &e.commit, repo: &e.repo, raw: &e.raw, proof: e.proof.as_ref() },
+                        Some(e) => Pin { directory, source: &e.source, commit: &e.commit, object: &e.object, expected_tag: e.expected_tag.as_deref(), repo: &e.repo, raw: &e.raw, proof: e.proof.as_ref() },
                         None => Pin { directory, ..pin },
                     };
                     match family.as_str() {
@@ -1270,7 +1287,7 @@ impl Closure<'_> {
             required_by: consumer.into_iter().map(str::to_owned).collect(),
             overlay: false,
         };
-        Ok(Member { lock, files, manifest: raw })
+        Ok(Member { lock, files, manifest: raw, object: (!commit.is_empty()).then(|| (pin.object.to_owned(), pin.expected_tag.map(str::to_owned))) })
     }
     /// The pin of one `requires` entry: a relative selector (a SemVer range included) must name
     /// the parent's own commit; an external one is opened under full source trust.
@@ -1281,8 +1298,8 @@ impl Closure<'_> {
             let url = value_string(declaration, "git", "requires declaration")?;
             let id = SourceId::parse(url)?;
             let reference = reference.ok_or(ProfileError::Invalid("explicit revision, tag or range required"))?;
-            let (repo, commit, proof) = open_source(home, url, &id, &reference, &self.request.config)?;
-            return Ok(Some(ExternalSource { source: id, commit, repo, raw: url.into(), proof }));
+            let (repo, res, proof) = open_source(home, url, &id, &reference, self.policy)?;
+            return Ok(Some(ExternalSource { source: id, commit: res.commit, object: res.object, expected_tag: res.expected_tag, repo, raw: url.into(), proof }));
         }
         if pin.commit.is_empty() {
             return Err(ProfileError::Detail(format!(
@@ -1412,6 +1429,7 @@ impl Closure<'_> {
                     lock,
                     files: selected_files,
                     manifest: integrity,
+                    object: (!commit.is_empty()).then(|| (pin.object.to_owned(), pin.expected_tag.map(str::to_owned))),
                 },
             );
         }
@@ -1490,7 +1508,7 @@ impl Closure<'_> {
             required_by: vec![consumer.into()],
             overlay: false,
         };
-        self.members.insert(key, Member { lock, files, manifest });
+        self.members.insert(key, Member { lock, files, manifest, object: (!commit.is_empty()).then(|| (pin.object.to_owned(), pin.expected_tag.map(str::to_owned))) });
         Ok(())
     }
     /// `HW-PARITY-006` (`P1-5`): Go weight rules over the finished closure. Root `weights` keys
@@ -1575,7 +1593,7 @@ impl ProfileManager {
     }
     pub fn install_profile(&self, req: InstallRequest) -> Result<InstallReport, ProfileError> { self.install_profile_inner(req, None, None, None) }
     pub fn install_profile_effective(&self, mut req: InstallRequest, loaded: &LoadedConfig) -> Result<InstallReport, ProfileError> {
-        req.config = loaded.effective.clone();
+        req.config = loaded.effective().clone();
         self.install_profile_inner(req, None, Some(loaded), None)
     }
     pub fn install_profile_checked(&self, req: InstallRequest, allow_replace: bool, confirmed: bool) -> Result<InstallReport, ProfileError> {
@@ -1585,7 +1603,7 @@ impl ProfileManager {
         self.install_profile_checked_effective_resolved(req, loaded, allow_replace, confirmed, None)
     }
     pub fn install_profile_checked_effective_resolved(&self, mut req: InstallRequest, loaded: &LoadedConfig, allow_replace: bool, confirmed: bool, pre: Option<ResolvedInstallSource>) -> Result<InstallReport, ProfileError> {
-        req.config = loaded.effective.clone();
+        req.config = loaded.effective().clone();
         self.install_profile_inner(req, Some((allow_replace, confirmed)), Some(loaded), pre)
     }
     fn install_profile_inner(&self, req: InstallRequest, replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>, pre: Option<ResolvedInstallSource>) -> Result<InstallReport, ProfileError> {
@@ -1597,9 +1615,13 @@ impl ProfileManager {
         &self, _guard: nix::fcntl::Flock<File>, mut req: InstallRequest,
         replace_gate: Option<(bool, bool)>, loaded: Option<&LoadedConfig>, pre: Option<ResolvedInstallSource>,
     ) -> Result<InstallReport, ProfileError> {
-        if loaded.is_none() {
-            req.config = effective_profile_config(&req.config)?;
-        }
+        let policy = match loaded {
+            Some(l) => EffectiveProfileConfig::from_loaded(l),
+            None => EffectiveProfileConfig::load_default(&req.config).map_err(unwrap_shell_error)?,
+        };
+        req.config = policy.config().clone();
+        let check_fresh = || policy.verify_fresh().map_err(unwrap_shell_error);
+        check_fresh()?;
         let mask = req.enabled_mask;
         let snapshot = |raw: &str| -> Result<_, ProfileError> {
             let name = ProfileId::parse(raw)?;
@@ -1624,20 +1646,22 @@ impl ProfileManager {
         };
         let initial_state = (!req.name.is_empty()).then(|| snapshot(&req.name)).transpose()?;
         let source = SourceId::parse(&req.source_id)?;
-        let (repo, commit, proof) = if let Some(r) = pre {
-            if r.source != req.source || r.source_id != source.as_str() || r.ref_spec != req.ref_spec || r.directory != req.directory || r.policy_key != install_policy_key(&req.config, &source)? {
+        let (repo, commit, object, expected_tag, proof) = if let Some(r) = pre {
+            if r.source != req.source || r.source_id != source.as_str() || r.ref_spec != req.ref_spec || r.directory != req.directory || r.policy_key != install_policy_key(&policy, &source, &req.source)? {
                 return Err(CoreError::ConfigPreimageChanged.into());
             }
-            (r.repo, r.commit, r.proof)
-        } else if gitops::is_local_source(&req.source) && path_admitted(&req.config, &source)? {
-            (fs::canonicalize(&req.source)?, String::new(), None)
+            (r.repo, r.commit, r.object, r.expected_tag, r.proof)
+        } else if gitops::is_local_source(&req.source) && path_admitted(&policy, &source, &req.source)? {
+            (fs::canonicalize(&req.source)?, String::new(), String::new(), None, None)
         } else {
-            open_source(&self.home, &req.source, &source, &req.ref_spec, &req.config)?
+            let (repo, res, proof) = open_source(&self.home, &req.source, &source, &req.ref_spec, &policy)?;
+            (repo, res.commit, res.object, res.expected_tag, proof)
         };
         let mut ids = context::StringInterner::default();
         let root_pin = (ids.intern(source.as_str()), ids.intern(&commit));
         let mut closure = Closure {
             request: &req,
+            policy: &policy,
             store: self.store.as_ref(),
             loaded,
             ids, root_pin,
@@ -1657,6 +1681,8 @@ impl ProfileManager {
                 directory: &req.directory,
                 source: &source,
                 commit: &commit,
+                object: &object,
+                expected_tag: expected_tag.as_deref(),
                 repo: &repo,
                 raw: &req.source,
             },
@@ -1748,6 +1774,7 @@ impl ProfileManager {
             .iter()
             .map(|(key, member)| Ok((key.clone(), self.store(&member.files)?)))
             .collect::<Result<_, ProfileError>>()?;
+        let objects = closure_members.iter().filter_map(|(k, m)| m.object.clone().map(|o| (k.clone(), o))).collect();
         let metadata = Metadata {
             name: req.name.clone(),
             source: req.source.clone(),
@@ -1757,6 +1784,7 @@ impl ProfileManager {
             enabled_mask: req.enabled_mask,
             lock_sha256: hash.clone(),
             stores,
+            objects,
         };
         let packages = self.packages(&lock, &metadata)?;
         let warnings = admit_system_modules(&req.config, &lock, &packages, req.enabled_mask)?;
@@ -1802,7 +1830,9 @@ impl ProfileManager {
             }
             targets.insert(key, target);
         }
-        let admission = self.admit_publication(PublicationOp::Install, &req.name, mask, targets, initial_preimages)?;
+        check_fresh().inspect_err(|_| { let _ = remove_entry(&stage); })?;
+        let mut admission = self.admit_publication(PublicationOp::Install, &req.name, mask, targets, initial_preimages)?;
+        admission.policy = Some(policy);
         self.publish(admission)?;
         Ok(InstallReport {
             name: req.name,
@@ -1815,8 +1845,9 @@ impl ProfileManager {
         })
     }
     pub fn exec_skill_command(&self, input: &SkillExecInput) -> Result<SkillRuntimeExecResponse, ProfileError> {
-        let bound = self.prepare_skill_runtime_exec(input)?;
         let store = self.store.as_ref().ok_or_else(|| refusal(CoreError::UnsupportedExecutableSkill, OPT_IN))?;
+        let loaded = store.load_effective().map_err(shell)?;
+        let bound = self.prepare_skill_runtime_exec_loaded(input, &loaded)?;
         ProviderRunner::new(store.clone()).skill_runtime_exec(&bound, None).map_err(shell)
     }
     /// `HW-CORE-011`/`HW-SKILL-005`: prepares one declared command of an installed skill. Authority is
@@ -1825,15 +1856,19 @@ impl ProfileManager {
     /// by permissive posture) re-verified at the locked commit or its bound signed tag.
     pub fn prepare_skill_runtime_exec(&self, input: &SkillExecInput) -> Result<BoundSkillRuntimeRequest, ProfileError> {
         let store = self.store.as_ref().ok_or_else(|| refusal(CoreError::UnsupportedExecutableSkill, OPT_IN))?;
+        let loaded = store.load_effective().map_err(shell)?;
+        self.prepare_skill_runtime_exec_loaded(input, &loaded)
+    }
+    pub(crate) fn prepare_skill_runtime_exec_loaded(&self, input: &SkillExecInput, loaded: &LoadedConfig) -> Result<BoundSkillRuntimeRequest, ProfileError> {
+        let store = self.store.as_ref().ok_or_else(|| refusal(CoreError::UnsupportedExecutableSkill, OPT_IN))?;
         let (lock, metadata) = self.load(&input.profile)?;
         let locked = lock.members.iter().find(|m| m.kind == "skill" && m.name == input.skill);
         let member = locked.ok_or(ProfileError::Invalid("skill is not in the installed profile lock"))?;
-        let config = store.load_effective().map_err(shell)?.effective;
-        // `P0-4`: a revocation added after install stops execution: the granting consumers here,
-        // the skill by selected and whole-tree hash once its locked tree is read.
+        let policy = EffectiveProfileConfig::from_loaded(loaded);
+        let config = policy.config();
         let raws = self.raw_sources(&input.profile, &lock, Some(&metadata))?;
         for consumer in lock.members.iter().filter(|m| m.kind == "context" && member.required_by.contains(&m.name)) {
-            check_member_revoked(&config, consumer, Some(&metadata), &raws, &[])?;
+            check_member_revoked(config, consumer, Some(&metadata), &raws, &[])?;
         }
         let member_repo = |m: &LockMember| -> Result<(SourceId, PathBuf), ProfileError> {
             let src = SourceId::parse(&m.source)?;
@@ -1842,13 +1877,14 @@ impl ProfileManager {
             gitops::verify_cached_origin(&repo, &src)?;
             Ok((src, repo))
         };
-        let verify = |repo: &Path, src: &SourceId, commit: &str, refs: &[&str]| {
-            let (_, allowed, _, signers) = trust(&config, src).ok()?;
-            refs.iter().find_map(|reference| {
-                let resolved = gitops::resolve_reference(repo, reference).ok()?;
-                if resolved.commit != commit { return None; }
-                gitops::verify_git_object_trust(repo, &resolved, Posture::Hardened, allowed, true, &signers).ok()?.into_proof()
-            })
+        let verify = |repo: &Path, src: &SourceId, key: &str, commit: &str, refs: &[&str]| -> Result<Option<VerifiedObjectProof>, ProfileError> {
+            let (_, allowed, _, explicit_empty, signers) = source_allow_and_signers(config, src)?;
+            let pol = SourceVerificationPolicy { posture: Posture::Hardened, allowed, require_signers: !signers.is_empty() || explicit_empty, waiver: policy.waiver(), signers };
+            match evaluate_selected_member_object(repo, commit, metadata.objects.get(key), refs, &pol) {
+                Ok(r) => Ok(r.into_proof()),
+                Err(ProfileError::Core(CoreError::SignerNotAuthorized | CoreError::SourceSignersMissing)) => Ok(None),
+                Err(e) => Err(e),
+            }
         };
         let (mut granted, mut consumer_proof, mut skill_tags) = (false, None, Vec::new());
         for consumer in &member.required_by {
@@ -1857,9 +1893,8 @@ impl ProfileManager {
             let (csrc, crepo) = member_repo(cm)?;
             let Some(grant) = runtime_grant(input, &crepo, cm, member)? else { continue };
             granted = true;
-            let mut crefs = vec![cm.commit.as_str()];
-            if cm.source == metadata.source_id { crefs.push(metadata.ref_spec.as_str()); }
-            if let Some(proof) = verify(&crepo, &csrc, &cm.commit, &crefs) {
+            let crefs: Vec<&str> = (cm.source == metadata.source_id).then_some(metadata.ref_spec.as_str()).into_iter().collect();
+            if let Some(proof) = verify(&crepo, &csrc, &format!("context:{}", cm.name), &cm.commit, &crefs)? {
                 consumer_proof = Some((cm, proof));
                 if let Some(tag) = grant.get("tag").and_then(Value::as_str) { skill_tags.push(tag.to_owned()); }
             }
@@ -1869,10 +1904,9 @@ impl ProfileManager {
             return Err(refusal(CoreError::UnsupportedExecutableSkill, detail));
         }
         let (source, repo) = member_repo(member)?;
-        let mut refs: Vec<&str> = vec![member.commit.as_str()];
-        if member.source == metadata.source_id { refs.push(metadata.ref_spec.as_str()); }
+        let mut refs: Vec<&str> = (member.source == metadata.source_id).then_some(metadata.ref_spec.as_str()).into_iter().collect();
         refs.extend(skill_tags.iter().map(String::as_str));
-        let proof = verify(&repo, &source, &member.commit, &refs);
+        let proof = verify(&repo, &source, &format!("skill:{}", member.name), &member.commit, &refs)?;
         let mut bound = match (consumer_proof, proof) {
             (Some((cm, consumer)), Some(skill)) => {
                 BoundSkillRuntimeRequest::from_locked(input, (cm, &consumer), (member, &skill))?
@@ -1885,8 +1919,17 @@ impl ProfileManager {
                 denied
             }
         };
-        check_member_revoked(&config, member, Some(&metadata), &raws, std::slice::from_ref(&bound.tree_hash))?;
-        // Preserve the preparing store's pin as a constraint. The runner still resolves its own live pin.
+        check_member_revoked(config, member, Some(&metadata), &raws, std::slice::from_ref(&bound.tree_hash))?;
+        if policy.waiver().is_active() {
+            let caps = match ProviderRunner::new(store.clone()).skill_runtime_capabilities_loaded(None, loaded) {
+                Ok(c) => Some(c), Err(e) if e.core_error() == CoreError::UnsupportedExecutableSkill => None, Err(e) => return Err(shell(e)),
+            };
+            let (obs, adv) = match caps {
+                Some(c) => (ObservationKind::Present, curator_core::skill_support_mask_bits(c.advertised_mask()?)),
+                None => (ObservationKind::Absent, 0),
+            };
+            core::evaluate_skill_admission(bound.request().mode.to_core(), obs, adv, bound.verified())?;
+        }
         let key = format!("/script_interpreters/{}", bound.request.interpreter.id());
         if let Some(pin) = config.raw().pointer(&key).and_then(Value::as_str) {
             bound.request.interpreter_path = pin.into();
@@ -2173,8 +2216,8 @@ impl ProfileManager {
         config: &MachineConfig,
         dry_run: bool,
     ) -> Result<McpBatchReport, ProfileError> {
-        let config = effective_profile_config(config)?;
-        self.profile_mcp_inner(name, action, harnesses, &config, dry_run)
+        let policy = EffectiveProfileConfig::load_default(config).map_err(unwrap_shell_error)?;
+        self.profile_mcp_inner(name, action, harnesses, policy.config(), dry_run)
     }
     pub fn profile_mcp_effective(
         &self,
@@ -2184,7 +2227,7 @@ impl ProfileManager {
         loaded: &LoadedConfig,
         dry_run: bool,
     ) -> Result<McpBatchReport, ProfileError> {
-        self.profile_mcp_inner(name, action, harnesses, &loaded.effective, dry_run)
+        self.profile_mcp_inner(name, action, harnesses, loaded.effective(), dry_run)
     }
     fn profile_mcp_inner(
         &self,
@@ -2273,8 +2316,8 @@ impl ProfileManager {
         self.validate_installed_policy_cached(profile, config, &mut PolicyVerifyCache::default())
     }
     pub fn validate_installed_policy_cached(&self, profile: &str, config: &MachineConfig, cache: &mut PolicyVerifyCache) -> Result<(), ProfileError> {
-        let config = effective_profile_config(config)?;
-        self.validate_installed_policy_inner(profile, &config, cache)
+        let policy = EffectiveProfileConfig::load_default(config).map_err(unwrap_shell_error)?;
+        self.validate_installed_policy_inner(profile, &policy, cache)
     }
     pub fn validate_installed_policy_effective_cached(
         &self,
@@ -2282,7 +2325,7 @@ impl ProfileManager {
         loaded: &LoadedConfig,
         cache: &mut PolicyVerifyCache,
     ) -> Result<(), ProfileError> {
-        self.validate_installed_policy_inner(profile, &loaded.effective, cache)
+        self.validate_installed_policy_inner(profile, &EffectiveProfileConfig::from_loaded(loaded), cache)
     }
     fn load_installed(&self, name: &str) -> Result<(ContextLock, Option<Metadata>), ProfileError> {
         ProfileId::parse(name)?;
@@ -2360,43 +2403,42 @@ impl ProfileManager {
         };
         let inspected_gen = format!("{has_profile}:{lock_id:?}:{meta_id:?}:{marker_id:?}");
         let pinned_marker = Some((harness, marker_bytes.as_slice()));
-        let iso = isolations(&loaded.effective, profile);
+        let iso = isolations(loaded.effective(), profile);
         let native = self.native_home.clone().or_else(|| self.home.parent().map(Path::to_path_buf));
-        let specs = self.managed_specs(core::harness_bit(harness), &loaded.effective, Some(loaded))?;
+        let specs = self.managed_specs(core::harness_bit(harness), loaded.effective(), Some(loaded))?;
         let policy = Some((&iso, native.as_deref(), specs.as_ref()));
         if let Some((lock, metadata)) = installed {
             let status = self.profile_status_from_loaded(profile, &lock, metadata.as_ref(), fallback_mask, pinned_marker, policy)?;
             if !status.homes.homes.iter().any(|h| h.harness == harness.canonical() && h.drift.is_empty()) { return Err(CoreError::EvidenceUnavailable.into()); }
-            self.validate_installed_policy_loaded(profile, &lock, metadata.as_ref(), &loaded.effective, cache)?;
+            self.validate_installed_policy_loaded(profile, &lock, metadata.as_ref(), &EffectiveProfileConfig::from_loaded(loaded), cache)?;
         } else {
             let root = self.home.join("environments").join(profile);
             let homes = homes::inspect_managed_homes_with_marker(&root, fallback_mask, pinned_marker, policy)?;
             if !homes.homes.iter().any(|h| h.harness == harness.canonical() && h.drift.is_empty()) { return Err(CoreError::EvidenceUnavailable.into()); }
-            let machine_level = loaded.effective.raw().pointer("/startup_verification/level").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
+            let machine_level = loaded.effective().raw().pointer("/startup_verification/level").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
             if machine_level > 0 { core::policy::evaluate_startup_verification(loaded.posture(), false, ObservationKind::Absent)?; }
         }
         if self.resolve_generation(profile, harness)? != inspected_gen { return Err(CoreError::EvidenceUnavailable.into()); }
         Ok(())
     }
-    fn validate_installed_policy_inner(&self, profile: &str, config: &MachineConfig, cache: &mut PolicyVerifyCache) -> Result<(), ProfileError> {
+    fn validate_installed_policy_inner(&self, profile: &str, policy: &EffectiveProfileConfig, cache: &mut PolicyVerifyCache) -> Result<(), ProfileError> {
         let (lock, metadata) = self.load_installed(profile)?;
-        self.validate_installed_policy_loaded(profile, &lock, metadata.as_ref(), config, cache)
+        self.validate_installed_policy_loaded(profile, &lock, metadata.as_ref(), policy, cache)
     }
-    fn validate_installed_policy_loaded(&self, profile: &str, lock: &ContextLock, metadata: Option<&Metadata>, config: &MachineConfig, cache: &mut PolicyVerifyCache) -> Result<(), ProfileError> {
+    fn validate_installed_policy_loaded(&self, profile: &str, lock: &ContextLock, metadata: Option<&Metadata>, policy: &EffectiveProfileConfig, cache: &mut PolicyVerifyCache) -> Result<(), ProfileError> {
+        let config = policy.config();
         let raws = self.raw_sources(profile, lock, metadata)?;
-        let cached_repo = |member: &LockMember| -> Option<(SourceId, PathBuf, bool)> {
+        let cached_repo = |member: &LockMember| -> Option<(SourceId, PathBuf)> {
             let src = SourceId::parse(&member.source).ok()?;
-            let root_raw = metadata.filter(|m| m.source_id == member.source).map(|m| m.source.as_str());
-            let raw = root_raw.unwrap_or(member.source.as_str());
-            let local = gitops::is_local_source(raw);
-            let repo = if local { gitops::local_cache_dir(&self.home, raw).ok()? } else { gitops::repo_cache_dir(&self.home, &src) };
-            repo.is_dir().then_some((src, repo, local))
+            let raw = metadata.filter(|m| m.source_id == member.source).map_or(member.source.as_str(), |m| m.source.as_str());
+            let repo = if gitops::is_local_source(raw) { gitops::local_cache_dir(&self.home, raw).ok()? } else { gitops::repo_cache_dir(&self.home, &src) };
+            repo.is_dir().then_some((src, repo))
         };
         let need_skill_trees = has_non_source_revocations(config);
         for member in &lock.members {
             let mut extra = Vec::new();
             if need_skill_trees && member.kind == "skill" && !member.commit.is_empty()
-                && let Some((_, repo, _)) = cached_repo(member)
+                && let Some((_, repo)) = cached_repo(member)
             {
                 let key = (fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone()), member.commit.clone(), member.directory.clone());
                 let whole = cache.skill_tree_hashes.entry(key).or_insert_with(|| {
@@ -2408,6 +2450,8 @@ impl ProfileManager {
             check_member_revoked(config, member, metadata, &raws, &extra)?;
         }
         let hardened = matches!(config_posture(config)?, Posture::Hardened);
+        let machine_level = config.raw().pointer("/startup_verification/level").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
+        let startup_level = machine_level.max(lock.startup_verification_level.unwrap_or(0));
         let mut all_members_verified = !lock.members.is_empty();
         let mut evidence_unavailable = false;
         for member in &lock.members {
@@ -2415,26 +2459,42 @@ impl ProfileManager {
             if !member.commit.is_empty() {
                 let detail = format!("{what} is no longer admitted by the effective source policy");
                 let src = SourceId::parse(&member.source)?;
-                let (posture, allowed, required, signers) = trust(config, &src).map_err(|e| member_refusal(e, &detail))?;
-                if matches!(posture, Posture::Hardened) || required || !signers.is_empty() {
-                    if let Some((_, repo, local)) = cached_repo(member) {
-                        let root_ref = metadata.filter(|m| m.source_id == member.source).map(|m| m.ref_spec.as_str());
-                        let mut blobs: Vec<Vec<u8>> = signers.iter().map(|k| k.blob().to_vec()).collect();
-                        blobs.sort();
-                        let key = (fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone()), member.commit.clone(), root_ref.map(str::to_owned), u8::from(matches!(posture, Posture::Hardened)), allowed, required || local, blobs);
-                        let ok = *cache.verified_commits.entry(key).or_insert_with(|| {
-                            [Some(member.commit.as_str()), root_ref].into_iter().flatten().any(|r| {
-                                gitops::resolve_commit(&repo, r).is_ok_and(|res| {
-                                    res.commit == member.commit && gitops::verify_git_object_trust(&repo, &res, posture, allowed, required || local, &signers).is_ok()
-                                })
-                            })
-                        });
-                        if !ok { return Err(refusal(CoreError::SignerNotAuthorized, detail)); }
+                let raw = metadata.filter(|m| m.source_id == member.source).map_or(member.source.as_str(), |m| m.source.as_str());
+                let pol = source_verification_policy(policy, &src, raw).map_err(|e| member_refusal(e, &detail))?;
+                if let Some((_, repo)) = cached_repo(member) {
+                    let canon = fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone());
+                    let mut blobs: Vec<Vec<u8>> = pol.signers.iter().map(|k| k.blob().to_vec()).collect();
+                    blobs.sort();
+                    let mkey = format!("{}:{}", member.kind, member.name);
+                    let rec_obj = metadata.and_then(|m| m.objects.get(&mkey)).cloned();
+                    let root_ref = if rec_obj.is_none() { metadata.filter(|m| m.source_id == member.source).map(|m| m.ref_spec.clone()) } else { None };
+                    let key = CommitKey { repo: canon, src: src.as_str().to_owned(), commit: member.commit.clone(), rec: rec_obj.clone(), rref: root_ref.clone(), hard: u8::from(matches!(pol.posture, Posture::Hardened)), allow: pol.allowed, req: pol.require_signers, waiver: pol.waiver.is_active(), signers: blobs };
+                    let trust_res = if let Some(hit) = cache.verified_commits.get(&key) {
+                        hit.clone()
                     } else {
-                        evidence_unavailable = true;
-                        all_members_verified = false;
+                        gitops::verify_cached_origin(&repo, &src)?;
+                        let rrefs: Vec<&str> = root_ref.as_deref().into_iter().collect();
+                        let computed = match evaluate_selected_member_object(&repo, &member.commit, rec_obj.as_ref(), &rrefs, &pol) {
+                            Ok(r) if r.outcome == SourcePolicyOutcome::Verified => CachedTrust::Verified,
+                            Ok(_) => CachedTrust::AdmittedUnsigned,
+                            Err(ProfileError::Core(c)) => CachedTrust::Core(c),
+                            Err(ProfileError::Wire(w)) => CachedTrust::Wire(w),
+                            Err(ProfileError::Invalid(s)) => CachedTrust::Invalid(s),
+                            Err(e) => return Err(e),
+                        };
+                        cache.verified_commits.insert(key, computed.clone());
+                        computed
+                    };
+                    match trust_res {
+                        CachedTrust::Verified => {}
+                        CachedTrust::AdmittedUnsigned => all_members_verified = false,
+                        CachedTrust::Core(c) => return Err(refusal(c, detail)),
+                        CachedTrust::Wire(w) => return Err(ProfileError::Wire(w)),
+                        CachedTrust::Invalid(s) => return Err(ProfileError::Invalid(s)),
                     }
                 } else {
+                    if pol.verifying() && pol.signers.is_empty() { return Err(refusal(CoreError::SourceSignersMissing, detail)); }
+                    if pol.verifying() || startup_level > 0 { evidence_unavailable = true; }
                     all_members_verified = false;
                 }
                 continue;
@@ -2444,30 +2504,20 @@ impl ProfileManager {
                 let detail = format!("{what} is an unsigned path package; the hardened posture admits signed sources only");
                 return Err(refusal(CoreError::HardenedFloorViolation, detail));
             }
-            // A Go-era lock without metadata records no identity; the reserved local id stands in.
             let legacy = format!("local.invalid/legacy/{}", member.name);
             let id = SourceId::parse(metadata.map_or(legacy.as_str(), |m| m.source_id.as_str()))?;
             let detail = format!("{what} is an unsigned path package the effective source policy no longer admits");
-            if !path_admitted(config, &id).map_err(|e| member_refusal(e, &detail))? {
+            if !path_admitted(policy, &id, "").map_err(|e| member_refusal(e, &detail))? {
                 return Err(refusal(CoreError::SignerNotAuthorized, detail));
             }
         }
-        let machine_level = config
-            .raw()
-            .pointer("/startup_verification/level")
-            .and_then(Value::as_u64)
-            .and_then(|n| u8::try_from(n).ok())
-            .unwrap_or(0);
         let profile_level = lock.startup_verification_level;
         if machine_level > 0 && profile_level.is_some_and(|pl| pl < machine_level) {
             return Err(refusal(
                 CoreError::HardenedFloorViolation,
-                format!(
-                    "installed profile '{profile}' startup_verification level cannot weaken machine floor {machine_level}"
-                ),
+                format!("installed profile '{profile}' startup_verification level cannot weaken machine floor {machine_level}"),
             ));
         }
-        let startup_level = machine_level.max(profile_level.unwrap_or(0));
         if startup_level > 0 {
             let obs = if evidence_unavailable {
                 ObservationKind::Unavailable
@@ -2476,11 +2526,7 @@ impl ProfileManager {
             } else {
                 ObservationKind::Absent
             };
-            core::policy::evaluate_startup_verification(
-                config_posture(config)?,
-                all_members_verified,
-                obs,
-            )?;
+            core::policy::evaluate_startup_verification(config_posture(config)?, all_members_verified, obs)?;
         }
         Ok(())
     }
@@ -2543,7 +2589,7 @@ impl ProfileManager {
         }
         self.install_profile_guarded(guard, InstallRequest {
             name: name.into(), source, source_id: source_id.into(), ref_spec, directory: saved.directory,
-            config: loaded.effective.clone(), enabled_mask,
+            config: loaded.effective().clone(), enabled_mask,
         }, None, Some(loaded), None)
     }
     pub fn sync_profile(
@@ -2912,6 +2958,7 @@ struct PublicationAdmission {
     op: PublicationOp,
     journal: Journal,
     staged: core::StagedPublication,
+    policy: Option<EffectiveProfileConfig>,
     #[cfg(test)] hook: tests::PublishHook,
 }
 impl ProfileManager {
@@ -3057,7 +3104,7 @@ impl ProfileManager {
             name: name.into(), enabled_mask: core::harness_mask_bits(parsed_mask), committed: false,
             preimages, targets, track_touched: true, touched: BTreeSet::new(), atomic_noreplace: true,
         };
-        Ok(PublicationAdmission { op, journal, staged, #[cfg(test)] hook: Default::default() })
+        Ok(PublicationAdmission { op, journal, staged, policy: None, #[cfg(test)] hook: Default::default() })
     }
     fn publish(&self, admission: PublicationAdmission) -> Result<(), ProfileError> {
         if matches!(admission.op, PublicationOp::Install) != admission.journal.targets.values().any(|t| t.source.is_some()) {
@@ -3067,7 +3114,7 @@ impl ProfileManager {
     }
     fn publish_with_hook(&self, admission: PublicationAdmission) -> Result<(), ProfileError> {
         #[cfg(test)] let hook = admission.hook;
-        let (mut journal, staged) = (admission.journal, admission.staged);
+        let (mut journal, staged, policy) = (admission.journal, admission.staged, admission.policy);
         let stage = self.home.join(".publication");
         let journal_path = self.home.join(".publication.json");
         let atomic_write_journal = |journal: &Journal| {
@@ -3079,6 +3126,7 @@ impl ProfileManager {
         atomic_write_journal(&journal)?;
         let result = (|| {
             #[cfg(test)] hook.before_loop(&self.home)?;
+            if let Some(p) = &policy { p.verify_fresh().map_err(unwrap_shell_error)?; }
             let all_targets_match = self.preimages(&journal.targets)? == journal.preimages;
             if !all_targets_match { return Err(CoreError::PublicationPreimageMismatch.into()); }
             let keys: Vec<_> = journal.targets.keys().cloned().collect();
@@ -3113,6 +3161,7 @@ impl ProfileManager {
                     #[cfg(test)] hook.renamed(&key)?;
                 }
             }
+            if let Some(p) = &policy { p.verify_fresh().map_err(unwrap_shell_error)?; }
             // A: only a completed swap loop can consume the linear witness.
             let phase = core::commit_staged_publication(staged, true)?;
             if phase != PublicationPhase::Committed { return Err(CoreError::PublicationNotAdmitted.into()); }
@@ -3370,10 +3419,13 @@ mod tests {
         fault: Option<Fault>,
         crash: bool,
         trace: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        drift_config_before: Option<std::path::PathBuf>,
+        drift_config_after_rename: Option<std::path::PathBuf>,
     }
     impl PublishHook {
         pub(super) fn before_loop(&self, home: &std::path::Path) -> Result<(), ProfileError> {
             if self.fault == Some(DriftBeforeLoop) { atomic_write(&home.join(OWNER), b"drift")?; }
+            if let Some(p) = &self.drift_config_before { fs::write(p, b"{\"schema_version\":12,\"skills_root\":\"drifted\",\"projects\":{}}")?; }
             Ok(())
         }
         fn record(&self, event: &str, fault: Fault) -> Result<(), ProfileError> {
@@ -3384,7 +3436,10 @@ mod tests {
             }
             Ok(())
         }
-        pub(super) fn renamed(&self, key: &str) -> Result<(), ProfileError> { self.record(key, FailAfterFirstRename) }
+        pub(super) fn renamed(&self, key: &str) -> Result<(), ProfileError> {
+            if let Some(p) = &self.drift_config_after_rename { fs::write(p, b"{\"schema_version\":12,\"skills_root\":\"drifted\",\"projects\":{}}")?; }
+            self.record(key, FailAfterFirstRename)
+        }
         pub(super) fn witness(&self, phase: core::PublicationPhase) -> Result<(), ProfileError> {
             assert_eq!(phase, core::PublicationPhase::Committed);
             self.record("commit", FailAfterCommitWitnessBeforeJournalWrite)
@@ -3644,6 +3699,7 @@ mod tests {
                 lock_sha256: lock.hash()?,
                 enabled_mask: 1,
                 stores: BTreeMap::from([("context:demo".into(), store_hex.to_owned())]),
+                objects: BTreeMap::new(),
             };
             fs::write(pdir.join("lock.json"), lock_bytes)?;
             fs::write(pdir.join("metadata.json"), json_ccj::canonical(&meta)?)?;
@@ -4427,6 +4483,539 @@ mod tests {
             manager.verify_resolve_home("first", core::Harness::Antigravity, agy_mask, &loaded, &mut cache),
             Err(ProfileError::Core(CoreError::EvidenceUnavailable))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn dir241_waiver_e2e_sigs_2b_freshness_tags_and_runtime_skills() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{
+            BoundSkillRuntimeRequest, ConfigStore, EffectiveProfileConfig, Harness, InstallRequest,
+            LoadedConfig, Pin, PolicyVerifyCache, Posture, SkillExecInput, SkillInstallMode,
+            SkillRequirement, SourceId, SourcePolicyOutcome, Value, VerifiedObjectProof, WireError,
+            admit_runtime, gitops, parse_public_key, preview_resolve_install_source_effective,
+            sha256_hex, shell, skill_declaration, skill_tree, source_identity,
+        };
+        use std::{io::Write, path::{Path, PathBuf}, process::{Command, Stdio}};
+        let dir = tempfile::tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        let run_git = |repo: &Path, args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+            let out = Command::new("git").arg("-C").arg(repo).args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output()?;
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        let hash_obj = |repo: &Path, kind: &str, raw: &[u8]| -> Result<String, Box<dyn std::error::Error>> {
+            let mut ch = Command::new("git").arg("-C").arg(repo).args(["hash-object", "-w", "-t", kind, "--stdin"])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            ch.stdin.take().ok_or("stdin")?.write_all(raw)?;
+            let out = ch.wait_with_output()?;
+            assert!(out.status.success());
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        let init_repo = |p: &Path| -> Result<(), Box<dyn std::error::Error>> {
+            fs::create_dir_all(p.join("context"))?;
+            run_git(p, &["init", "-b", "main"])?;
+            run_git(p, &["config", "user.name", "Test"])?;
+            run_git(p, &["config", "user.email", "test@example.invalid"])?;
+            run_git(p, &["config", "commit.gpgsign", "false"])?;
+            run_git(p, &["config", "tag.gpgsign", "false"])?;
+            Ok(())
+        };
+        let k1 = root.join("k1");
+        let k2 = root.join("k2");
+        for k in [&k1, &k2] {
+            assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"]).arg(k).status()?.success());
+        }
+        let pub1 = fs::read_to_string(k1.with_extension("pub"))?.trim().to_owned();
+        let pub2 = fs::read_to_string(k2.with_extension("pub"))?.trim().to_owned();
+        let key1 = parse_public_key(&pub1)?;
+
+        // 1. Unsigned multi-member repo (root + child context) + signed tag + PGP/bad-armor/bad-ssh/k2 commits.
+        let main_repo = root.join("main-repo");
+        init_repo(&main_repo)?;
+        fs::create_dir_all(main_repo.join("dep/context"))?;
+        fs::write(main_repo.join("dep/agent-context.json"), serde_json::to_vec(&json!({"schema_version":2,"name":"dep","version":"1.0.0","context":{"modules":[{"path":"DEP.md"}]}}))?)?;
+        fs::write(main_repo.join("dep/context/DEP.md"), "Dep content.\n")?;
+        fs::write(main_repo.join("agent-context.json"), serde_json::to_vec(&json!({
+            "schema_version": 2, "name": "rootpkg", "version": "1.0.0",
+            "context": {"modules": [{"path": "ROOT.md"}]},
+            "requires": {"contexts": {"dep": {"directory": "dep"}}}
+        }))?)?;
+        fs::write(main_repo.join("context/ROOT.md"), "Root content.\n")?;
+        run_git(&main_repo, &["add", "."])?;
+        run_git(&main_repo, &["commit", "-m", "unsigned root"])?;
+        let root_oid = run_git(&main_repo, &["rev-parse", "HEAD"])?;
+        run_git(&main_repo, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k1.display()), "tag", "-s", "v1.0.0", "-m", "signed tag"])?;
+        let raw_commit = run_git(&main_repo, &["cat-file", "commit", "HEAD"])?;
+        let pgp_oid = hash_obj(&main_repo, "commit", raw_commit.replacen("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n", 1).as_bytes())?;
+        run_git(&main_repo, &["update-ref", "refs/heads/pgp", &pgp_oid])?;
+        for (lbl, hdr, end) in [
+            ("signedmsg", "-----BEGIN SIGNED MESSAGE-----", "-----END SIGNED MESSAGE-----"),
+            ("x509", "-----BEGIN X509 SIGNATURE-----", "-----END X509 SIGNATURE-----"),
+            ("pkcs7", "-----BEGIN PKCS7-----", "-----END PKCS7-----"),
+        ] {
+            let coid = hash_obj(&main_repo, "commit", raw_commit.replacen("\n\n", &format!("\ngpgsig {hdr}\n fake\n {end}\n\n"), 1).as_bytes())?;
+            run_git(&main_repo, &["update-ref", &format!("refs/heads/{lbl}"), &coid])?;
+        }
+        for (lbl, hdr, end) in [
+            ("tpgp", "-----BEGIN PGP SIGNATURE-----", "-----END PGP SIGNATURE-----"),
+            ("tsignedmsg", "-----BEGIN SIGNED MESSAGE-----", "-----END SIGNED MESSAGE-----"),
+            ("tx509", "-----BEGIN X509 SIGNATURE-----", "-----END X509 SIGNATURE-----"),
+            ("tpkcs7", "-----BEGIN PKCS7-----", "-----END PKCS7-----"),
+        ] {
+            let raw_tag = format!("object {root_oid}\ntype commit\ntag {lbl}\ntagger Test <test@example.invalid> 1700000000 +0000\n\nmsg\n{hdr}\nfake\n{end}\n");
+            let toid = hash_obj(&main_repo, "tag", raw_tag.as_bytes())?;
+            run_git(&main_repo, &["update-ref", &format!("refs/tags/{lbl}"), &toid])?;
+        }
+        let bad_armor_oid = hash_obj(&main_repo, "commit", raw_commit.replacen("\n\n", "\ngpgsig -----BEGIN GARBAGE-----\n fake\n\n", 1).as_bytes())?;
+        run_git(&main_repo, &["update-ref", "refs/heads/badarmor", &bad_armor_oid])?;
+        let bare_hdr_oid = hash_obj(&main_repo, "commit", raw_commit.replacen("\n\n", "\ngpgsig\n\n", 1).as_bytes())?;
+        run_git(&main_repo, &["update-ref", "refs/heads/barehdr", &bare_hdr_oid])?;
+        run_git(&main_repo, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k1.display()), "tag", "-s", "v-pgp-signed", "-m", "signed tag over pgp", &pgp_oid])?;
+        let k2_oid = run_git(&main_repo, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k2.display()), "commit-tree", "-S", "-p", &root_oid, "-m", "k2 signed", "HEAD^{tree}"])?;
+        run_git(&main_repo, &["update-ref", "refs/heads/k2signed", &k2_oid])?;
+        let bad_ssh_oid = hash_obj(&main_repo, "commit", raw_commit.replacen("\n\n", "\ngpgsig -----BEGIN SSH SIGNATURE-----\n notbase64!!!\n -----END SSH SIGNATURE-----\n\n", 1).as_bytes())?;
+        run_git(&main_repo, &["update-ref", "refs/heads/badssh", &bad_ssh_oid])?;
+        // External dependency repo pointing to disallowed network URL proves Closure::resolve_child threads waiver + allowed_sources.
+        let ext_repo = root.join("ext-repo");
+        init_repo(&ext_repo)?;
+        fs::write(ext_repo.join("agent-context.json"), serde_json::to_vec(&json!({
+            "schema_version": 2, "name": "extpkg", "version": "1.0.0",
+            "context": {"modules": [{"path": "E.md"}]},
+            "requires": {"contexts": {"remote": {"git": "https://disallowed.invalid/team/dep.git", "revision": root_oid}}}
+        }))?)?;
+        fs::write(ext_repo.join("context/E.md"), "Ext.\n")?;
+        run_git(&ext_repo, &["add", "."])?;
+        run_git(&ext_repo, &["commit", "-m", "ext"])?;
+        let (ext_src, ext_sid) = source_identity(ext_repo.to_str().ok_or("utf8")?)?;
+
+        let (main_src, main_sid) = source_identity(main_repo.to_str().ok_or("utf8")?)?;
+        let sys_waived = json!({
+            "schema_version": 12, "security_posture": "hardened",
+            "allowed_sources": ["local.invalid"],
+            "environments": {"require_source_signers": false},
+            "locked": ["environments.require_source_signers", "allowed_sources"]
+        });
+        let user_base = json!({"schema_version": 12, "skills_root": "skills", "projects": {}, "security_posture": "hardened"});
+        let loaded_waived = crate::config_store::tests::test_loaded_with_waiver(user_base.clone(), sys_waived.clone(), None, BTreeMap::new())?;
+        let waiver = loaded_waived.system_signers_waiver();
+        assert!(waiver.is_active());
+
+        // 2. P0 + 2B + P1-3 + P2-3 direct gitops verification matrix across all 4 recognized non-SSH envelopes on commits & tags.
+        let home = root.join("home");
+        let cached = gitops::fetch_or_open_repo(&gitops::repo_cache_dir(&home, &main_sid), &main_src, &main_sid)?;
+        let res_unsigned = gitops::resolve_commit(&cached, "refs/heads/main")?;
+        let res_pgp = gitops::resolve_commit(&cached, "refs/heads/pgp")?;
+        let res_badarmor = gitops::resolve_commit(&cached, "refs/heads/badarmor")?;
+        let res_k2 = gitops::resolve_commit(&cached, "refs/heads/k2signed")?;
+        let res_badssh = gitops::resolve_commit(&cached, "refs/heads/badssh")?;
+        assert!(matches!(gitops::verify_git_object_trust(&cached, &res_unsigned, Posture::Hardened, true, false, &[]), Err(ProfileError::Core(CoreError::SourceSignersMissing))));
+        for r in [&res_unsigned, &res_k2] {
+            let rec = gitops::verify_git_object_trust_with_waiver(&cached, r, Posture::Hardened, true, false, waiver, &[])?;
+            assert_eq!(rec.outcome, SourcePolicyOutcome::PermissiveUnsigned);
+            assert!(rec.into_proof().is_none());
+        }
+        for rname in ["refs/heads/pgp", "refs/heads/signedmsg", "refs/heads/x509", "refs/heads/pkcs7", "refs/tags/tpgp", "refs/tags/tsignedmsg", "refs/tags/tx509", "refs/tags/tpkcs7"] {
+            let r = gitops::resolve_commit(&cached, rname)?;
+            let rec = gitops::verify_git_object_trust_with_waiver(&cached, &r, Posture::Hardened, true, false, waiver, &[])?;
+            assert_eq!(rec.outcome, SourcePolicyOutcome::PermissiveUnsigned, "{rname}");
+            assert!(rec.into_proof().is_none());
+            assert!(matches!(gitops::verify_git_object_trust_with_waiver(&cached, &r, Posture::Hardened, true, false, waiver, std::slice::from_ref(&key1)), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))), "{rname}");
+            assert!(matches!(gitops::verify_git_object_trust(&cached, &r, Posture::Hardened, true, true, &[]), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))), "{rname}");
+        }
+        assert!(matches!(gitops::verify_git_object_trust_with_waiver(&cached, &res_badarmor, Posture::Hardened, true, false, waiver, &[]), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        let res_bare = gitops::resolve_commit(&cached, "refs/heads/barehdr")?;
+        assert!(matches!(gitops::verify_git_object_trust_with_waiver(&cached, &res_bare, Posture::Hardened, true, false, waiver, &[]), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        assert!(matches!(gitops::verify_git_object_trust_with_waiver(&cached, &res_badssh, Posture::Hardened, true, false, waiver, &[]), Err(ProfileError::Wire(WireError::InvalidSshSig))));
+        assert!(matches!(gitops::verify_git_object_trust_with_waiver(&cached, &res_unsigned, Posture::Hardened, false, false, waiver, &[]), Err(ProfileError::Core(CoreError::SourceNotAllowed))));
+        let _ = res_pgp;
+
+        // 3. End-to-end waived install (2-member closure) + external dep SourceNotAllowed (P2-2) + validation + startup_verification!
+        let pm = ProfileManager::new(&home);
+        let mask = core::harness_bit(Harness::CodexCli);
+        let req = InstallRequest {
+            name: "waived".into(), source: main_src.clone(), source_id: main_sid.as_str().into(),
+            ref_spec: "refs/heads/main".into(), directory: String::new(), enabled_mask: mask,
+            config: loaded_waived.effective().clone(),
+        };
+        let rep = pm.install_profile_effective(req, &loaded_waived)?;
+        assert_eq!(rep.lock.members.len(), 2);
+        assert!(matches!(pm.install_profile_effective(InstallRequest {
+            name: "extdeny".into(), source: ext_src, source_id: ext_sid.as_str().into(),
+            ref_spec: "refs/heads/main".into(), directory: String::new(), enabled_mask: mask, config: loaded_waived.effective().clone(),
+        }, &loaded_waived), Err(ProfileError::Core(CoreError::SourceNotAllowed))));
+        let mut cache = PolicyVerifyCache::default();
+        pm.validate_installed_policy_effective_cached("waived", &loaded_waived, &mut cache)?;
+        let mut user_sv = user_base.clone();
+        user_sv.as_object_mut().ok_or("obj")?.insert("startup_verification".into(), json!({"level": 1}));
+        let loaded_sv = crate::config_store::tests::test_loaded_with_waiver(user_sv, sys_waived.clone(), None, BTreeMap::new())?;
+        assert!(matches!(pm.validate_installed_policy_effective_cached("waived", &loaded_sv, &mut cache), Err(ProfileError::Core(CoreError::StartupVerificationFailed))));
+        assert!(matches!(pm.validate_installed_policy_effective_cached("waived", &loaded_sv, &mut cache), Err(ProfileError::Core(CoreError::StartupVerificationFailed))));
+        let mut user_ps = user_base.clone();
+        user_ps.as_object_mut().ok_or("obj")?.insert("environments".into(), json!({"source_signers": {main_sid.as_str(): [{"type":"ssh","key":pub1}]}}));
+        let loaded_ps = crate::config_store::tests::test_loaded_with_waiver(user_ps, sys_waived.clone(), None, BTreeMap::new())?;
+        let req_pgp = InstallRequest {
+            name: "pgpprof".into(), source: main_src.clone(), source_id: main_sid.as_str().into(),
+            ref_spec: "refs/heads/pgp".into(), directory: String::new(), enabled_mask: mask,
+            config: loaded_waived.effective().clone(),
+        };
+        pm.install_profile_effective(req_pgp, &loaded_waived)?;
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_ps, &mut cache), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_ps, &mut cache), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        // P1-4 parity: unwaived Hardened WITHOUT configured signers returns UnsupportedSignatureFormat on PGP commit (both install & cached validate) and SourceSignersMissing on unsigned commit!
+        let nosig_cfg = root.join("nosig-hard.json");
+        fs::write(&nosig_cfg, serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","allowed_sources":["local.invalid"]}))?)?;
+        let mut np = crate::config_store::ConfigPaths::new(&root, Some(nosig_cfg));
+        np.system_config_path = root.join("absent-sys.json");
+        let loaded_nosig = ConfigStore::new(np).load_effective().map_err(shell)?;
+        assert!(matches!(pm.install_profile_effective(InstallRequest {
+            name: "pgp-nosig".into(), source: main_src.clone(), source_id: main_sid.as_str().into(),
+            ref_spec: "refs/heads/pgp".into(), directory: String::new(), enabled_mask: mask, config: loaded_nosig.effective().clone(),
+        }, &loaded_nosig), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        assert!(matches!(pm.install_profile_effective(InstallRequest {
+            name: "u-nosig".into(), source: main_src.clone(), source_id: main_sid.as_str().into(),
+            ref_spec: "refs/heads/main".into(), directory: String::new(), enabled_mask: mask, config: loaded_nosig.effective().clone(),
+        }, &loaded_nosig), Err(ProfileError::Core(CoreError::SourceSignersMissing))));
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_nosig, &mut cache), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_nosig, &mut cache), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        // P1-D: explicit empty per-source source_signers: { src: [] } under unwaived Hardened still reports UnsupportedSignatureFormat on PGP!
+        let empty_ss_cfg = root.join("empty-ss-hard.json");
+        fs::write(&empty_ss_cfg, serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","allowed_sources":["local.invalid"],"environments":{"source_signers":{main_sid.as_str():[]}}}))?)?;
+        let mut ep = crate::config_store::ConfigPaths::new(&root, Some(empty_ss_cfg));
+        ep.system_config_path = root.join("absent-sys.json");
+        let loaded_empty_ss = ConfigStore::new(ep).load_effective().map_err(shell)?;
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_empty_ss, &mut cache), Err(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        // P1-A: legacy profile (no metadata.objects) installed from signed tag over PGP commit still passes validation!
+        let pgp_meta_p = home.join("profiles/pgpprof/metadata.json");
+        let orig_pgp_meta = fs::read(&pgp_meta_p)?;
+        let mut leg_meta: Value = serde_json::from_slice(&orig_pgp_meta)?;
+        leg_meta.as_object_mut().ok_or("o")?.remove("objects");
+        leg_meta.as_object_mut().ok_or("o")?.insert("ref_spec".into(), json!("refs/tags/v-pgp-signed"));
+        fs::write(&pgp_meta_p, json_ccj::canonical(&leg_meta)?)?;
+        pm.validate_installed_policy_effective_cached("pgpprof", &loaded_ps, &mut cache)?;
+        fs::write(&pgp_meta_p, orig_pgp_meta)?;
+        // P1-6 cached InvalidSshSig across miss & hit!
+        let badssh_lock_p = home.join("profiles/pgpprof/lock.json");
+        let badssh_meta_p = home.join("profiles/pgpprof/metadata.json");
+        let saved_lock = fs::read(&badssh_lock_p)?;
+        let saved_meta = fs::read(&badssh_meta_p)?;
+        let mut bl = ContextLock::parse(&saved_lock)?;
+        for m in &mut bl.members { m.commit = bad_ssh_oid.clone(); }
+        fs::write(&badssh_lock_p, bl.canonical()?)?;
+        let mut bm: Value = serde_json::from_slice(&saved_meta)?;
+        bm.as_object_mut().ok_or("o")?.insert("lock_sha256".into(), json!(bl.hash()?));
+        if let Some(objs) = bm.get_mut("objects").and_then(Value::as_object_mut) {
+            for v in objs.values_mut() { *v = json!([bad_ssh_oid, null]); }
+        }
+        fs::write(&badssh_meta_p, json_ccj::canonical(&bm)?)?;
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_waived, &mut cache), Err(ProfileError::Wire(WireError::InvalidSshSig))));
+        assert!(matches!(pm.validate_installed_policy_effective_cached("pgpprof", &loaded_waived, &mut cache), Err(ProfileError::Wire(WireError::InvalidSshSig))));
+        fs::write(&badssh_lock_p, saved_lock)?;
+        fs::write(&badssh_meta_p, saved_meta)?;
+
+        // 4. P1-5 immutable tag evidence: signed annotated tag installed via range:latest passes validation under startup_verification!
+        let tag_repo = root.join("tag-only");
+        init_repo(&tag_repo)?;
+        fs::write(tag_repo.join("agent-context.json"), serde_json::to_vec(&json!({"schema_version":2,"name":"tagpkg","version":"1.0.0","context":{"modules":[{"path":"T.md"}]}}))?)?;
+        fs::write(tag_repo.join("context/T.md"), "Tag content.\n")?;
+        run_git(&tag_repo, &["add", "."])?;
+        run_git(&tag_repo, &["commit", "-m", "unsigned commit"])?;
+        run_git(&tag_repo, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k1.display()), "tag", "-s", "v1.0.0", "-m", "signed tag"])?;
+        let (tag_src, tag_sid) = source_identity(tag_repo.to_str().ok_or("utf8")?)?;
+        let user_tag = json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","startup_verification":{"level":1},"environments":{"source_signers":{tag_sid.as_str():[{"type":"ssh","key":pub1}]}}});
+        let loaded_tag = crate::config_store::tests::test_loaded_with_waiver(user_tag, sys_waived.clone(), None, BTreeMap::new())?;
+        let req_tag = InstallRequest {
+            name: "tagprof".into(), source: tag_src, source_id: tag_sid.as_str().into(),
+            ref_spec: "range:latest".into(), directory: String::new(), enabled_mask: mask,
+            config: loaded_tag.effective().clone(),
+        };
+        pm.install_profile_effective(req_tag, &loaded_tag)?;
+        pm.validate_installed_policy_effective_cached("tagprof", &loaded_tag, &mut cache)?;
+
+        // 5. Raw non-git path package under waived Hardened refuses HardenedFloorViolation!
+        let raw_dir = root.join("raw-pkg");
+        fs::create_dir_all(raw_dir.join("context"))?;
+        fs::write(raw_dir.join("agent-context.json"), serde_json::to_vec(&json!({"schema_version":2,"name":"raw","version":"1.0.0","context":{"modules":[{"path":"R.md"}]}}))?)?;
+        fs::write(raw_dir.join("context/R.md"), "Raw.\n")?;
+        let (raw_src, raw_sid) = source_identity(raw_dir.to_str().ok_or("utf8")?)?;
+        let req_raw = InstallRequest {
+            name: "rawprof".into(), source: raw_src, source_id: raw_sid.as_str().into(),
+            ref_spec: "range:latest".into(), directory: String::new(), enabled_mask: mask,
+            config: loaded_waived.effective().clone(),
+        };
+        assert!(matches!(pm.install_profile_effective(req_raw, &loaded_waived), Err(ProfileError::Core(CoreError::HardenedFloorViolation))));
+
+        // 6. P1-1 Policy freshness: waived preview rejected under non-waived effective install,
+        // AND mid-flight user config edit after load_effective refuses ConfigPreimageChanged!
+        let pre = preview_resolve_install_source_effective(&root.join("pcache"), &main_src, &main_sid, "", "refs/heads/main", &EffectiveProfileConfig::from_loaded(&loaded_waived))?;
+        let cfg_file = root.join("unwaived.json");
+        let cfg_json = json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","allowed_sources":["local.invalid"],"environments":{"require_source_signers":true,"source_signers":{main_sid.as_str():[{"type":"ssh","key":pub1}]}}});
+        fs::write(&cfg_file, serde_json::to_vec(&cfg_json)?)?;
+        let mut upaths = crate::config_store::ConfigPaths::new(&root, Some(cfg_file.clone()));
+        upaths.system_config_path = root.join("absent-sys.json");
+        let ustore = ConfigStore::new(upaths);
+        let loaded_unwaived = ustore.load_effective().map_err(shell)?;
+        let req_mismatch = InstallRequest {
+            name: "rootpkg".into(), source: main_src.clone(), source_id: main_sid.as_str().into(),
+            ref_spec: "refs/heads/main".into(), directory: String::new(), enabled_mask: mask,
+            config: loaded_unwaived.effective().clone(),
+        };
+        assert!(matches!(pm.install_profile_checked_effective_resolved(req_mismatch.clone(), &loaded_unwaived, false, false, Some(pre)), Err(ProfileError::Core(CoreError::ConfigPreimageChanged))));
+        // P1-1 storeless drift + P1-2 publication-hook commit freshness with clean rollback!
+        let mut drifted = cfg_json.clone();
+        drifted.as_object_mut().ok_or("obj")?.insert("preferred_locale".into(), json!("en"));
+        fs::write(&cfg_file, serde_json::to_vec(&drifted)?)?;
+        let pm_storeless = ProfileManager::new(root.join("h-drift-storeless"));
+        assert!(matches!(pm_storeless.install_profile_effective(req_mismatch.clone(), &loaded_unwaived), Err(ProfileError::Core(CoreError::ConfigPreimageChanged))));
+        assert!(!root.join("h-drift-storeless/.publication").exists());
+        let pm_store = ProfileManager::new(root.join("h-drift")).with_store(ustore.clone());
+        assert!(matches!(pm_store.install_profile_effective(req_mismatch, &loaded_unwaived), Err(ProfileError::Core(CoreError::ConfigPreimageChanged))));
+        for before in [true, false] {
+            let hdir = root.join(if before { "pub-drift-before" } else { "pub-drift-mid" });
+            fs::write(&cfg_file, serde_json::to_vec(&cfg_json)?)?;
+            let fresh_loaded = ustore.load_effective().map_err(shell)?;
+            let pm_pub = ProfileManager::new(&hdir);
+            let targets = stage_pair(&pm_pub)?;
+            let pre_map = pm_pub.preimages(&targets)?;
+            let mut adm = pm_pub.admit_publication(PublicationOp::Install, "demo", core::harness_bit(Harness::CodexCli), targets, pre_map)?;
+            adm.policy = Some(EffectiveProfileConfig::from_loaded(&fresh_loaded));
+            if before { adm.hook.drift_config_before = Some(cfg_file.clone()); } else { adm.hook.drift_config_after_rename = Some(cfg_file.clone()); }
+            assert!(matches!(pm_pub.publish_with_hook(adm), Err(ProfileError::Core(CoreError::ConfigPreimageChanged))));
+            assert!(!hdir.join(".publication.json").exists() && !hdir.join(".publication").exists());
+            assert_eq!(read_file(&hdir.join(NATIVE))?, b"old");
+            assert_eq!(read_file(&hdir.join(OWNER))?, b"old");
+        }
+
+        // 7. P1-7 Executable skills under active waiver + prepare_skill_runtime_exec (incl. configured-signer PGP refusal)!
+        let mk_prov = |name: &str, policies: &str, drivers: &str| -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let p = root.join(name);
+            let caps = format!(r#"{{"protocol":"skill-runtime/v1","provider":"test","policies":[{policies}],"drivers":[{drivers}],"interpreters":["sh-v1"],"enforces":["env_read","secrets","exec","network","filesystem"],"attests":{{"env_clear":true,"cwd_confined":true,"argv_only":true}},"limits":{{"max_timeout_seconds":30,"max_output_bytes":65536}}}}"#);
+            fs::write(&p, format!("#!/bin/sh\nif [ \"$1\" = capabilities ]; then printf '%s\\n' '{caps}'; exit 0; fi\nexit 0\n"))?;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700))?;
+            Ok(p)
+        };
+        let prov_ok = mk_prov("prov-ok.sh", "\"script-worker-v1\"", "")?;
+        let prov_nomode = mk_prov("prov-nomode.sh", "", "\"go-v1\"")?;
+
+        let make_skill_repo = |label: &str, mode: &str, cmds: Option<Value>, sign: bool| -> Result<(PathBuf, String, SourceId, String), Box<dyn std::error::Error>> {
+            let cp = root.join(label);
+            init_repo(&cp)?;
+            fs::create_dir_all(cp.join("skills/runskill/bin"))?;
+            fs::write(cp.join("skills/runskill/SKILL.md"), "---\nname: runskill\ndescription: Test runtime skill\n---\n# Run\n")?;
+            fs::write(cp.join("skills/runskill/agent-skill.json"), serde_json::to_vec(&json!({
+                "schema_version": 8, "name": "runskill", "capabilities": {},
+                "commands": {
+                    "ping": {"type": "script", "unix_path": "bin/ping.sh", "execution_policy": "script-worker-v1", "interpreter": "sh-v1"},
+                    "sys": {"type": "system", "command": "echo"}
+                }
+            }))?)?;
+            fs::write(cp.join("skills/runskill/bin/ping.sh"), "#!/bin/sh\necho ok\n")?;
+            let mut sk_req = json!({"directory": "skills/runskill", "mode": mode});
+            if let Some(c) = cmds { sk_req.as_object_mut().ok_or("obj")?.insert("commands".into(), c); }
+            fs::write(cp.join("agent-context.json"), serde_json::to_vec(&json!({
+                "schema_version": 2, "name": label, "version": "1.0.0",
+                "context": {"modules": [{"path": "C.md"}]},
+                "requires": {"skills": {"runskill": sk_req}}
+            }))?)?;
+            fs::write(cp.join("context/C.md"), "Consumer.\n")?;
+            run_git(&cp, &["add", "."])?;
+            if sign {
+                run_git(&cp, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k1.display()), "commit", "-S", "-m", "signed"])?;
+            } else {
+                run_git(&cp, &["commit", "-m", "unsigned"])?;
+            }
+            let oid = run_git(&cp, &["rev-parse", "HEAD"])?;
+            let (s, sid) = source_identity(cp.to_str().ok_or("utf8")?)?;
+            Ok((cp, s, sid, oid))
+        };
+        let (_ri, c_inert, sid_inert, oid_inert) = make_skill_repo("cinert", "full", None, false)?;
+        let (css_dir, c_ss, sid_ss, oid_ss) = make_skill_repo("css", "runtime", Some(json!(["ping"])), true)?;
+        let css_u_oid = run_git(&css_dir, &["commit-tree", "-m", "unsigned css", "HEAD^{tree}"])?;
+        let raw_css_u = run_git(&css_dir, &["cat-file", "commit", &css_u_oid])?;
+        let css_pgp_oid = hash_obj(&css_dir, "commit", raw_css_u.replacen("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n", 1).as_bytes())?;
+        run_git(&css_dir, &["update-ref", "refs/heads/pgp", &css_pgp_oid])?;
+
+        pm.install_profile_effective(InstallRequest {
+            name: "inertp".into(), source: c_inert, source_id: sid_inert.as_str().into(),
+            ref_spec: oid_inert, directory: String::new(), enabled_mask: mask, config: loaded_waived.effective().clone(),
+        }, &loaded_waived)?;
+        assert!(matches!(pm.install_profile_effective(InstallRequest {
+            name: "noprov".into(), source: c_ss.clone(), source_id: sid_ss.as_str().into(),
+            ref_spec: oid_ss.clone(), directory: String::new(), enabled_mask: mask, config: loaded_waived.effective().clone(),
+        }, &loaded_waived), Err(ProfileError::Shell(e)) if e.core_error() == CoreError::UnsupportedExecutableSkill));
+
+        let css_cached = gitops::fetch_or_open_repo(&gitops::repo_cache_dir(&home, &sid_ss), &c_ss, &sid_ss)?;
+        let sk_files = skill_tree(&css_cached, &oid_ss, "skills/runskill")?;
+        let (_, sk_spec) = skill_declaration(&sk_files, Some("runskill"))?;
+        let css_proof = gitops::verify_git_object_trust(&css_cached, &gitops::resolve_commit(&css_cached, &oid_ss)?, Posture::Hardened, true, true, std::slice::from_ref(&key1))?.into_proof().ok_or("css proof")?;
+        let mk_store_loaded = |prov: &Path| -> Result<(ConfigStore, LoadedConfig), Box<dyn std::error::Error>> {
+            let sp = root.join(format!("s-{}.json", prov.file_name().ok_or("f")?.to_string_lossy()));
+            let u = json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","providers":{"skill_runtime":{"executable":prov.to_str().ok_or("u")?,"enabled":true}}});
+            fs::write(&sp, serde_json::to_vec(&u)?)?;
+            let mut cp = crate::config_store::ConfigPaths::new(&root, Some(sp.clone()));
+            cp.system_config_path = root.join("absent-sys.json");
+            let l = crate::config_store::tests::test_loaded_with_waiver(u, sys_waived.clone(), Some(sp), BTreeMap::new())?;
+            Ok((ConfigStore::new(cp), l))
+        };
+        let (st_nm, l_nm) = mk_store_loaded(&prov_nomode)?;
+        let (st_ok, l_ok) = mk_store_loaded(&prov_ok)?;
+        let req_ping = SkillRequirement { mode: SkillInstallMode::Runtime, commands: vec!["ping".into()] };
+        let req_sys = SkillRequirement { mode: SkillInstallMode::Runtime, commands: vec!["sys".into()] };
+        fn mk_pin<'a>(p: Option<&'a VerifiedObjectProof>, src: &'a SourceId, oid: &'a str, repo: &'a Path) -> Pin<'a> {
+            Pin { proof: p, directory: "", source: src, commit: oid, object: oid, expected_tag: None, repo, raw: "" }
+        }
+        assert!(matches!(admit_runtime(Some(&st_nm), Some(&l_nm), &sk_spec, &req_ping, &mk_pin(Some(&css_proof), &sid_ss, &oid_ss, &css_cached), &mk_pin(Some(&css_proof), &sid_ss, &oid_ss, &css_cached)), Err(ProfileError::Shell(e)) if e.core_error() == CoreError::UnsupportedExecutableSkill));
+        admit_runtime(Some(&st_ok), Some(&l_ok), &sk_spec, &req_sys, &mk_pin(None, &sid_ss, &css_u_oid, &css_cached), &mk_pin(None, &sid_ss, &css_u_oid, &css_cached))?;
+        for (c_p, s_p, expect_ok) in [(None, None, false), (Some(&css_proof), None, false), (None, Some(&css_proof), false), (Some(&css_proof), Some(&css_proof), true)] {
+            let res = admit_runtime(Some(&st_ok), Some(&l_ok), &sk_spec, &req_ping, &mk_pin(s_p, &sid_ss, &oid_ss, &css_cached), &mk_pin(c_p, &sid_ss, &oid_ss, &css_cached));
+            if expect_ok { res?; } else { assert!(matches!(res, Err(ProfileError::Core(CoreError::SignerNotAuthorized))), "expected SignerNotAuthorized, got {res:?}"); }
+        }
+
+        let pgp_exec_home = root.join("h-pgp-exec");
+        let perm_store_cfg = root.join("exec-ss.json");
+        fs::write(&perm_store_cfg, serde_json::to_vec(&json!({
+            "schema_version": 12, "skills_root": "skills", "projects": {}, "security_posture": "hardened",
+            "allowed_sources": ["local.invalid"],
+            "providers": {"skill_runtime": {"executable": prov_ok.to_str().ok_or("u")?, "enabled": true}},
+            "environments": {"require_source_signers": true, "source_signers": {sid_ss.as_str(): [{"type":"ssh","key":pub1}]}}
+        }))?)?;
+        let mut ss_paths = crate::config_store::ConfigPaths::new(&root, Some(perm_store_cfg));
+        ss_paths.system_config_path = root.join("absent-sys.json");
+        let ss_store = ConfigStore::new(ss_paths);
+        let ss_loaded = ss_store.load_effective().map_err(shell)?;
+        let pm_pgp = ProfileManager::new(&pgp_exec_home).with_store(ss_store);
+        pm_pgp.install_profile_effective(InstallRequest {
+            name: "ss-live".into(), source: c_ss.clone(), source_id: sid_ss.as_str().into(),
+            ref_spec: oid_ss, directory: String::new(), enabled_mask: mask, config: ss_loaded.effective().clone(),
+        }, &ss_loaded)?;
+        let exec_in = SkillExecInput { profile: "ss-live".into(), skill: "runskill".into(), command: "ping".into(), ..Default::default() };
+        assert!(pm_pgp.prepare_skill_runtime_exec(&exec_in)?.verified());
+        let lock_p = pgp_exec_home.join("profiles/ss-live/lock.json");
+        let mut lock_obj = ContextLock::parse(&fs::read(&lock_p)?)?;
+        for m in &mut lock_obj.members { m.commit = css_pgp_oid.clone(); }
+        if let Some(entries) = &mut lock_obj.skill_integrity {
+            for e in entries {
+                if let Some(m) = e.get_mut("manifest").and_then(Value::as_object_mut) {
+                    m.insert("commit".into(), json!(css_pgp_oid));
+                }
+                let mh = format!("sha256:{}", sha256_hex(&json_ccj::canonical(e.get("manifest").ok_or("m")?)?));
+                e.as_object_mut().ok_or("e")?.insert("manifest_sha256".into(), json!(mh));
+            }
+        }
+        fs::write(&lock_p, lock_obj.canonical()?)?;
+        let meta_p = pgp_exec_home.join("profiles/ss-live/metadata.json");
+        let mut meta_doc: Value = serde_json::from_slice(&fs::read(&meta_p)?)?;
+        meta_doc.as_object_mut().ok_or("obj")?.insert("lock_sha256".into(), json!(lock_obj.hash()?));
+        if let Some(objs) = meta_doc.get_mut("objects").and_then(Value::as_object_mut) {
+            for k in ["context:css", "skill:runskill"] { objs.insert(k.into(), json!([css_pgp_oid, null])); }
+        }
+        fs::write(&meta_p, json_ccj::canonical(&meta_doc)?)?;
+        let _ = gitops::fetch_or_open_repo(&gitops::repo_cache_dir(&pgp_exec_home, &sid_ss), &c_ss, &sid_ss)?;
+        let pgp_err = pm_pgp.prepare_skill_runtime_exec(&exec_in).err();
+        assert!(matches!(pgp_err, Some(ProfileError::Wire(WireError::UnsupportedSignatureFormat))), "expected UnsupportedSignatureFormat, got {pgp_err:?}");
+
+        // P1-6 waived prepare_skill_runtime_exec_loaded: provider/mode precedence + all 4 (consumer, skill) proof combos + 2B waived PGP!
+        let w_home = root.join("h-waived-exec");
+        let ctx_sid = SourceId::parse("example.com/team/ctx")?;
+        let sk_sid2 = SourceId::parse("example.com/team/sk")?;
+        let seed_remote_mirror = |src_repo: &Path, sid: &SourceId, url: &str| -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let dest = gitops::repo_cache_dir(&w_home, sid);
+            fs::create_dir_all(dest.parent().ok_or("p")?)?;
+            let out = Command::new("git").args(["clone", "--quiet", "--mirror", "--no-local", "--no-hardlinks"]).arg(src_repo).arg(&dest)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output()?;
+            assert!(out.status.success());
+            run_git(&dest, &["config", "curator.sourceId", sid.as_str()])?;
+            run_git(&dest, &["config", "remote.origin.url", url])?;
+            Ok(dest)
+        };
+        let sk2_repo = root.join("sk2-src");
+        init_repo(&sk2_repo)?;
+        fs::create_dir_all(sk2_repo.join("bin"))?;
+        fs::write(sk2_repo.join("SKILL.md"), "---\nname: runskill\ndescription: Test\n---\n# Run\n")?;
+        fs::write(sk2_repo.join("agent-skill.json"), serde_json::to_vec(&json!({"schema_version":8,"name":"runskill","capabilities":{},"commands":{"ping":{"type":"script","unix_path":"bin/ping.sh","execution_policy":"script-worker-v1","interpreter":"sh-v1"}}}))?)?;
+        fs::write(sk2_repo.join("bin/ping.sh"), "#!/bin/sh\necho ok\n")?;
+        run_git(&sk2_repo, &["add", "."])?;
+        run_git(&sk2_repo, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k2.display()), "commit", "-S", "-m", "k2 skill"])?;
+        let sk2_oid = run_git(&sk2_repo, &["rev-parse", "HEAD"])?;
+        let sk2_u = run_git(&sk2_repo, &["commit-tree", "-m", "u", "HEAD^{tree}"])?;
+        let sk2_pgp = hash_obj(&sk2_repo, "commit", run_git(&sk2_repo, &["cat-file", "commit", &sk2_u])?.replacen("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n", 1).as_bytes())?;
+        run_git(&sk2_repo, &["update-ref", "refs/heads/pgp", &sk2_pgp])?;
+        let ctx2_repo = root.join("ctx2-src");
+        init_repo(&ctx2_repo)?;
+        fs::write(ctx2_repo.join("agent-context.json"), serde_json::to_vec(&json!({"schema_version":2,"name":"ctx2","version":"1.0.0","context":{"modules":[{"path":"C.md"}]},"requires":{"skills":{"runskill":{"git":"https://example.com/team/sk.git","revision":sk2_oid,"mode":"runtime","commands":["ping"]}}}}))?)?;
+        fs::write(ctx2_repo.join("context/C.md"), "Ctx2.\n")?;
+        run_git(&ctx2_repo, &["add", "."])?;
+        run_git(&ctx2_repo, &["-c", "gpg.format=ssh", "-c", &format!("user.signingkey={}", k1.display()), "commit", "-S", "-m", "k1 ctx"])?;
+        let ctx2_oid = run_git(&ctx2_repo, &["rev-parse", "HEAD"])?;
+        seed_remote_mirror(&ctx2_repo, &ctx_sid, "https://example.com/team/ctx.git")?;
+        let sk2_cache = seed_remote_mirror(&sk2_repo, &sk_sid2, "https://example.com/team/sk.git")?;
+        let sk2_files = skill_tree(&sk2_cache, &sk2_oid, "")?;
+        let (sk2_decl_v, _) = skill_declaration(&sk2_files, Some("runskill"))?;
+        let sk2_bytes: BTreeMap<String, Vec<u8>> = sk2_files.iter().map(|(k, v)| (k.clone(), v.bytes.clone())).collect();
+        let sk2_hash = curator_wire::json_ccj::tree_hash(&sk2_bytes, 2)?;
+        let decl_sha = format!("sha256:{}", sha256_hex(&json_ccj::canonical(&sk2_decl_v)?));
+        let mut file_entries = Vec::new();
+        for (p, f) in &sk2_files { file_entries.push(json!({"path":p,"size":f.bytes.len(),"executable":false,"sha256":format!("sha256:{}", sha256_hex(&f.bytes))})); }
+        let write_w_profile = |sk_commit: &str| -> Result<(), Box<dyn std::error::Error>> {
+            let im = json!({"schema":"curator.skill-integrity/1","name":"runskill","source":sk_sid2.as_str(),"commit":sk_commit,"state_sha256":"","directory":"","manifest_kind":"agent-skill","declaration_path":"agent-skill.json","declaration_sha256":decl_sha,"declaration":sk2_decl_v,"hash_version":2,"content_sha256":sk2_hash,"files":file_entries});
+            let im_sha = format!("sha256:{}", sha256_hex(&json_ccj::canonical(&im)?));
+            let lk = ContextLock::parse(&serde_json::to_vec(&json!({
+                "schema_version": 6, "hash_version": 2, "root": "ctx2", "precedence": {"winner":"higher-weight","placement":"winner-last"},
+                "codex_settings": {}, "codex_settings_contributions": [], "skill_integrity": [{"manifest": im, "manifest_sha256": im_sha}],
+                "members": [
+                    {"kind":"context","name":"ctx2","source":ctx_sid.as_str(),"commit":ctx2_oid,"directory":"","version":"1.0.0","required_by":[],"weight":0,"overlay":false},
+                    {"kind":"skill","name":"runskill","source":sk_sid2.as_str(),"commit":sk_commit,"directory":"","version":"1.0.0","required_by":["ctx2"],"weight":0,"overlay":false}
+                ]
+            }))?)?;
+            let pdir = w_home.join("profiles/wexec");
+            fs::create_dir_all(&pdir)?;
+            let lbytes = lk.canonical()?;
+            fs::write(pdir.join("lock.json"), &lbytes)?;
+            let pm_w = ProfileManager::new(&w_home);
+            let ctx_files: BTreeMap<String, Vec<u8>> = gitops::tree_files(&gitops::repo_cache_dir(&w_home, &ctx_sid), &ctx2_oid, "")?.into_iter().map(|(k, (b, _))| (k.as_str().to_owned(), b)).collect();
+            let c_store = pm_w.store(&ctx_files)?;
+            let s_store = pm_w.store(&sk2_bytes)?;
+            let md = Metadata {
+                name: "wexec".into(), source: "https://example.com/team/ctx.git".into(), source_id: ctx_sid.as_str().into(),
+                ref_spec: ctx2_oid.clone(), directory: String::new(), enabled_mask: mask, lock_sha256: lk.hash()?,
+                stores: BTreeMap::from([("context:ctx2".into(), c_store), ("skill:runskill".into(), s_store)]),
+                objects: BTreeMap::from([("context:ctx2".into(), (ctx2_oid.clone(), None)), ("skill:runskill".into(), (sk_commit.to_owned(), None))]),
+            };
+            fs::write(pdir.join("metadata.json"), json_ccj::canonical(&md)?)?;
+            Ok(())
+        };
+        write_w_profile(&sk2_oid)?;
+        let sys_w2 = json!({"schema_version":12,"security_posture":"hardened","allowed_sources":["example.com/team"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]});
+        let w_in = SkillExecInput { profile: "wexec".into(), skill: "runskill".into(), command: "ping".into(), ..Default::default() };
+        let run_w = |prov: Option<&Path>, c_sig: bool, s_sig: bool| -> Result<BoundSkillRuntimeRequest, ProfileError> {
+            let mut u = json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened"});
+            if let Some(p) = prov { u["providers"] = json!({"skill_runtime":{"executable":p.to_str().unwrap_or(""),"enabled":true}}); }
+            let mut ss = serde_json::Map::new();
+            if c_sig { ss.insert(ctx_sid.as_str().into(), json!([{"type":"ssh","key":pub1}])); }
+            if s_sig { ss.insert(sk_sid2.as_str().into(), json!([{"type":"ssh","key":pub2}])); }
+            if !ss.is_empty() { u["environments"] = json!({"source_signers": Value::Object(ss)}); }
+            let l = crate::config_store::tests::test_loaded_with_waiver(u, sys_w2.clone(), None, BTreeMap::new()).map_err(shell)?;
+            ProfileManager::new(&w_home).with_store(st_ok.clone()).prepare_skill_runtime_exec_loaded(&w_in, &l)
+        };
+        assert!(matches!(run_w(None, true, true).err(), Some(ProfileError::Core(CoreError::UnsupportedExecutableSkill))));
+        assert!(matches!(run_w(Some(&prov_nomode), true, true).err(), Some(ProfileError::Core(CoreError::UnsupportedExecutableSkill))));
+        for (cs, ss_b, ok_want) in [(false, false, false), (true, false, false), (false, true, false), (true, true, true)] {
+            let r = run_w(Some(&prov_ok), cs, ss_b);
+            if ok_want { assert!(r?.verified()); } else { assert!(matches!(r.err(), Some(ProfileError::Core(CoreError::SignerNotAuthorized))), "combo ({cs},{ss_b})"); }
+        }
+        write_w_profile(&sk2_pgp)?;
+        assert!(matches!(run_w(Some(&prov_ok), true, true).err(), Some(ProfileError::Wire(WireError::UnsupportedSignatureFormat))));
+        assert!(matches!(run_w(Some(&prov_ok), true, false).err(), Some(ProfileError::Core(CoreError::SignerNotAuthorized))));
+        // P1-B: structural/binding diagnostics (TagCommitBindingMismatch) survive preparation without collapsing into SignerNotAuthorized!
+        let wrong_tag_raw = format!("object {sk2_oid}\ntype commit\ntag v-wrong\ntagger Test <test@example.invalid> 1700000000 +0000\n\nmsg\n");
+        let wrong_tag_oid = hash_obj(&sk2_cache, "tag", wrong_tag_raw.as_bytes())?;
+        let wmeta_p = w_home.join("profiles/wexec/metadata.json");
+        let mut wmeta: Value = serde_json::from_slice(&fs::read(&wmeta_p)?)?;
+        wmeta["objects"]["skill:runskill"] = json!([wrong_tag_oid, "v-wrong"]);
+        fs::write(&wmeta_p, json_ccj::canonical(&wmeta)?)?;
+        let tag_err = run_w(Some(&prov_ok), true, true).err();
+        assert!(matches!(tag_err, Some(ProfileError::Core(CoreError::TagCommitBindingMismatch))), "got {tag_err:?}");
         Ok(())
     }
 }

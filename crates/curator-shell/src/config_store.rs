@@ -20,13 +20,7 @@ use curator_wire::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs::OpenOptions,
-    io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, io::Read, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
 
 mod catalog;
 pub use catalog::ModelEdit;
@@ -121,20 +115,87 @@ impl ConfigPaths {
 pub struct ConfigStore {
     pub paths: ConfigPaths,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemSignersWaiver(bool);
+impl SystemSignersWaiver {
+    pub(crate) const fn inactive() -> Self { Self(false) }
+    pub const fn is_active(self) -> bool { self.0 }
+}
+fn mint_system_signers_waiver(selected_path: &Path, decision: SystemPolicyDecision, raw: &Value, locks: &[String]) -> SystemSignersWaiver {
+    let raw_locks = system_locks_from(raw);
+    let has_lock = |k: &str| raw_locks.iter().any(|l| l == k) && locks.iter().any(|l| l == k);
+    let valid_sources = raw.get("allowed_sources").and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty() && a.iter().all(|v| v.as_str().is_some_and(curator_wire::ident::is_valid_source_prefix)));
+    SystemSignersWaiver(decision == SystemPolicyDecision::Trusted && selected_path == Path::new(SYSTEM_CONFIG_PATH)
+        && raw.get("schema_version").and_then(Value::as_u64).is_some_and(|v| v >= 2)
+        && raw.pointer("/environments/require_source_signers") == Some(&Value::Bool(false))
+        && has_lock("environments.require_source_signers") && valid_sources && has_lock("allowed_sources"))
+}
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
-    pub user_raw: Value,
-    pub effective: MachineConfig,
-    pub system_locks: Vec<String>,
-    /// Includes absent discovery candidates and the destination, not only the selected source.
-    pub preimage_sha256: BTreeMap<PathBuf, Option<String>>,
-    pub source_path: Option<PathBuf>,
-    system_raw: Value,
-    pub system_config_path: PathBuf,
+    user_raw: Value, effective: MachineConfig, system_locks: Vec<String>,
+    preimage_sha256: BTreeMap<PathBuf, Option<String>>, source_path: Option<PathBuf>,
+    system_raw: Value, system_config_path: PathBuf, system_signers_waiver: SystemSignersWaiver,
+    fixed_system_paths: Vec<PathBuf>, env_system_override: Option<PathBuf>,
+    system_preimages: BTreeMap<PathBuf, Option<String>>, user_paths: Option<ConfigPaths>,
+    #[cfg(test)] synthetic_waiver: bool,
 }
 impl LoadedConfig {
-    pub fn posture(&self) -> Posture {
-        posture(self.effective.raw())
+    pub fn user_raw(&self) -> &Value { &self.user_raw }
+    pub fn effective(&self) -> &MachineConfig { &self.effective }
+    pub fn system_locks(&self) -> &[String] { &self.system_locks }
+    pub fn preimage_sha256(&self) -> &BTreeMap<PathBuf, Option<String>> { &self.preimage_sha256 }
+    pub fn source_path(&self) -> Option<&Path> { self.source_path.as_deref() }
+    pub fn system_config_path(&self) -> &Path { &self.system_config_path }
+    pub const fn system_signers_waiver(&self) -> SystemSignersWaiver { self.system_signers_waiver }
+    pub fn posture(&self) -> Posture { posture(self.effective.raw()) }
+}
+#[derive(Debug, Clone)]
+pub struct EffectiveProfileConfig {
+    config: MachineConfig, waiver: SystemSignersWaiver, user_raw: Option<Value>,
+    fixed_system_paths: Vec<PathBuf>, env_override: Option<PathBuf>,
+    preimages: BTreeMap<PathBuf, Option<String>>, config_paths: Option<ConfigPaths>,
+    #[cfg(test)] synthetic_waiver: bool,
+}
+impl EffectiveProfileConfig {
+    pub fn from_loaded(l: &LoadedConfig) -> Self {
+        let preimages = if l.user_paths.is_some() { l.preimage_sha256.clone() } else { l.system_preimages.clone() };
+        Self { config: l.effective.clone(), waiver: l.system_signers_waiver, user_raw: Some(l.user_raw.clone()),
+            fixed_system_paths: l.fixed_system_paths.clone(), env_override: l.env_system_override.clone(),
+            preimages, config_paths: l.user_paths.clone(), #[cfg(test)] synthetic_waiver: l.synthetic_waiver }
+    }
+    pub(crate) fn load_default(user: &MachineConfig) -> Result<Self> {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_default();
+        let paths = ConfigPaths::new(home, None);
+        let (fixed, env_ov) = (paths.fixed_system_paths(), paths.env_system_override());
+        let sys = load_system_policy(user.raw(), &fixed, env_ov.clone())?;
+        let config = merged_with_waiver(user.raw(), &sys.raw, &sys.locks, sys.waiver)?;
+        Ok(Self { config, waiver: sys.waiver, user_raw: Some(user.raw().clone()), fixed_system_paths: fixed, env_override: env_ov, preimages: sys.preimages, config_paths: None, #[cfg(test)] synthetic_waiver: false })
+    }
+    pub(crate) fn unwaived(config: MachineConfig) -> Self {
+        Self { config, waiver: SystemSignersWaiver::inactive(), user_raw: None, fixed_system_paths: Vec::new(), env_override: None, preimages: BTreeMap::new(), config_paths: None, #[cfg(test)] synthetic_waiver: false }
+    }
+    pub fn config(&self) -> &MachineConfig { &self.config }
+    pub const fn waiver(&self) -> SystemSignersWaiver { self.waiver }
+    pub(crate) fn verify_fresh(&self) -> Result<()> {
+        #[cfg(test)] if self.synthetic_waiver { return Ok(()); }
+        let Some(user_raw) = &self.user_raw else { return Ok(()); };
+        for (path, expected) in &self.preimages {
+            let current = match fs_safe::sha256_file_observation(path) {
+                Observation::Present(d) => Some(d), Observation::Absent => None, Observation::Unavailable(_) => return Err(CoreError::ConfigPreimageChanged.into()),
+            };
+            if &current != expected { return Err(CoreError::ConfigPreimageChanged.into()); }
+        }
+        if let Some(paths) = &self.config_paths {
+            let reloaded = ConfigStore::new(paths.clone()).load_effective().map_err(|_| CoreError::ConfigPreimageChanged)?;
+            if reloaded.preimage_sha256 != self.preimages || reloaded.system_signers_waiver != self.waiver {
+                return Err(CoreError::ConfigPreimageChanged.into());
+            }
+        } else {
+            let reloaded = load_system_policy(user_raw, &self.fixed_system_paths, self.env_override.clone()).map_err(|_| CoreError::ConfigPreimageChanged)?;
+            if reloaded.preimages != self.preimages || reloaded.waiver != self.waiver { return Err(CoreError::ConfigPreimageChanged.into()); }
+        }
+        Ok(())
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -275,6 +336,9 @@ fn check_seat_services_exclusivity(raw: &Value) -> Result<()> {
 }
 /// Combine validated config layers for an effective view. Does not authorize system files.
 pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineConfig> {
+    merged_with_waiver(user, system, locks, SystemSignersWaiver::inactive())
+}
+pub(crate) fn merged_with_waiver(user: &Value, system: &Value, locks: &[String], waiver: SystemSignersWaiver) -> Result<MachineConfig> {
     let present = system.get("schema_version").is_some();
     let effective_posture = policy::effective_posture(
         posture(user),
@@ -283,12 +347,14 @@ pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineC
         posture(system),
         locks.iter().any(|s| s == "security_posture"),
     );
-    let user_signers = user.pointer("/environments/require_source_signers");
-    policy::evaluate_require_signers(
-        effective_posture,
-        user_signers.is_some(),
-        user_signers.and_then(Value::as_bool).unwrap_or(false),
-    )?;
+    if !waiver.is_active() {
+        let us = user.pointer("/environments/require_source_signers");
+        policy::evaluate_require_signers(effective_posture, us.is_some(), us.and_then(Value::as_bool).unwrap_or(false), false)?;
+        if present {
+            let ss = system.pointer("/environments/require_source_signers");
+            policy::evaluate_require_signers(effective_posture, ss.is_some(), ss.and_then(Value::as_bool).unwrap_or(false), false)?;
+        }
+    }
     let mut raw = system.clone();
     if let Some(obj) = raw.as_object_mut() {
         obj.remove("locked");
@@ -319,6 +385,7 @@ pub fn merged(user: &Value, system: &Value, locks: &[String]) -> Result<MachineC
             effective_posture,
             explicit.is_some(),
             explicit.and_then(Value::as_bool).unwrap_or(false),
+            waiver.is_active(),
         )?;
         put(&mut raw, &segments(&["environments", "require_source_signers"]), Some(json!(required)))?;
     }
@@ -344,6 +411,7 @@ pub(crate) struct LoadedSystemPolicy {
     pub locks: Vec<String>,
     pub selected_path: PathBuf,
     pub preimages: BTreeMap<PathBuf, Option<String>>,
+    pub waiver: SystemSignersWaiver,
 }
 
 fn system_locks_from(raw: &Value) -> Vec<String> {
@@ -353,33 +421,18 @@ fn system_locks_from(raw: &Value) -> Vec<String> {
 
 fn read_trusted_system_file(path: &Path) -> Result<(Option<(Value, String)>, SystemPolicyDecision)> {
     path_text(path)?;
-    match OpenOptions::new().read(true)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits()).open(path) {
-        Err(e) if e.raw_os_error() == Some(nix::libc::ENOENT) => {
-            let decision = policy::system_policy_gate(ObservationKind::Absent, false, false)?;
-            Ok((None, decision))
-        }
-        Err(_) => {
-            policy::system_policy_gate(ObservationKind::Unavailable, false, false)?;
-            Err(CoreError::PolicyPathUntrusted.into())
-        }
-        Ok(file) => {
+    match crate::services::open_root_policy_file(path) {
+        Ok(None) => Ok((None, policy::system_policy_gate(ObservationKind::Absent, false, false)?)),
+        Err(_) => { policy::system_policy_gate(ObservationKind::Unavailable, false, false)?; Err(CoreError::PolicyPathUntrusted.into()) }
+        Ok(Some(file)) => {
             let meta = file.metadata().map_err(|_| CoreError::PolicyPathUntrusted)?;
-            let obs = if meta.is_file() {
-                ObservationKind::Present
-            } else {
-                ObservationKind::Unavailable
-            };
-            let decision =
-                policy::system_policy_gate(obs, meta.uid() == 0, meta.mode() & 0o022 != 0)?;
+            let obs = if meta.is_file() { ObservationKind::Present } else { ObservationKind::Unavailable };
+            let decision = policy::system_policy_gate(obs, meta.uid() == 0, meta.mode() & 0o022 != 0)?;
             match decision {
                 SystemPolicyDecision::Trusted => {
                     let mut bytes = Vec::new();
-                    file.take(MAX_SYSTEM_POLICY_BYTES + 1).read_to_end(&mut bytes)
-                        .map_err(|_| CoreError::PolicyPathUntrusted)?;
-                    if bytes.len() as u64 > MAX_SYSTEM_POLICY_BYTES {
-                        return Err(CoreError::PolicyPathUntrusted.into());
-                    }
+                    file.take(MAX_SYSTEM_POLICY_BYTES + 1).read_to_end(&mut bytes).map_err(|_| CoreError::PolicyPathUntrusted)?;
+                    if bytes.len() as u64 > MAX_SYSTEM_POLICY_BYTES { return Err(CoreError::PolicyPathUntrusted.into()); }
                     let raw = SystemConfig::parse(&bytes)?.raw().clone();
                     knob::validate_system_schema(schema(&raw)?)?;
                     Ok((Some((raw, json_ccj::sha256_hex(&bytes))), decision))
@@ -415,12 +468,14 @@ where
     let mut preimages = BTreeMap::new();
     let mut system_raw = json!({});
     let mut selected_path = fixed_paths.first().cloned().unwrap_or_else(|| PathBuf::from(SYSTEM_CONFIG_PATH));
+    let mut selected_decision = SystemPolicyDecision::Absent;
     for path in fixed_paths {
         let (loaded, decision) = read_policy(path)?;
         match (decision, loaded) {
             (SystemPolicyDecision::Trusted, Some((raw, digest))) => {
                 preimages.insert(path.clone(), Some(digest));
                 selected_path = path.clone();
+                selected_decision = decision;
                 system_raw = raw;
                 break;
             }
@@ -460,24 +515,15 @@ where
                     locks = system_locks_from(&raw);
                     system_raw = raw;
                     selected_path = override_path.clone();
+                    selected_decision = decision;
                 }
                 preimages.insert(override_path, Some(digest));
             }
             _ => return Err(CoreError::PolicyPathUntrusted.into()),
         }
     }
-    Ok(LoadedSystemPolicy {
-        raw: system_raw,
-        locks,
-        selected_path,
-        preimages,
-    })
-}
-
-pub(crate) fn load_default_system_policy(user_raw: &Value) -> Result<LoadedSystemPolicy> {
-    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_default();
-    let paths = ConfigPaths::new(home, None);
-    load_system_policy(user_raw, &paths.fixed_system_paths(), paths.env_system_override())
+    let waiver = mint_system_signers_waiver(&selected_path, selected_decision, &system_raw, &locks);
+    Ok(LoadedSystemPolicy { raw: system_raw, locks, selected_path, preimages, waiver })
 }
 
 impl ConfigStore {
@@ -510,25 +556,17 @@ impl ConfigStore {
                 break;
             }
         }
-        let sys = load_system_policy(
-            &user_raw,
-            &self.paths.fixed_system_paths(),
-            self.paths.env_system_override(),
-        )?;
+        let (fixed_system_paths, env_system_override) = (self.paths.fixed_system_paths(), self.paths.env_system_override());
+        let sys = load_system_policy(&user_raw, &fixed_system_paths, env_system_override.clone())?;
+        let system_preimages = sys.preimages.clone();
         preimages.extend(sys.preimages);
-        let effective = merged(&user_raw, &sys.raw, &sys.locks)?;
+        let effective = merged_with_waiver(&user_raw, &sys.raw, &sys.locks, sys.waiver)?;
         Ok(LoadedConfig {
-            user_raw,
-            effective,
-            system_locks: sys.locks,
-            preimage_sha256: preimages,
-            source_path,
-            system_raw: sys.raw,
-            system_config_path: sys.selected_path,
+            user_raw, effective, system_locks: sys.locks, preimage_sha256: preimages, source_path,
+            system_raw: sys.raw, system_config_path: sys.selected_path, system_signers_waiver: sys.waiver,
+            fixed_system_paths, env_system_override, system_preimages, user_paths: Some(self.paths.clone()),
+            #[cfg(test)] synthetic_waiver: false,
         })
-    }
-    pub fn verify_loaded_preimages(&self, loaded: &LoadedConfig) -> Result<()> {
-        self.verify_preimages(loaded)
     }
     pub fn verify_preimages(&self, loaded: &LoadedConfig) -> Result<()> {
         for (path, expected) in &loaded.preimage_sha256 {
@@ -542,8 +580,8 @@ impl ConfigStore {
             }
         }
         // Content alone cannot detect a chmod/chown which invalidated system trust.
-        if self.load_effective().map_err(|_| CoreError::ConfigPreimageChanged)?.preimage_sha256
-            != loaded.preimage_sha256 {
+        let reloaded = self.load_effective().map_err(|_| CoreError::ConfigPreimageChanged)?;
+        if reloaded.preimage_sha256 != loaded.preimage_sha256 || reloaded.system_signers_waiver != loaded.system_signers_waiver {
             return Err(CoreError::ConfigPreimageChanged.into());
         }
         Ok(())
@@ -566,7 +604,7 @@ impl ConfigStore {
             }
             let user_raw = candidate(&state, op.clone(), dry_run)?;
             MachineConfig::parse(&json_ccj::canonical(&user_raw)?)?;
-            let effective = merged(&user_raw, &state.system_raw, &state.system_locks)?;
+            let effective = merged_with_waiver(&user_raw, &state.system_raw, &state.system_locks, state.system_signers_waiver)?;
             let unbind = match op {
                 ConfigOp::UnbindService { seat, service } => Some((seat, service.as_ref())),
                 ConfigOp::UnsetEnv(KnobAddress::SeatServices { seat }) => Some((seat, None)),
@@ -1099,7 +1137,7 @@ fn edit_top(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     fn fixture(raw: Value, legacy: &str) -> Result<(tempfile::TempDir, ConfigStore)> {
@@ -1177,6 +1215,12 @@ mod tests {
             preimage_sha256: BTreeMap::new(),
             source_path: None,
             system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(),
+            fixed_system_paths: Vec::new(),
+            env_system_override: None,
+            system_preimages: BTreeMap::new(),
+            user_paths: None,
+            synthetic_waiver: false,
         };
         for op in [
             ConfigOp::SetRuntime {
@@ -1443,6 +1487,12 @@ mod tests {
             source_path: None,
             system_raw: system.clone(),
             system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(),
+            fixed_system_paths: Vec::new(),
+            env_system_override: None,
+            system_preimages: BTreeMap::new(),
+            user_paths: None,
+            synthetic_waiver: false,
         };
         for dry in [true, false] {
             assert!(matches!(
@@ -1510,6 +1560,12 @@ mod tests {
             preimage_sha256: BTreeMap::new(),
             source_path: None,
             system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(),
+            fixed_system_paths: Vec::new(),
+            env_system_override: None,
+            system_preimages: BTreeMap::new(),
+            user_paths: None,
+            synthetic_waiver: false,
         };
         for address in [
             KnobAddress::OverlaysAllowed,
@@ -1683,6 +1739,7 @@ mod tests {
         let loaded = LoadedConfig {
             user_raw: user, effective, system_locks: vec![], preimage_sha256: BTreeMap::new(),
             source_path: Some(PathBuf::from("/tmp/u.json")), system_raw: sys.clone(), system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(), fixed_system_paths: Vec::new(), env_system_override: None, system_preimages: BTreeMap::new(), user_paths: None, synthetic_waiver: false,
         };
         for op in [
             ConfigOp::UnbindService { seat: SeatName::parse("seat-a")?, service: Some(ServiceName::parse("llm")?) },
@@ -1702,12 +1759,140 @@ mod tests {
         let loaded2 = LoadedConfig {
             user_raw: user_other, effective: eff2, system_locks: vec![], preimage_sha256: BTreeMap::new(),
             source_path: Some(PathBuf::from("/tmp/u.json")), system_raw: sys, system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(), fixed_system_paths: Vec::new(), env_system_override: None, system_preimages: BTreeMap::new(), user_paths: None, synthetic_waiver: false,
         };
         let err = ConfigStore::evaluate_chain(
             &loaded2, Path::new("/tmp/u.json"),
             &[(ConfigOp::UnbindService { seat: SeatName::parse("seat-a")?, service: Some(ServiceName::parse("cache")?) }, true, true)], true,
         ).expect_err("named unbind must refuse when a different system binding would resurrect");
         assert_eq!(err.code(), "evidence_unavailable");
+        Ok(())
+    }
+
+    pub(crate) fn test_loaded_with_waiver(
+        user_raw: Value, system_raw: Value, source_path: Option<PathBuf>, preimages: BTreeMap<PathBuf, Option<String>>,
+    ) -> Result<LoadedConfig> {
+        let locks = system_locks_from(&system_raw);
+        let waiver = mint_system_signers_waiver(Path::new(SYSTEM_CONFIG_PATH), SystemPolicyDecision::Trusted, &system_raw, &locks);
+        let effective = merged_with_waiver(&user_raw, &system_raw, &locks, waiver)?;
+        Ok(LoadedConfig {
+            user_raw, effective, system_locks: locks, preimage_sha256: preimages, source_path, system_raw,
+            system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH), system_signers_waiver: waiver,
+            fixed_system_paths: Vec::new(), env_system_override: None, system_preimages: BTreeMap::new(), user_paths: None, synthetic_waiver: true,
+        })
+    }
+
+    #[test]
+    fn dir241_waiver_minting_1a_precedence_and_b10_controls() -> Result<()> {
+        let user_hard = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{},"security_posture":"hardened"});
+        let valid_sys = json!({
+            "schema_version": 12, "security_posture": "hardened",
+            "allowed_sources": ["example.com/team", "local.invalid"],
+            "environments": {"require_source_signers": false},
+            "locked": ["environments.require_source_signers", "allowed_sources"]
+        });
+        let canonical = vec![PathBuf::from(SYSTEM_CONFIG_PATH)];
+        let loaded_sys = load_system_policy_with_reader(&user_hard, &canonical, None, false, |_| {
+            Ok((Some((valid_sys.clone(), "a".repeat(64))), SystemPolicyDecision::Trusted))
+        })?;
+        assert!(loaded_sys.waiver.is_active());
+        // Overrides user require_source_signers:true on read, yields false under Hardened.
+        let mut user_true = user_hard.clone();
+        put(&mut user_true, &segments(&["environments", "require_source_signers"]), Some(json!(true)))?;
+        let eff = merged_with_waiver(&user_true, &loaded_sys.raw, &loaded_sys.locks, loaded_sys.waiver)?;
+        assert_eq!(eff.raw().get("security_posture"), Some(&json!("hardened")));
+        assert_eq!(eff.raw().pointer("/environments/require_source_signers"), Some(&json!(false)));
+        // Pure `merged` NEVER mints waiver authority!
+        assert!(matches!(merged(&user_true, &valid_sys, &loaded_sys.locks), Err(crate::ShellError::Core(CoreError::HardenedFloorViolation))));
+        // Non-canonical / legacy paths NEVER mint waiver.
+        for bad_path in ["/etc/haligward/config.json", "/etc/archon/config.json", "/tmp/fake-sys.json"] {
+            let s = load_system_policy_with_reader(&user_hard, &[PathBuf::from(bad_path)], None, false, |_| {
+                Ok((Some((valid_sys.clone(), "b".repeat(64))), SystemPolicyDecision::Trusted))
+            })?;
+            assert!(!s.waiver.is_active(), "{bad_path} must never mint waiver");
+            assert!(matches!(merged_with_waiver(&user_true, &s.raw, &s.locks, s.waiver), Err(crate::ShellError::Core(CoreError::HardenedFloorViolation))));
+        }
+        // 1A + P1-2: missing/empty/unlocked/unusable allowed_sources or unlocked require_source_signers refuse HardenedFloorViolation.
+        for bad_sys in [
+            json!({"schema_version":12,"allowed_sources":["example.com/team"],"environments":{"require_source_signers":false},"locked":["allowed_sources"]}),
+            json!({"schema_version":12,"environments":{"require_source_signers":false},"locked":["environments.require_source_signers"]}),
+            json!({"schema_version":12,"allowed_sources":[],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}),
+            json!({"schema_version":12,"allowed_sources":["example.com/team"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers"]}),
+            json!({"schema_version":12,"allowed_sources":[" "],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}),
+            json!({"schema_version":12,"allowed_sources":["/"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}),
+            json!({"schema_version":12,"allowed_sources":["GitHub.com/org"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}),
+            json!({"schema_version":12,"allowed_sources":["https://github.com/org"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}),
+            json!({"schema_version":12,"allowed_sources":["example.com/team"," "],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}),
+        ] {
+            let s = load_system_policy_with_reader(&user_hard, &canonical, None, false, |_| {
+                Ok((Some((bad_sys.clone(), "c".repeat(64))), SystemPolicyDecision::Trusted))
+            })?;
+            assert!(!s.waiver.is_active(), "must not mint waiver: {bad_sys}");
+            assert!(matches!(merged_with_waiver(&user_true, &s.raw, &s.locks, s.waiver), Err(crate::ShellError::Core(CoreError::HardenedFloorViolation))), "{bad_sys}");
+        }
+        // Non-waived pre-overlay HardenedFloorViolation when root locks require_source_signers:true or security_posture:hardened.
+        let mut user_false = user_hard.clone();
+        put(&mut user_false, &segments(&["environments", "require_source_signers"]), Some(json!(false)))?;
+        for sys_lock in [
+            json!({"schema_version":12,"environments":{"require_source_signers":true},"locked":["environments.require_source_signers"]}),
+            json!({"schema_version":12,"security_posture":"hardened","locked":["security_posture"]}),
+        ] {
+            let locks = system_locks_from(&sys_lock);
+            assert!(matches!(merged(&user_false, &sys_lock, &locks), Err(crate::ShellError::Core(CoreError::HardenedFloorViolation))));
+        }
+        // P2-1: Configurator refusal precedence (unconfirmed -> ConfirmationRequired, SetTop env key -> UnknownKnob, locked -> LockedBySystem; unlocked edit succeeds).
+        let loaded_waived = test_loaded_with_waiver(user_hard.clone(), valid_sys, Some(PathBuf::from("/tmp/u.json")), BTreeMap::new())?;
+        assert!(loaded_waived.system_signers_waiver().is_active());
+        for dry in [true, false] {
+            assert!(matches!(ConfigStore::evaluate_chain(&loaded_waived, Path::new("/tmp/u.json"), &[(ConfigOp::UnsetEnv(KnobAddress::RequireSourceSigners), dry, false)], dry), Err(crate::ShellError::ConfirmationRequired)));
+            assert!(matches!(ConfigStore::evaluate_chain(&loaded_waived, Path::new("/tmp/u.json"), &[(ConfigOp::UnsetTop("allowed_sources".into()), dry, false)], dry), Err(crate::ShellError::ConfirmationRequired)));
+            assert!(matches!(ConfigStore::evaluate_chain(&loaded_waived, Path::new("/tmp/u.json"), &[(ConfigOp::SetTop("environments.require_source_signers".into(), json!(true)), dry, true)], dry), Err(crate::ShellError::Wire(WireError::UnknownKnob))));
+            for op in [
+                ConfigOp::SetEnv(KnobAddress::RequireSourceSigners, KnobValue::Boolean(true)),
+                ConfigOp::UnsetEnv(KnobAddress::RequireSourceSigners),
+                ConfigOp::SetEnv(KnobAddress::AllowedSources, KnobValue::Strings(vec!["other.invalid".into()])),
+                ConfigOp::SetTop("allowed_sources".into(), json!(["other.invalid"])),
+                ConfigOp::UnsetTop("allowed_sources".into()),
+            ] {
+                assert!(matches!(ConfigStore::evaluate_chain(&loaded_waived, Path::new("/tmp/u.json"), &[(op, dry, true)], dry), Err(crate::ShellError::Core(CoreError::LockedBySystem))));
+            }
+            // Unlocked edit under active waiver succeeds cleanly!
+            let out = ConfigStore::evaluate_chain(&loaded_waived, Path::new("/tmp/u.json"), &[(ConfigOp::UseProfile("starter".into()), dry, true)], dry)?;
+            assert_eq!(out[0].effective.raw().pointer("/environments/require_source_signers"), Some(&json!(false)));
+            assert_eq!(out[0].effective.raw().pointer("/environments/current_profile"), Some(&json!("starter")));
+        }
+        // B10 real OS filesystem descriptor-walk controls + P2-1 canonical prefix length boundaries (MAX_CANONICAL_ID_LEN = 4096).
+        let (h4094, h4095, h4096) = ("a".repeat(4094), "a".repeat(4095), "a".repeat(4096));
+        let hp4096 = format!("{}/x", "a".repeat(4094));
+        let hp4097 = format!("{}/x", "a".repeat(4095));
+        assert!(curator_wire::ident::is_valid_source_prefix(&h4094) && curator_wire::ident::is_valid_source_prefix(&hp4096));
+        assert!(!curator_wire::ident::is_valid_source_prefix(&h4095) && !curator_wire::ident::is_valid_source_prefix(&h4096) && !curator_wire::ident::is_valid_source_prefix(&hp4097));
+        assert!(crate::services::open_root_policy_file(Path::new("/etc/hosts"))?.is_some(), "real root-owned /etc/hosts must pass B10 descriptor-walk");
+        assert!(crate::services::open_root_policy_file(Path::new("/etc/curator-dir241-absent/config.json"))?.is_none());
+        let tmp = tempfile::tempdir()?;
+        let non_root = tmp.path().join("sys.json");
+        fs::write(&non_root, b"{\"schema_version\":12}")?;
+        assert!(matches!(read_trusted_system_file(&non_root), Err(crate::ShellError::Core(CoreError::PolicyPathUntrusted))));
+        let sym = tmp.path().join("dangling.json");
+        std::os::unix::fs::symlink(tmp.path().join("missing"), &sym)?;
+        assert!(matches!(read_trusted_system_file(&sym), Err(crate::ShellError::Core(CoreError::PolicyPathUntrusted))));
+        // P2-3: real-file SystemConfig::parse + mint_system_signers_waiver + non-synthetic EffectiveProfileConfig::verify_fresh() detecting on-disk drift!
+        let real_sys_file = tmp.path().join("sys-waiver.json");
+        let real_sys_bytes = json_ccj::canonical(&json!({"schema_version":12,"security_posture":"hardened","allowed_sources":["example.com/team"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}))?;
+        fs::write(&real_sys_file, &real_sys_bytes)?;
+        let parsed_sys = SystemConfig::parse(&real_sys_bytes)?.raw().clone();
+        let disk_sha = json_ccj::sha256_hex(&real_sys_bytes);
+        let real_loaded_sys = load_system_policy_with_reader(&user_hard, &canonical, None, false, |_| {
+            Ok((Some((parsed_sys.clone(), disk_sha.clone())), SystemPolicyDecision::Trusted))
+        })?;
+        assert!(real_loaded_sys.waiver.is_active());
+        let epc = EffectiveProfileConfig {
+            config: merged_with_waiver(&user_hard, &real_loaded_sys.raw, &real_loaded_sys.locks, real_loaded_sys.waiver)?,
+            waiver: real_loaded_sys.waiver, user_raw: Some(user_hard.clone()), fixed_system_paths: vec![real_sys_file.clone()],
+            env_override: None, preimages: BTreeMap::from([(real_sys_file.clone(), Some(disk_sha))]), config_paths: None, synthetic_waiver: false,
+        };
+        fs::write(&real_sys_file, b"{}")?;
+        assert!(matches!(epc.verify_fresh(), Err(crate::ShellError::Core(CoreError::ConfigPreimageChanged))));
         Ok(())
     }
 }

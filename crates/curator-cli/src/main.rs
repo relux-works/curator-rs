@@ -9,13 +9,13 @@ use curator_shell::{
     Result, ShellError,
     agentapi::{AgentApi, ApiOptions, error_value},
     attachments::{AttachmentContext, append_startup_log, check_registered_attachments, empty_snapshot, remove_owned_seat_file, render_degraded_banner, run_seat_attachments, run_seat_attachments_with_loaded},
-    config_store::{ConfigPaths, ConfigStore},
+    config_store::{ConfigPaths, ConfigStore, EffectiveProfileConfig},
     fs_safe::{Observation, atomic_write_file, read_state_observation, restore_file_if_absent},
     gitops::RANGE_PREFIX,
     homes::{CATALOG, HomeMaterializeReport, WorkspaceTrustReport, canonicalize_trusted_workspace, check_workspace_trust_plan, harness_env_spec, harness_launch_env, inspect_managed_homes, pre_trust_workspace_with_policy, seat_antigravity_home, sync_antigravity_seat_home},
     launch::{SeatStore, build_launch_compile_request, render_drift_report, render_runtime_guide},
     mcp_native::McpBatchReport,
-    profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity, validate_codex_vendor_skills_dir},
+    profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source_effective, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity, validate_codex_vendor_skills_dir},
     providers::ProviderRunner,
     services::{LifecycleLock, authenticate_service_registry},
 };
@@ -473,7 +473,7 @@ impl Cli {
         loaded: &curator_shell::config_store::LoadedConfig,
     ) -> Result<Option<String>> {
         let selected =
-            explicit.or_else(|| text(loaded.effective.raw(), "/environments/current_profile"));
+            explicit.or_else(|| text(loaded.effective().raw(), "/environments/current_profile"));
         match selected {
             Some(name) => {
                 ProfileId::parse(name)?;
@@ -500,7 +500,7 @@ impl Cli {
         }).fold(0, |mask, h| mask | harness_bit(h))
     }
     fn mask(&self) -> Result<u32> {
-        Ok(Self::mask_from(&self.api.store.load_effective()?.effective))
+        Ok(Self::mask_from(self.api.store.load_effective()?.effective()))
     }
     fn require_harness(&self, h: Harness) -> Result<()> {
         harness_effect_allowed(parse_harness_mask(self.mask()?)?, h).map_err(Into::into)
@@ -538,7 +538,7 @@ impl Cli {
         if command == "runtime" && action == "guide" {
             Args::parse(tail, "", "", "")?;
             return Ok(json!(render_runtime_guide(
-                &self.api.store.load_effective()?.effective
+                self.api.store.load_effective()?.effective()
             )));
         }
         let runtime = command == "runtime";
@@ -612,7 +612,7 @@ impl Cli {
                     return invalid_detail("invalid attachment slot name");
                 }
                 let loaded = self.api.store.load_effective()?;
-                let value = loaded.effective.raw().get("attachments").and_then(|m| m.get(slot)).cloned();
+                let value = loaded.effective().raw().get("attachments").and_then(|m| m.get(slot)).cloned();
                 Ok(match value {
                     Some(entry) => json!({"slot": slot, "observation": "present", "value": entry}),
                     None => json!({"slot": slot, "observation": "absent", "value": null}),
@@ -841,7 +841,7 @@ impl Cli {
         profile: &str,
         loaded: &curator_shell::config_store::LoadedConfig,
     ) -> Result<Vec<String>> {
-        let mask = parse_harness_mask(Self::mask_from(&loaded.effective))?;
+        let mask = parse_harness_mask(Self::mask_from(loaded.effective()))?;
         match harness_effect_allowed(mask, Harness::Antigravity) {
             Ok(()) => {}
             Err(CoreError::HarnessDisabled) => return Ok(Vec::new()),
@@ -901,10 +901,10 @@ impl Cli {
         let args = Args::parse(tail, "", flags, switches)?;
         if action == "resolve" {
             let loaded = self.api.store.load_effective()?;
-            let mask = parse_harness_mask(Self::mask_from(&loaded.effective))?;
+            let mask = parse_harness_mask(Self::mask_from(loaded.effective()))?;
             let harness = match args.get("harness") {
                 Some(h) => Harness::parse(h)?,
-                None => loaded.effective.raw().get("default_agents").and_then(Value::as_array).into_iter()
+                None => loaded.effective().raw().get("default_agents").and_then(Value::as_array).into_iter()
                     .flatten().filter_map(Value::as_str).filter_map(|name| Harness::parse(name).ok())
                     .chain(CATALOG).find(|h| harness_effect_allowed(mask, *h).is_ok())
                     .ok_or(CoreError::HarnessDisabled)?,
@@ -938,12 +938,12 @@ impl Cli {
             return invalid();
         }
         let loaded = self.api.store.load_effective()?;
-        let raw = loaded.effective.raw();
+        let raw = loaded.effective().raw();
         let profile = self.selected_from(args.get("profile"), &loaded)?;
         let homes = match &profile {
             Some(name) => inspect_managed_homes(
                 &self.read_manager(name)?.home.join("environments").join(name),
-                Self::mask_from(&loaded.effective),
+                Self::mask_from(loaded.effective()),
             ).map_err(profile_error)?,
             None => HomeMaterializeReport::default(),
         };
@@ -956,6 +956,7 @@ impl Cli {
             loaded.posture(),
             explicit_signers.is_some(),
             explicit_signers.and_then(Value::as_bool).unwrap_or(false),
+            loaded.system_signers_waiver().is_active(),
         )?;
         Ok(json!({
             "ok": clean(&homes),
@@ -976,7 +977,7 @@ impl Cli {
         harness: Harness,
         loaded: &curator_shell::config_store::LoadedConfig,
     ) -> Result<Value> {
-        let mask = Self::mask_from(&loaded.effective);
+        let mask = Self::mask_from(loaded.effective());
         let parsed_mask = parse_harness_mask(mask)?;
         harness_effect_allowed(parsed_mask, harness)?;
         ProfileId::parse(profile)?;
@@ -987,8 +988,8 @@ impl Cli {
         // `HW-PARITY-007` + `HW-ATT-005`: built-in selector plus credential-store/isolation-gated
         // launch env (never forces file token storage when credential_store is `keychain`).
         let spec = harness_env_spec(harness);
-        let stores = credential_stores(&loaded.effective, profile);
-        let iso = isolations(&loaded.effective, profile);
+        let stores = credential_stores(loaded.effective(), profile);
+        let iso = isolations(loaded.effective(), profile);
         let store = stores.get(harness.canonical()).map(String::as_str).unwrap_or("native");
         let isolated = iso.get(harness.canonical()).is_some_and(|mode| mode == "isolated");
         let mut env = serde_json::Map::from_iter([(spec.env_var.to_owned(), json!(home))]);
@@ -1096,7 +1097,7 @@ impl Cli {
         }
         if action == "install" || action == "sync" {
             let loaded = self.api.store.load_effective()?;
-            let enabled_mask = Self::mask_from(&loaded.effective);
+            let enabled_mask = Self::mask_from(loaded.effective());
             let ref_override = resolve_ref_override(&args)?;
             let (mut name, install) = if action == "install" {
                 if args.has("name") && args.has("as") {
@@ -1138,7 +1139,7 @@ impl Cli {
                 preview_recover_journal(&manager.home, &scratch.0, &mut budget)?;
                 if let Some((ref src, ref sid, ref dir, _, _)) = install && name.is_empty() {
                     let rf = ref_override.clone().unwrap_or_else(|| format!("{RANGE_PREFIX}latest"));
-                    let resolved = shared(preview_resolve_install_source(&scratch.0, src, sid, dir, &rf, &loaded.effective))?;
+                    let resolved = shared(preview_resolve_install_source_effective(&scratch.0, src, sid, dir, &rf, &EffectiveProfileConfig::from_loaded(&loaded)))?;
                     name = resolved.name.clone();
                     pre_resolved = Some(resolved);
                 }
@@ -1148,7 +1149,7 @@ impl Cli {
             } else { None };
             let report = if let Some((source, source_id, directory, allow_replace, confirmed)) = install {
                 let request = InstallRequest {
-                    name, source, source_id: source_id.into(), directory, enabled_mask, config: loaded.effective.clone(),
+                    name, source, source_id: source_id.into(), directory, enabled_mask, config: loaded.effective().clone(),
                     ref_spec: ref_override.unwrap_or_else(|| format!("{RANGE_PREFIX}latest")),
                 };
                 let rep = manager.install_profile_checked_effective_resolved(request, &loaded, allow_replace, confirmed, pre_resolved)
@@ -1427,7 +1428,7 @@ impl Cli {
         };
         let mut command = Command::new(binary);
         command.args(result.argv.as_deref().unwrap_or_default()).env_clear();
-        for (key, value) in baseline_host_env(loaded.effective.raw()) {
+        for (key, value) in baseline_host_env(loaded.effective().raw()) {
             command.env(key, value);
         }
         for (key, value) in result.env_overlay.iter().flatten() {
@@ -1527,8 +1528,8 @@ impl Cli {
         let homes: Vec<&Path> = homes.iter().map(PathBuf::as_path).collect();
         let mut trusted = Vec::new();
         let mut current = None;
-        let enabled = parse_harness_mask(Self::mask_from(&loaded.effective))?;
-        let has_services = loaded.effective.raw().get("seat_services").and_then(Value::as_object)
+        let enabled = parse_harness_mask(Self::mask_from(loaded.effective()))?;
+        let has_services = loaded.effective().raw().get("seat_services").and_then(Value::as_object)
             .is_some_and(|m| specs.iter().any(|s| m.get(&s.seat).and_then(Value::as_array).is_some_and(|v| !v.is_empty())));
         if has_services && services::non_canonical_config(&self.api.store, &loaded) {
             return Err(ShellError::from(CoreError::PolicyPathUntrusted)
@@ -1808,7 +1809,7 @@ impl Cli {
         Ok(reply)
     }
     fn verify_up_preimages(&self, loaded: &curator_shell::config_store::LoadedConfig, store: &SeatStore, specs: &[LaunchSpec], hashes: &[String]) -> Result<()> {
-        self.api.store.verify_loaded_preimages(loaded)?;
+        self.api.store.verify_preimages(loaded)?;
         for (spec, sha) in specs.iter().zip(hashes) { shared(store.verify_launch_preimage_in_active(&spec.seat, sha))?; }
         Ok(())
     }
@@ -1973,7 +1974,7 @@ impl Cli {
     }
     fn doctor_attachments(&self) -> (Value, Option<String>, bool) {
         let count = self.api.store.load_effective().ok()
-            .and_then(|l| l.effective.raw().get("attachments").and_then(Value::as_object).map(serde_json::Map::len))
+            .and_then(|l| l.effective().raw().get("attachments").and_then(Value::as_object).map(serde_json::Map::len))
             .unwrap_or(0);
         if count == 0 {
             return (
@@ -2031,7 +2032,7 @@ impl Cli {
             Some(h) => Ok(h),
             None => self.mask().and_then(|mask| {
                 let parsed = parse_harness_mask(mask)?;
-                let candidates: Vec<Harness> = loaded.effective.raw().get("default_agents")
+                let candidates: Vec<Harness> = loaded.effective().raw().get("default_agents")
                     .and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
                     .filter_map(|name| Harness::parse(name).ok()).chain(CATALOG).filter(|h| {
                         harness_effect_allowed(parsed, *h).is_ok()
@@ -3229,7 +3230,8 @@ mod tests {
     }
     #[test]
     fn preview_recovery_fails_closed_on_uncommitted_journals_and_binds_inodes() -> TestResult {
-        use super::{ConfigPaths, ConfigStore, InstallRequest, ProfileError, ProfileManager, preview_resolve_install_source, source_identity};
+        use super::{ConfigPaths, ConfigStore, InstallRequest, ProfileError, ProfileManager, source_identity};
+        use curator_shell::profiles::preview_resolve_install_source;
         let root = fs::canonicalize(std::env::temp_dir())?.join(format!("curator-preview-rec-{}", std::process::id()));
         if root.exists() { fs::remove_dir_all(&root)?; }
         let (home, assert_live_rec) = (root.join("home"), |res: super::Result<()>| -> TestResult {
@@ -3306,7 +3308,7 @@ mod tests {
         fs::write(&hard_p, serde_json::to_vec(&json!({"schema_version":12,"skills_root":"skills","projects":{},"security_posture":"hardened","allowed_sources":[sid.as_str()],"environments":{"require_source_signers":true,"source_signers":{sid.as_str():[{"type":"ssh","key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}]}}}))?)?;
         let loaded_hard = ConfigStore::new(ConfigPaths { home_dir: root.clone(), raw_home_dir: None, config_path: Some(hard_p), system_config_path: root.join("absent-sys.json") }).load_effective()?;
         let resolved = preview_resolve_install_source(&root.join("cache"), src_s, &sid, "", "range:latest", &perm)?;
-        let req = InstallRequest { name: "starter".into(), source: src_s.into(), source_id: sid.as_str().into(), ref_spec: "range:latest".into(), directory: String::new(), config: loaded_hard.effective.clone(), enabled_mask: curator_core::HARNESS_CODEX_CLI_BIT };
+        let req = InstallRequest { name: "starter".into(), source: src_s.into(), source_id: sid.as_str().into(), ref_spec: "range:latest".into(), directory: String::new(), config: loaded_hard.effective().clone(), enabled_mask: curator_core::HARNESS_CODEX_CLI_BIT };
         let Err(pe) = ProfileManager::new(root.join("pm")).install_profile_checked_effective_resolved(req, &loaded_hard, false, false, Some(resolved)) else { return Err("mismatched policy must fail".into()); };
         assert!(matches!(pe, ProfileError::Core(curator_core::CoreError::ConfigPreimageChanged)), "{pe:?}");
         fs::remove_dir_all(&root)?;

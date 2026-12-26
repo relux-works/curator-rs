@@ -123,43 +123,32 @@ fn locked_override_table() {
     assert_eq!(evaluate_locked_override(false, true), Ok(()));
 }
 
-// Claim (B11): require_source_signers, exhaustive. Hardened rejects explicit
-// false and otherwise forces true; permissive yields the explicit value with a
-// false default.
+// Claim (B11 + DIR-241): require_source_signers, exhaustive 2x2x2x2. Hardened
+// rejects explicit false without waiver, admits Ok(false) strictly with
+// explicit_present && !explicit_value && system_locked_waiver, and otherwise
+// forces true; permissive yields explicit_present && explicit_value.
 #[test]
 fn b11_require_signers_table() {
-    assert_eq!(
-        evaluate_require_signers(Posture::Hardened, true, false),
-        Err(CoreError::HardenedFloorViolation)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Hardened, true, true),
-        Ok(true)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Hardened, false, false),
-        Ok(true)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Hardened, false, true),
-        Ok(true)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Permissive, true, false),
-        Ok(false)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Permissive, true, true),
-        Ok(true)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Permissive, false, false),
-        Ok(false)
-    );
-    assert_eq!(
-        evaluate_require_signers(Posture::Permissive, false, true),
-        Ok(false)
-    );
+    for posture in POSTURES {
+        for present in BOOLS {
+            for value in BOOLS {
+                for waiver in BOOLS {
+                    let expected = match posture {
+                        Posture::Hardened if present && !value => {
+                            if waiver { Ok(false) } else { Err(CoreError::HardenedFloorViolation) }
+                        }
+                        Posture::Hardened => Ok(true),
+                        Posture::Permissive => Ok(present && value),
+                    };
+                    assert_eq!(
+                        evaluate_require_signers(posture, present, value, waiver),
+                        expected,
+                        "{posture:?} {present} {value} {waiver}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 // Claim (B12): hardened refuses HALIGWARD_*_PROVIDER overrides as Refuse;
@@ -276,10 +265,15 @@ proptest! {
         );
     }
 
-    // Claim (B11): hardened never yields require_source_signers = false.
+    // Claim (B11 + DIR-241): hardened yields require_source_signers = false ONLY
+    // when explicit_present && !explicit_value && system_locked_waiver.
     #[test]
-    fn hardened_never_drops_signers(present in any::<bool>(), value in any::<bool>()) {
-        prop_assert_ne!(evaluate_require_signers(Posture::Hardened, present, value), Ok(false));
+    fn hardened_never_drops_signers(present in any::<bool>(), value in any::<bool>(), waiver in any::<bool>()) {
+        let res = evaluate_require_signers(Posture::Hardened, present, value, waiver);
+        prop_assert_eq!(res == Ok(false), present && !value && waiver);
+        if !waiver {
+            prop_assert_ne!(res, Ok(false));
+        }
     }
 
     // Claim (B12): the cap passes iff bytes <= 1 MiB and not truncated.

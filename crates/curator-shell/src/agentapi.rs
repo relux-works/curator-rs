@@ -457,7 +457,7 @@ impl AgentApi {
             "services" => self.store.show_services(),
             "get_service" => self.store.show_service(&ServiceName::parse(string(args, "name")?)?),
             "seat_services" | "get_seat_services" => self.store.show_seat_services(optional_string(args, "seat")?.map(|s| SeatName::parse(&s)).transpose()?.as_ref()),
-            "config" => Ok(redact(self.store.load_effective()?.effective.raw().clone())),
+            "config" => Ok(redact(self.store.load_effective()?.effective().raw().clone())),
             _ => Err(WireError::UnknownKnob.into()),
         }
     }

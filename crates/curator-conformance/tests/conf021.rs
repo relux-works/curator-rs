@@ -836,7 +836,7 @@ fn hw_svc_006_down_exclusive_and_truth_table() -> Result<()> {
 #[test]
 fn hw_svc_007_amended_gate4_ceilings() -> Result<()> {
     let c = loc::Ceilings::SPEC;
-    assert_eq!((c.total, c.tests, c.grand_total, c.core, c.shell, c.lean), (27_150, 18_150, 45_300, 7_490, 11_650, 5_200));
+    assert_eq!((c.total, c.tests, c.grand_total, c.core, c.shell, c.lean), (27_350, 18_150, 45_500, 7_490, 11_750, 5_200));
     let root = Ctx::discover().workspace_root;
     for (name, result) in loc::gate(&root, c) { assert!(result.is_ok(), "{name}: {result:?}"); }
     Ok(())

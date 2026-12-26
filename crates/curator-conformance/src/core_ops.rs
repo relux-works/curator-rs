@@ -91,6 +91,12 @@ impl Args<'_> {
             .as_bool()
             .ok_or_else(|| format!("argument {key:?} is not a boolean"))
     }
+    fn opt_bool(&self, key: &str) -> Result<bool, String> {
+        match self.0.get(key) {
+            None => Ok(false),
+            Some(v) => v.as_bool().ok_or_else(|| format!("argument {key:?} is not a boolean")),
+        }
+    }
     fn str(&self, key: &str) -> Result<&str, String> {
         self.field(key)?
             .as_str()
@@ -329,6 +335,7 @@ fn run(op: &str, args: &Value) -> Op {
             posture: posture(a.str("posture")?)?,
             source_allowed: a.bool("source_allowed")?,
             require_signers: a.bool("require_signers")?,
+            system_locked_waiver: a.opt_bool("system_locked_waiver")?,
             signer_configured: a.bool("signer_configured")?,
             signer_in_allowlist: a.bool("signer_in_allowlist")?,
             alg: sig_alg(a.str("alg")?)?,
@@ -363,6 +370,7 @@ fn run(op: &str, args: &Value) -> Op {
             posture(a.str("posture")?)?,
             a.bool("explicit_present")?,
             a.bool("explicit_value")?,
+            a.opt_bool("system_locked_waiver")?,
         )?)),
         "provider_env_override" => unit(hc::evaluate_provider_env_override(
             posture(a.str("posture")?)?,

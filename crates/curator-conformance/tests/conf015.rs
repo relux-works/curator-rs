@@ -814,7 +814,7 @@ fn conf015_gate4_amended_ceilings_and_strip_boundary() -> TestResult {
     let c = loc::Ceilings::SPEC;
     assert_eq!(
         (c.total, c.tests, c.grand_total, c.core, c.shell, c.lean),
-        (27_150, 18_150, 45_300, 7_490, 11_650, 5_200)
+        (27_350, 18_150, 45_500, 7_490, 11_750, 5_200)
     );
     let ctx = ctx();
     let m = loc::measure(&ctx.workspace_root)?;

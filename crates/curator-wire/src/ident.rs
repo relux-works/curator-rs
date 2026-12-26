@@ -177,6 +177,17 @@ impl SourceId {
         matches_prefix(self.as_str(), prefix)
     }
 }
+pub fn is_valid_source_prefix(raw: &str) -> bool {
+    let trimmed = raw.trim_end_matches('/');
+    let len = u32::try_from(trimmed.chars().count()).unwrap_or(u32::MAX);
+    if raw != raw.trim() || trimmed.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+        || raw.contains(['%', '?', '#', '\\', ':']) || curator_core::ident::validate_canonical_length(len).is_err()
+    { return false; }
+    match trimmed.split_once('/') {
+        Some((h, p)) => valid_host(h) && h == h.to_ascii_lowercase() && RepoRelPath::parse(p).is_ok(),
+        None => valid_host(trimmed) && trimmed == trimmed.to_ascii_lowercase() && curator_core::ident::validate_canonical_length(len.saturating_add(2)).is_ok(),
+    }
+}
 pub fn matches_prefix(identity: &str, prefix: &str) -> bool {
     let prefix = prefix.trim().trim_end_matches('/');
     if prefix.is_empty() {

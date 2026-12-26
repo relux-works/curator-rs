@@ -487,7 +487,7 @@ fn per_harness_documents_and_transitive_system_modules() -> Result {
 // `require_source_signers: true` refuses `source_signers_missing` and an allowlist without its
 // identity `source_not_allowed`. `env resolve` re-admits the installed member, so the same profile
 // resolves under permissive and refuses `hardened_floor_violation` once the config is hardened;
-// hardened refuses a new install of it `source_signers_missing`.
+// hardened refuses a new install of it `hardened_floor_violation`.
 // Limit: the permissive pass of an unparsed PGP signature needs no signer authority, which the CLI
 // always enforces for local Git sources, so that half is covered in `profile_homes`.
 #[test]
@@ -548,7 +548,7 @@ fn trust_knob_allowlist_and_path_policies_fail_closed() -> Result {
     e.config(json!({"/environments/source_signers": {}}))?;
     let detail = failed(resolve()?, 4, "hardened_floor_violation")?;
     assert!(detail.starts_with("installed context package 'plain' is an unsigned path package"), "{detail}");
-    failed(e.cmd(&["profile", "install", path, "--name", "hardened-plain"]).output()?, 4, "source_signers_missing")?;
+    failed(e.cmd(&["profile", "install", path, "--name", "hardened-plain"]).output()?, 4, "hardened_floor_violation")?;
     Ok(())
 }
 

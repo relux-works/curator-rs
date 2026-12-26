@@ -107,7 +107,7 @@ fn schema_twelve_dotted_profiles_and_aliases_b2_b4_b5_b8() -> TestResult {
         )?;
         api.mutate(&format!("set_env(knob=\"native_home.{alias}\",value=\"/tmp/example-native\")"), options())?;
         api.mutate(&format!("set_runtime(harness=\"{alias}\",enabled=true,credential_store=\"keychain\")"), options())?;
-        let raw = store.load_effective()?.user_raw;
+        let raw = store.load_effective()?.user_raw().clone();
         assert_eq!(raw.get("schema_version"), Some(&json!(12)));
         assert_eq!(raw.pointer(&format!("/environments/isolation/*/{canonical}")), Some(&json!("isolated")));
         assert_eq!(raw.pointer(&format!("/environments/credential_store/team.prod/{canonical}")), Some(&json!("file")));
@@ -172,15 +172,15 @@ fn credential_mirror_has_one_authority() -> TestResult {
         ("unset_credential_store(harness=codex)", None),
     ] {
         api.mutate(dsl, options())?;
-        let raw = store.load_effective()?.user_raw;
+        let raw = store.load_effective()?.user_raw().clone();
         assert_eq!(raw.pointer("/environments/credential_store/*/codex_cli"), expected.as_ref());
         assert_eq!(raw.pointer("/runtimes/codex_cli/credential_store"), expected.as_ref());
     }
     api.mutate("set_credential_store(harness=codex,store=native); unset_runtime(harness=codex)", options())?;
-    assert_eq!(
+        assert_eq!(
         store
             .load_effective()?
-            .user_raw
+            .user_raw()
             .pointer("/environments/credential_store/*/codex_cli"),
         Some(&json!("native"))
     );
@@ -200,7 +200,7 @@ fn legacy_discovery_and_synthetic_v7_are_lossless() -> TestResult {
     fs::create_dir_all(temp.path().join(".archon"))?;
     fs::write(&legacy, serde_json::to_vec(&raw)?)?;
     fs::write(temp.path().join(".archon/config.json"), serde_json::to_vec(&base(1))?)?;
-    assert_eq!(store.load_effective()?.source_path, Some(legacy.clone()));
+    assert_eq!(store.load_effective()?.source_path(), Some(legacy.as_path()));
     let outcome = edit(&store, "overlays_allowed", json!(true), false)?;
     let mut expected = raw.clone();
     if let Some(env) = expected
@@ -211,12 +211,12 @@ fn legacy_discovery_and_synthetic_v7_are_lossless() -> TestResult {
     }
     assert_eq!(outcome.user_raw, expected);
     assert_eq!(serde_json::from_slice::<Value>(&fs::read(&legacy)?)?, expected);
-    assert_eq!(store.load_effective()?.source_path, Some(legacy.clone()));
+    assert_eq!(store.load_effective()?.source_path(), Some(legacy.as_path()));
     let after = fs::read(&legacy)?;
     let mut paths = store.paths.clone();
     paths.config_path = Some(temp.path().join("explicit.json"));
     let explicit = ConfigStore::new(paths);
-    assert!(explicit.load_effective()?.source_path.is_none());
+    assert!(explicit.load_effective()?.source_path().is_none());
     edit(&explicit, "overlays_allowed", json!(false), false)?;
     assert_eq!(fs::read(&legacy)?, after);
     Ok(())
@@ -503,7 +503,7 @@ fn config_transactions_serialize_across_processes_without_lost_updates() -> Test
     for mut child in children {
         assert!(child.wait()?.success());
     }
-    let raw = store.load_effective()?.user_raw;
+    let raw = store.load_effective()?.user_raw().clone();
     assert_eq!(raw.pointer("/environments/overlays_allowed"), Some(&json!(false)));
     assert_eq!(raw.pointer("/environments/passable_env_names"), Some(&json!(["EXAMPLE_SETTING"])));
     Ok(())
@@ -518,8 +518,8 @@ fn preexisting_mirror_disagreement_is_resolved_without_rewriting_raw() -> TestRe
     }
     seed(&store, &raw)?;
     let loaded = store.load_effective()?;
-    assert_eq!(loaded.user_raw, raw);
-    assert_eq!(loaded.effective.raw().pointer("/runtimes/codex_cli/credential_store"), Some(&json!("file")));
+    assert_eq!(loaded.user_raw(), &raw);
+    assert_eq!(loaded.effective().raw().pointer("/runtimes/codex_cli/credential_store"), Some(&json!("file")));
     Ok(())
 }
 #[test]
@@ -981,7 +981,7 @@ fn canonical_origin_lock_preview_and_standalone() -> TestResult {
     check_call(&mut model_call(root, "add_runtime_model(claude,shared,efforts=[high],context_window=200000)", "", false)?)?;
     check_call(&mut model_call(root, "add_runtime_model(codex,shared,vendor=anthropic,efforts=[high],context_window=42)", "invalid_knob_value", false)?)?;
     check_call(&mut model_call(root, "remove_runtime_model(claude,shared)", "", false)?)?;
-    let mut mixed = store.load_effective()?.user_raw;
+    let mut mixed = store.load_effective()?.user_raw().clone();
     mixed.pointer_mut("/runtimes/codex_cli/allowed_models").and_then(Value::as_array_mut).ok_or("arr")?.push(json!({"id":"legacy","reasoning":["none","high"]}));
     seed(&store, &mixed)?;
     check_call(&mut model_call(root, "remove_runtime_model(codex,legacy)", "", false)?)?;
@@ -1007,7 +1007,7 @@ fn recovery_retries_only_unfinished_file_and_bounds_output_before_commit() -> Te
     check_call(&mut model_call(temp.path(), &big_replay, "*", false)?)?;
     assert_eq!((fs::read(&cfg)?, fs::read(&catalog)?), (pre_cfg, pre_cat));
     check_call(&mut model_call(temp.path(), REMOVE, "", false)?)?;
-    let mut raw = store.load_effective()?.user_raw;
+    let mut raw = store.load_effective()?.user_raw().clone();
     raw.as_object_mut().ok_or("object")?.insert("preferred_locale".into(), json!("x".repeat(40000)));
     seed(&store, &raw)?;
     let before = fs::read(&cfg)?;
@@ -1107,12 +1107,12 @@ emit(system=sys_id,binary='claude' if sys_id=='claude-code' else 'codex',argv=['
     assert_eq!(fs::read(&cfg)?, before);
     assert_eq!(fs::read_to_string(&catalog)?, text);
     // A large config fails before rename on narrowing. A catalog-first order would leave changed bytes.
-    let mut raw = store.load_effective()?.user_raw;
+    let mut raw = store.load_effective()?.user_raw().clone();
     raw.as_object_mut().ok_or("object")?.insert("preferred_locale".into(), json!("x".repeat(40000)));
     seed(&store, &raw)?;
     check_call(&mut model_call(root, ADD, "evidence_unavailable", true)?)?;
     assert_eq!(fs::read_to_string(&catalog)?, text);
-    assert_eq!(store.load_effective()?.user_raw, raw);
+    assert_eq!(store.load_effective()?.user_raw(), &raw);
     // Protocol and structured infrastructure failures during intermediate validation propagate cleanly.
     for (spec, code) in [("json:3", "invalid_json"), ("read:3", "provider_exec_failed")] {
         fs::write(root.join("bad-inter"), spec)?;
@@ -1123,7 +1123,7 @@ emit(system=sys_id,binary='claude' if sys_id=='claude-code' else 'codex',argv=['
     let stale = |id| format!("[vendors.openai.models.\"{id}\"]\nsystems=[\"codex\"]\neffort={{support=\"none\"}}\n");
     let graduated = format!("schema_version=1\n{}{}", stale("graduate"), stale("other"));
     let repair = "add_runtime_model(codex,graduate,efforts=[high]);remove_runtime_model(codex,other)";
-    let mut bad_grad = store.load_effective()?.user_raw;
+    let mut bad_grad = store.load_effective()?.user_raw().clone();
     bad_grad.pointer_mut("/runtimes/codex_cli/allowed_models").and_then(Value::as_array_mut).ok_or("arr")?.push(json!({"id":"graduate","reasoning":["minimal"]}));
     seed(&store, &bad_grad)?;
     fs::write(&catalog, &graduated)?;
@@ -1202,7 +1202,7 @@ fn real_catalog_provider_contract_when_provisioned() -> TestResult {
     let (cfg_before, cat_before) = (fs::read(store.paths.write_path())?, fs::read(&catalog)?);
     check_call(&mut model_call(temp.path(),&format!("{ADD};add_runtime_model(codex,fresh,efforts=[none])"),"invalid_knob_value",false)?)?;
     assert_eq!((fs::read(store.paths.write_path())?, fs::read(&catalog)?), (cfg_before, cat_before.clone()));
-    let mut raw = store.load_effective()?.user_raw;
+    let mut raw = store.load_effective()?.user_raw().clone();
     raw.as_object_mut().ok_or("object")?.insert("preferred_locale".into(), json!("x".repeat(40000)));
     seed(&store, &raw)?;
     check_call(&mut model_call(temp.path(), REMOVE, "evidence_unavailable", true)?)?;
@@ -1286,7 +1286,7 @@ printf '{{\"protocol\":\"runtime-provider/v1\",\"system\":\"%s\",\"binary\":\"/b
         assert!(probes.contains("pi:\n") && probes.contains("codex:\n"), "missing baseline probes: {probes}");
         let cat = fs::read_to_string(st.paths.write_path().with_file_name("catalog.toml"))?;
         assert!(cat.contains("other-m") && !cat.contains("shared-id") && !cat.contains("\"pi\""), "{cat}");
-        assert_eq!(st.load_effective()?.user_raw.pointer("/runtimes/pi/allowed_models/0/id"), Some(&json!("shared-id")));
+        assert_eq!(st.load_effective()?.user_raw().pointer("/runtimes/pi/allowed_models/0/id"), Some(&json!("shared-id")));
     }
     // Gate-2 P2-1: 3-harness permutation (Pi + Codex + Kimi) where provider rejects only Kimi baseline refuses identically in BOTH orders.
     for order in [

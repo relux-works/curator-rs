@@ -86,7 +86,7 @@ fn sign(home: &tempfile::TempDir, req: &SkillRuntimeExecRequest, bytes: &[u8]) -
     let mut paths = ConfigPaths::new(home.path(), Some(path));
     paths.system_config_path = home.path().join("system.json");
     let store = ConfigStore::new(paths);
-    let config = store.load_effective()?.effective;
+    let config = store.load_effective()?.effective().clone();
     let manager = ProfileManager::new(home.path().join("state")).with_store(store);
     let report = manager.install_profile(InstallRequest {
         name: "fixture".into(), source, source_id: id.into(), ref_spec: "refs/heads/main".into(),

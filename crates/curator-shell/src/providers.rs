@@ -68,7 +68,7 @@ impl ProviderRunner {
         let (env_key, default) = role_defaults(role);
         let env = std::env::var_os(env_key);
         policy::evaluate_provider_env_override(loaded.posture(), env.is_some())?;
-        let raw = loaded.effective.raw().get("providers").and_then(|v| v.get(provider_name(role)));
+        let raw = loaded.effective().raw().get("providers").and_then(|v| v.get(provider_name(role)));
         let zero_config = raw.is_none() && explicit.is_none() && env.is_none();
         // `HW-PROV-010`: the skill runtime is opt-in and never resolves from `PATH` or home-bin.
         if zero_config && matches!(role, ProviderRole::SkillRuntime) {
@@ -93,7 +93,7 @@ impl ProviderRunner {
             return Err(WireError::InvalidProviderExecutable.into());
         }
         if let Some(executable) = replacement {
-            let locked = loaded.system_locks.iter()
+            let locked = loaded.system_locks().iter()
                 .any(|k| k == "providers" || k == &format!("providers.{}", provider_name(role)));
             policy::evaluate_locked_override(locked, executable == entry.executable)?;
             entry.executable = executable;
@@ -326,7 +326,7 @@ impl ProviderRunner {
     fn interpreter_pin(&self, req: &SkillRuntimeExecRequest) -> Result<String> {
         let loaded = self.store.load_effective().map_err(|_| CoreError::ConfigUnavailable)?;
         let key = format!("/script_interpreters/{}", req.interpreter.id());
-        let pin = loaded.effective.raw().pointer(&key).and_then(Value::as_str).unwrap_or_default();
+        let pin = loaded.effective().raw().pointer(&key).and_then(Value::as_str).unwrap_or_default();
         let canonical = fs::canonicalize(pin).ok().filter(|_| Path::new(pin).is_absolute());
         let exec_file = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
         let given = req.interpreter_path.as_str();

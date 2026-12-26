@@ -51,12 +51,12 @@ private theorem target_eq (t m : Bool) :
 
 theorem source_trust_eq (x : types.SourceTrustInput) :
     sig.evaluate_source_trust x = ok (sourceTrustSpec x) := by
-  have required (p r) : sig.signers_required p r = ok (signaturesRequired p r) := by
-    cases p <;> cases r <;> rfl
+  have required (p r w) : sig.signers_required p r w = ok (signaturesRequired p r w) := by
+    cases p <;> cases r <;> cases w <;> simp [sig.signers_required, signaturesRequired]
   cases hs : x.source_allowed
   · simp [sig.evaluate_source_trust, sourceTrustSpec, sig.check_source_allowed, hs, try_branch_err,
       from_residual_err]
-  · cases hr : signaturesRequired x.posture x.require_signers <;>
+  · cases hr : signaturesRequired x.posture x.require_signers x.system_locked_waiver <;>
       cases ha : optionalAlg x.posture x.alg <;>
       simp [sig.evaluate_source_trust, sourceTrustSpec, sig.check_source_allowed, hs, required,
         hr, try_branch_ok, try_branch_err, from_residual_err, signed_eq, optional_eq, ha, target_eq,

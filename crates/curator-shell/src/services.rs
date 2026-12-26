@@ -5,8 +5,8 @@ use crate::{Result, ShellError, config_store::{ConfigPaths, ConfigStore, LoadedC
 use curator_core::{CoreError, Posture};
 use curator_wire::{WireError, ident::SeatName, json_ccj};
 use nix::{errno::Errno, fcntl::{AtFlags, FcntlArg, FdFlag, Flock, FlockArg, OFlag, fcntl}, sys::stat::{FileStat, fstat, fstatat}, unistd::{Uid, fsync}};
-use rustix::{event::{PollFd, PollFlags, Timespec, poll}, fs::{Access, AtFlags as RAtFlags, Mode as RMode, OFlags, accessat, mkdirat, openat}, net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket, sockopt}};
-use std::{fs::{self, File}, io::{self, ErrorKind, Read}, os::fd::{AsRawFd, OwnedFd}, path::{Component, Path}, process::{Command, ExitStatus}, thread, time::{Duration, Instant}};
+use rustix::{event::{PollFd, PollFlags, Timespec, poll}, fs::{Access, AtFlags as RAtFlags, Mode as RMode, OFlags, accessat, mkdirat, openat, readlinkat}, net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket, sockopt}};
+use std::{fs::{self, File}, io::{self, ErrorKind, Read}, os::{fd::{AsRawFd, OwnedFd}, unix::fs::OpenOptionsExt}, path::{Component, Path}, process::{Command, ExitStatus}, thread, time::{Duration, Instant}};
 
 pub const MAX_SERVICE_OUTPUT_BYTES: u64 = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,42 +60,57 @@ pub fn effective_uid() -> u32 { Uid::effective().as_raw() }
 fn map_open_err(e: rustix::io::Errno) -> ShellError {
     match e { rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => CoreError::PathEscapeRefused.into(), rustix::io::Errno::NOENT => ShellError::ProviderNotFound, o => io::Error::from_raw_os_error(o.raw_os_error()).into() }
 }
-fn check_dir_mode(fd: &OwnedFd, euid: u32, root_only: bool) -> Result<u32> {
+fn check_dir_mode(fd: &OwnedFd, euid: u32, root_only: bool, allow_sticky: bool) -> Result<u32> {
     let m = fstat(fd.as_raw_fd()).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
     let owner_ok = if root_only { m.st_uid == 0 } else { m.st_uid == 0 || m.st_uid == euid };
-    if !owner_ok || ((m.st_mode & 0o022 != 0) && !(m.st_uid == 0 && m.st_mode & 0o1000 != 0)) { return Err(CoreError::PolicyPathUntrusted.into()); }
+    if !owner_ok || ((m.st_mode & 0o022 != 0) && !(allow_sticky && m.st_uid == 0 && m.st_mode & 0o1000 != 0)) { return Err(CoreError::PolicyPathUntrusted.into()); }
     Ok(m.st_uid)
 }
-fn open_trusted_dir_chain(dir: &Path, hardened: bool) -> Result<OwnedFd> {
+fn open_trusted_dir_chain(dir: &Path, hardened: bool, root_only: bool) -> Result<OwnedFd> {
     if !dir.is_absolute() || dir.components().any(|c| c == Component::ParentDir) { return Err(CoreError::PathEscapeRefused.into()); }
-    let (euid, mut owned) = (effective_uid(), false);
+    let (euid, allow_sticky, mut owned) = (effective_uid(), !root_only, false);
     let mut cur = openat(rustix::fs::CWD, "/", dir_flags(), RMode::empty()).map_err(map_open_err)?;
-    if hardened { check_dir_mode(&cur, euid, true)?; }
+    if hardened || root_only { check_dir_mode(&cur, euid, true, allow_sticky)?; }
     let parts: Vec<_> = dir.components().filter_map(|c| if let Component::Normal(p) = c { Some(p) } else { None }).collect();
     for (idx, part) in parts.iter().enumerate() {
         let mut flags = dir_flags() | OFlags::NOFOLLOW;
         let st = fstatat(Some(cur.as_raw_fd()), Path::new(part), AtFlags::AT_SYMLINK_NOFOLLOW)
-            .map_err(|e| if e == Errno::ENOENT { ShellError::ProviderNotFound } else { io::Error::from_raw_os_error(e as i32).into() })?;
+            .map_err(|e| if e == Errno::ENOENT { if root_only && idx == 0 { CoreError::PolicyPathUntrusted.into() } else { ShellError::ProviderNotFound } } else { io::Error::from_raw_os_error(e as i32).into() })?;
         if st.st_mode & nix::libc::S_IFMT == nix::libc::S_IFLNK {
-            let mac_alias = cfg!(target_os = "macos") && !owned && idx == 0 && st.st_uid == 0 && matches!(part.to_str(), Some("etc" | "tmp" | "var"))
-                && fs::read_link(Path::new("/").join(part)).is_ok_and(|t| { let e = format!("private/{}", part.to_string_lossy()); t == Path::new(&e) || t == Path::new("/").join(&e) });
+            let alias = if root_only { part.to_str() == Some("etc") } else { matches!(part.to_str(), Some("etc" | "tmp" | "var")) };
+            let mac_alias = cfg!(target_os = "macos") && !owned && idx == 0 && st.st_uid == 0 && alias
+                && readlinkat(&cur, *part, Vec::new()).is_ok_and(|t| { let e = format!("private/{}", part.to_string_lossy()); t.as_bytes() == e.as_bytes() || t.as_bytes() == format!("/{e}").as_bytes() });
             if mac_alias {
                 cur = openat(&cur, "private", dir_flags() | OFlags::NOFOLLOW, RMode::empty()).map_err(map_open_err)?;
-                if hardened { check_dir_mode(&cur, euid, true)?; }
-            } else if !hardened {
+                if hardened || root_only { check_dir_mode(&cur, euid, true, allow_sticky)?; }
+            } else if !hardened && !root_only {
                 flags.remove(OFlags::NOFOLLOW);
             } else {
-                return Err(CoreError::PathEscapeRefused.into());
+                return Err(if root_only { CoreError::PolicyPathUntrusted.into() } else { CoreError::PathEscapeRefused.into() });
             }
         }
         cur = openat(&cur, *part, flags, RMode::empty()).map_err(map_open_err)?;
-        if hardened { owned |= check_dir_mode(&cur, euid, false)? == euid; }
+        if hardened || root_only { owned |= check_dir_mode(&cur, euid, root_only, allow_sticky)? == euid; }
     }
     Ok(cur)
 }
+pub(crate) fn open_root_policy_file(path: &Path) -> Result<Option<File>> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(CoreError::PolicyPathUntrusted.into()); };
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) { return Err(CoreError::PolicyPathUntrusted.into()); }
+    if !path.starts_with("/etc")
+        && let Err(e) = fs::OpenOptions::new().read(true).custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits()).open(path)
+        && e.raw_os_error() == Some(nix::libc::ENOENT)
+    { return Ok(None); }
+    let pfd = match open_trusted_dir_chain(parent, true, true) {
+        Ok(fd) => fd, Err(ShellError::ProviderNotFound) => return Ok(None), Err(_) => return Err(CoreError::PolicyPathUntrusted.into()),
+    };
+    match openat(&pfd, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, RMode::empty()) {
+        Ok(fd) => Ok(Some(File::from(fd))), Err(rustix::io::Errno::NOENT) => Ok(None), Err(_) => Err(CoreError::PolicyPathUntrusted.into()),
+    }
+}
 pub fn open_trusted_user_dir(path: &Path, mode_mask: u32) -> Result<Option<(OwnedFd, u64, u64)>> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(CoreError::PolicyPathUntrusted.into()); };
-    let pfd = match open_trusted_dir_chain(parent, true) { Ok(fd) => fd, Err(ShellError::ProviderNotFound) => return Ok(None), Err(e) => return Err(e) };
+    let pfd = match open_trusted_dir_chain(parent, true, false) { Ok(fd) => fd, Err(ShellError::ProviderNotFound) => return Ok(None), Err(e) => return Err(e) };
     let fd = match openat(&pfd, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, RMode::empty()) {
         Ok(fd) => fd, Err(rustix::io::Errno::NOENT) => return Ok(None), Err(e) => return Err(map_open_err(e)),
     };
@@ -114,7 +129,7 @@ pub fn authenticate_operator_home_paths(paths: &ConfigPaths) -> Result<OwnedFd> 
 }
 fn check_trusted_file(path: &Path, single_link: bool, root_only: bool, allow_root: bool, hardened: bool, exec: bool, expected_sha: Option<&str>) -> Result<()> {
     let (parent, name) = (path.parent().ok_or(WireError::InvalidProviderExecutable)?, path.file_name().ok_or(WireError::InvalidProviderExecutable)?);
-    let pfd = open_trusted_dir_chain(parent, hardened)?;
+    let pfd = open_trusted_dir_chain(parent, hardened, root_only)?;
     let fd = openat(&pfd, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, RMode::empty()).map_err(map_open_err)?;
     let m = fstat(fd.as_raw_fd()).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
     let euid = effective_uid();
@@ -136,12 +151,12 @@ pub fn authenticate_service_registry(store: &ConfigStore, loaded: &LoadedConfig)
     let home_fd = authenticate_operator_home_paths(&store.paths)?;
     let _ = open_user_subdir(&home_fd, ".curator").map_err(|()| CoreError::PolicyPathUntrusted)?;
     let map_err = |e: ShellError| if matches!(e, ShellError::Core(CoreError::ConfigPreimageChanged)) { e } else { CoreError::PolicyPathUntrusted.into() };
-    if let Some(src) = &loaded.source_path {
-        let exp = loaded.preimage_sha256.get(src).and_then(Option::as_deref).ok_or(CoreError::ConfigPreimageChanged)?;
+    if let Some(src) = loaded.source_path() {
+        let exp = loaded.preimage_sha256().get(src).and_then(Option::as_deref).ok_or(CoreError::ConfigPreimageChanged)?;
         check_trusted_file(src, true, false, false, true, false, Some(exp)).map_err(map_err)?;
     }
-    if let Some(Some(exp)) = loaded.preimage_sha256.get(&loaded.system_config_path) {
-        check_trusted_file(&loaded.system_config_path, true, true, true, true, false, Some(exp)).map_err(map_err)?;
+    if let Some(Some(exp)) = loaded.preimage_sha256().get(loaded.system_config_path()) {
+        check_trusted_file(loaded.system_config_path(), true, true, true, true, false, Some(exp)).map_err(map_err)?;
     } else {
         for p in store.paths.fixed_system_paths() {
             match fs::symlink_metadata(&p) { Err(e) if e.kind() == ErrorKind::NotFound => {} _ => return Err(CoreError::PolicyPathUntrusted.into()) }

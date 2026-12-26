@@ -1977,7 +1977,7 @@ fn unsigned_local_path_profiles_are_permissive_only() -> Result {
     assert!(matches!(manager.sync_profile("plain", narrowed), Err(ProfileError::Core(CoreError::SourceNotAllowed))));
     let hardened = temp()?;
     let refused = ProfileManager::new(hardened.path().join("home")).install_profile(path_request(&f, &dir, f.config()?)?);
-    assert!(matches!(refused, Err(ProfileError::Core(CoreError::SourceSignersMissing))));
+    assert!(matches!(refused, Err(ProfileError::Core(CoreError::HardenedFloorViolation))));
     let revoked = edit(&permissive, &[("/audit", json!({"revocations": [format!("sha256:{}", synced.lock.members.first().ok_or("member")?.state_sha256)]}))])?;
     let home = temp()?;
     let result = ProfileManager::new(home.path().join("home")).install_profile(path_request(&f, &dir, revoked)?);

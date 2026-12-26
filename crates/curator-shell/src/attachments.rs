@@ -237,7 +237,7 @@ pub fn render_degraded_banner(
 }
 fn registered_attachments(loaded: &LoadedConfig) -> Result<BTreeMap<String, AttachmentEntry>> {
     let mut out = BTreeMap::new();
-    if let Some(map) = loaded.effective.raw().get("attachments").and_then(Value::as_object) {
+    if let Some(map) = loaded.effective().raw().get("attachments").and_then(Value::as_object) {
         for (slot, raw) in map {
             let entry: AttachmentEntry = serde_json::from_value(raw.clone())?;
             entry.validate()?;

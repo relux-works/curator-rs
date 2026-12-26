@@ -73,11 +73,12 @@ fn good() -> TrustInput {
     )
 }
 
-fn eval(i: TrustInput) -> Result<(), CoreError> {
+fn eval_waived(i: TrustInput, waiver: bool) -> Result<(), CoreError> {
     evaluate_source_trust(SourceTrustInput {
         posture: i.0,
         source_allowed: i.1,
         require_signers: i.2,
+        system_locked_waiver: waiver,
         signer_configured: i.3,
         signer_in_allowlist: i.4,
         alg: i.5,
@@ -86,6 +87,7 @@ fn eval(i: TrustInput) -> Result<(), CoreError> {
         tag_target_matches: i.8,
     })
 }
+fn eval(i: TrustInput) -> Result<(), CoreError> { eval_waived(i, false) }
 
 // Claim: the fully trusted input passes, and each single fault yields its own
 // specific error under hardened posture.
@@ -112,14 +114,25 @@ fn source_trust_single_faults() {
     assert_eq!(eval(i), Err(CoreError::TagCommitBindingMismatch));
 }
 
-// Claim (B11/B14): hardened posture requires signers even when
-// require_source_signers is false, so a missing signer still refuses.
+// Claim (B11/B14 + DIR-241): hardened posture requires signers without waiver,
+// and with waiver admits unsigned allowed sources while still refusing
+// disallowed sources, mismatched tags, weak/PQ/unknown algs, and independently
+// required signers.
 #[test]
 fn hardened_forces_signers() {
     let mut i = good();
     i.2 = false;
     i.3 = false;
     assert_eq!(eval(i), Err(CoreError::SourceSignersMissing));
+    let waived_unsigned = (Posture::Hardened, true, false, false, false, SigAlg::Unsigned, false, false, false);
+    assert_eq!(eval_waived(waived_unsigned, true), Ok(()));
+    assert_eq!(eval_waived((Posture::Hardened, false, false, false, false, SigAlg::Unsigned, false, false, false), true), Err(CoreError::SourceNotAllowed));
+    assert_eq!(eval_waived((Posture::Hardened, true, false, false, false, SigAlg::ClassicalWeak, false, false, false), true), Err(CoreError::SignerAlgUnsupported));
+    assert_eq!(eval_waived((Posture::Hardened, true, false, false, false, SigAlg::ReservedPq, false, false, false), true), Err(CoreError::SignerAlgUnsupported));
+    assert_eq!(eval_waived((Posture::Hardened, true, false, false, false, SigAlg::Unknown, false, false, false), true), Err(CoreError::SignerAlgUnsupported));
+    assert_eq!(eval_waived((Posture::Hardened, true, false, false, false, SigAlg::Unsigned, false, true, false), true), Err(CoreError::TagCommitBindingMismatch));
+    assert_eq!(eval_waived((Posture::Hardened, true, true, false, false, SigAlg::Unsigned, false, false, false), true), Err(CoreError::SourceSignersMissing));
+    assert_eq!(eval_waived((Posture::Hardened, true, true, true, true, SigAlg::Unsigned, false, false, false), true), Err(CoreError::SignerNotAuthorized));
 }
 
 // Claim: permissive posture without required signers admits an unsigned
@@ -171,19 +184,22 @@ fn permissive_unsigned_paths() {
 }
 
 proptest! {
-    // Claim: an admitted hardened source satisfied every requirement:
-    // allowed, signer configured and allowlisted, Ed25519-family algorithm,
-    // verified signature, and a matching tag target.
+    // Claim: an admitted hardened source satisfies all non-waived requirements,
+    // and even under waiver preserves source_allowed, tag binding, and algorithm floors.
     #[test]
     fn hardened_admission_implies_all_requirements(
-        allowed in any::<bool>(), req in any::<bool>(), conf in any::<bool>(),
+        allowed in any::<bool>(), req in any::<bool>(), waiver in any::<bool>(), conf in any::<bool>(),
         allow in any::<bool>(), alg in any_sig_alg(), ver in any::<bool>(),
         tag in any::<bool>(), tgt in any::<bool>(),
     ) {
-        if eval((Posture::Hardened, allowed, req, conf, allow, alg, ver, tag, tgt)).is_ok() {
-            prop_assert!(allowed && conf && allow && ver);
-            prop_assert!(matches!(alg, SigAlg::SshEd25519 | SigAlg::SkSshEd25519));
+        if eval_waived((Posture::Hardened, allowed, req, conf, allow, alg, ver, tag, tgt), waiver).is_ok() {
+            prop_assert!(allowed);
             prop_assert!(!tag || tgt);
+            prop_assert!(!matches!(alg, SigAlg::ClassicalWeak | SigAlg::ReservedPq | SigAlg::Unknown));
+            if req || !waiver {
+                prop_assert!(conf && allow && ver);
+                prop_assert!(matches!(alg, SigAlg::SshEd25519 | SigAlg::SkSshEd25519));
+            }
         }
     }
 

@@ -27,18 +27,18 @@ pub fn sanitize_summary(b: &[u8]) -> String {
 }
 pub fn non_canonical_config(store: &ConfigStore, loaded: &LoadedConfig) -> bool {
     store.paths.user_override().is_some()
-        || loaded.source_path.as_ref().is_some_and(|p| p != &store.paths.home_dir.join(".curator/config.json"))
+        || loaded.source_path().is_some_and(|p| p != store.paths.home_dir.join(".curator/config.json"))
 }
 pub fn registered_services(l: &LoadedConfig) -> Result<BTreeMap<String, ServiceEntry>> {
     let mut out = BTreeMap::new();
-    for (k, raw) in l.effective.raw().get("services").and_then(Value::as_object).into_iter().flatten() {
+    for (k, raw) in l.effective().raw().get("services").and_then(Value::as_object).into_iter().flatten() {
         ServiceName::parse(k)?; out.insert(k.clone(), decode_service_entry(raw)?);
     }
     Ok(out)
 }
 pub fn seat_service_bindings(l: &LoadedConfig) -> Result<BTreeMap<String, Vec<SeatServiceBinding>>> {
     let mut out = BTreeMap::new();
-    for (k, raw) in l.effective.raw().get("seat_services").and_then(Value::as_object).into_iter().flatten() {
+    for (k, raw) in l.effective().raw().get("seat_services").and_then(Value::as_object).into_iter().flatten() {
         SeatName::parse(k)?; out.insert(k.clone(), decode_seat_service_bindings(raw)?);
     }
     validate_seat_services_exclusivity(&out)?;
@@ -67,7 +67,7 @@ pub fn run_service_start(store: &ConfigStore, loaded: &LoadedConfig, name: &Serv
     authenticate_service_registry(store, loaded)?;
     let _lock = LifecycleLock::acquire(&store.paths)?;
     authenticate_service_registry(store, loaded)?;
-    store.verify_loaded_preimages(loaded)?;
+    store.verify_preimages(loaded)?;
     let entry = load_enabled_service(loaded, name)?;
     validate_service_extra_args(extra, entry.allows_extra_args())?;
     check_effective_argv(&entry.start_args, extra, &[&entry.stop_args, &entry.status_args])?;
@@ -82,7 +82,7 @@ pub fn run_service_stop(store: &ConfigStore, loaded: &LoadedConfig, name: &Servi
     authenticate_service_registry(store, loaded)?;
     let _lock = LifecycleLock::acquire(&store.paths)?;
     authenticate_service_registry(store, loaded)?;
-    store.verify_loaded_preimages(loaded)?;
+    store.verify_preimages(loaded)?;
     let entry = load_enabled_service(loaded, name)?;
     validate_service_executable(&entry.executable, loaded.posture())?;
     let (st, out, err) = invoke_service_cmd(&entry.executable, &entry.stop_args, &[], &store.paths.home_dir, entry.effective_stop_timeout(), true)?;
@@ -184,7 +184,7 @@ pub fn run_down(
     let _lock = if dry_run { None } else { Some(LifecycleLock::acquire(&store.paths)?) };
     authenticate_service_registry(store, loaded)?;
     if !dry_run {
-        store.verify_loaded_preimages(loaded)?;
+        store.verify_preimages(loaded)?;
         for (spec, sha) in target_specs.iter().zip(launch_hashes) {
             seat_store.verify_launch_preimage_in_active(&spec.seat, sha).map_err(|_| ShellError::from(CoreError::ConfigPreimageChanged))?;
         }
@@ -202,7 +202,7 @@ pub fn run_down(
             seat_rows.push(json!({"seat": seat, "action": a, "ok": ok})); continue;
         }
         authenticate_service_registry(store, loaded)?;
-        store.verify_loaded_preimages(loaded)?;
+        store.verify_preimages(loaded)?;
         seat_store.verify_launch_preimage_in_active(seat, sha).map_err(|_| ShellError::from(CoreError::ConfigPreimageChanged))?;
         let host = session_host.ok_or(CoreError::EvidenceUnavailable)?;
         let argv = vec!["stop".into(), "--home".into(), active_home.to_string_lossy().into_owned(), "--execution".into(), seat.into(), "--timeout".into(), "10s".into()];

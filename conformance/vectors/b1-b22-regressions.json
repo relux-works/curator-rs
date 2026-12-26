@@ -3858,6 +3858,139 @@
     "bad",
     "github.com/a//b"
    ]
+  },
+  {
+   "id": "dir241-require-signers-waiver-hardened-ok-false",
+   "refs": ["B11", "HW-FCORE-012", "HW-KNOB-005"],
+   "kind": "core",
+   "op": "require_signers",
+   "args": {
+    "posture": "hardened",
+    "explicit_present": true,
+    "explicit_value": false,
+    "system_locked_waiver": true
+   },
+   "expect": {"value": false}
+  },
+  {
+   "id": "dir241-require-signers-no-waiver-hardened-refused",
+   "refs": ["B11", "HW-FCORE-012", "HW-KNOB-005"],
+   "kind": "core",
+   "op": "require_signers",
+   "args": {
+    "posture": "hardened",
+    "explicit_present": true,
+    "explicit_value": false,
+    "system_locked_waiver": false
+   },
+   "expect": {"verdict": "Refuse", "code": "hardened_floor_violation"}
+  },
+  {
+   "id": "dir241-require-signers-waiver-omitted-stays-true",
+   "refs": ["B11", "HW-FCORE-012"],
+   "kind": "core",
+   "op": "require_signers",
+   "args": {
+    "posture": "hardened",
+    "explicit_present": false,
+    "explicit_value": false,
+    "system_locked_waiver": true
+   },
+   "expect": {"value": true}
+  },
+  {
+   "id": "dir241-source-trust-waived-unsigned-allowed",
+   "refs": ["B11", "HW-FCORE-026", "HW-KNOB-010"],
+   "kind": "core",
+   "op": "source_trust",
+   "args": {
+    "posture": "hardened",
+    "source_allowed": true,
+    "require_signers": false,
+    "system_locked_waiver": true,
+    "signer_configured": false,
+    "signer_in_allowlist": false,
+    "alg": "unsigned",
+    "sig_verified": false,
+    "is_tag": false,
+    "tag_target_matches": false
+   }
+  },
+  {
+   "id": "dir241-source-trust-waived-disallowed-source-refused",
+   "refs": ["HW-FCORE-026", "HW-KNOB-005"],
+   "kind": "core",
+   "op": "source_trust",
+   "args": {
+    "posture": "hardened",
+    "source_allowed": false,
+    "require_signers": false,
+    "system_locked_waiver": true,
+    "signer_configured": false,
+    "signer_in_allowlist": false,
+    "alg": "unsigned",
+    "sig_verified": false,
+    "is_tag": false,
+    "tag_target_matches": false
+   },
+   "expect": {"verdict": "Refuse", "code": "source_not_allowed"}
+  },
+  {
+   "id": "dir241-source-trust-waived-weak-alg-closed",
+   "refs": ["HW-FCORE-024", "HW-FCORE-026"],
+   "kind": "core",
+   "op": "source_trust",
+   "args": {
+    "posture": "hardened",
+    "source_allowed": true,
+    "require_signers": false,
+    "system_locked_waiver": true,
+    "signer_configured": false,
+    "signer_in_allowlist": false,
+    "alg": "classical-weak",
+    "sig_verified": false,
+    "is_tag": false,
+    "tag_target_matches": false
+   },
+   "expect": {"verdict": "Close", "code": "signer_alg_unsupported"}
+  },
+  {
+   "id": "dir241-source-trust-waived-tag-mismatch-refused",
+   "refs": ["B14", "HW-FCORE-026"],
+   "kind": "core",
+   "op": "source_trust",
+   "args": {
+    "posture": "hardened",
+    "source_allowed": true,
+    "require_signers": false,
+    "system_locked_waiver": true,
+    "signer_configured": false,
+    "signer_in_allowlist": false,
+    "alg": "unsigned",
+    "sig_verified": false,
+    "is_tag": true,
+    "tag_target_matches": false
+   },
+   "expect": {"verdict": "Refuse", "code": "tag_commit_binding_mismatch"}
+  },
+  {
+   "id": "dir241-source-trust-waived-per-source-required-unsigned-refused",
+   "refs": ["HW-FCORE-026", "HW-KNOB-010"],
+   "kind": "core",
+   "op": "source_trust",
+   "args": {
+    "posture": "hardened",
+    "source_allowed": true,
+    "require_signers": true,
+    "system_locked_waiver": true,
+    "signer_configured": true,
+    "signer_in_allowlist": true,
+    "alg": "unsigned",
+    "sig_verified": false,
+    "is_tag": false,
+    "tag_target_matches": false
+   },
+   "expect": {"verdict": "Refuse", "code": "signer_not_authorized"}
   }
  ]
 }

@@ -2442,3 +2442,57 @@ fn pi_harness_runtime_guide_env_resolve_up_dry_run_and_preview_hygiene() -> Resu
     assert!(!f.state().join("catalog.toml").exists());
     Ok(())
 }
+
+#[test]
+fn dir241_cli_hardened_floor_allowed_sources_and_system_env_override_refusals() -> Result<()> {
+    let f = Fixture::new()?;
+    f.signed(&["codex_cli"])?;
+    // User cannot self-downgrade environments.require_source_signers to false under hardened posture.
+    f.refused(&["m", r#"set_env(knob="require_source_signers",value=false)"#], "hardened_floor_violation")?;
+    f.refused(&["--dry-run", "m", r#"set_env(knob="require_source_signers",value=false)"#], "hardened_floor_violation")?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(f.config())?)?;
+    cfg["environments"]["require_source_signers"] = json!(false);
+    f.write_config(cfg.clone())?;
+    f.refused(&["env", "status"], "hardened_floor_violation")?;
+    // Restore valid hardened config and verify unlisted source refuses source_not_allowed.
+    cfg["environments"]["require_source_signers"] = json!(true);
+    cfg["allowed_sources"] = json!(["example.invalid/only"]);
+    f.write_config(cfg)?;
+    let repo = f.root.join("repo");
+    f.refused(&["profile", "install", repo.to_str().context("repo")?, "--revision", "refs/heads/main"], "source_not_allowed")?;
+    // P1-3 + P2-B: from an unsigned commit, test malformed armor, mismatched gpgsig-sha256, bare gpgsig header, and duplicate header independently via CLI (exit 3 unsupported_signature_format).
+    let u_oid = f.git(&["commit-tree", "-m", "unsigned", "HEAD^{tree}"])?;
+    let raw_u = f.git(&["cat-file", "commit", &u_oid])?;
+    let raw_s = f.git(&["cat-file", "commit", "HEAD"])?;
+    for (refn, base, hdr) in [
+        ("badarmor", raw_u.as_str(), "\ngpgsig -----BEGIN GARBAGE-----\n fake\n\n"),
+        ("mismatch", raw_u.as_str(), "\ngpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n fake\n -----END SSH SIGNATURE-----\n\n"),
+        ("barehdr", raw_u.as_str(), "\ngpgsig\n\n"),
+        ("duphdr", raw_s.as_str(), "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n"),
+    ] {
+        let mut ch = Command::new("git").arg("-C").arg(&repo).args(["hash-object", "-w", "-t", "commit", "--stdin"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        use std::io::Write;
+        ch.stdin.take().context("stdin")?.write_all(base.replacen("\n\n", hdr, 1).as_bytes())?;
+        let out = ch.wait_with_output()?;
+        assert!(out.status.success());
+        f.git(&["update-ref", &format!("refs/heads/{refn}"), String::from_utf8(out.stdout)?.trim()])?;
+    }
+    let mut cfg_ok: Value = serde_json::from_slice(&fs::read(f.config())?)?;
+    cfg_ok["allowed_sources"] = json!(["local.invalid"]);
+    f.write_config(cfg_ok)?;
+    for refn in ["refs/heads/badarmor", "refs/heads/mismatch", "refs/heads/barehdr", "refs/heads/duphdr"] {
+        let out = f.run(&["profile", "install", repo.to_str().context("repo")?, "--revision", refn])?;
+        assert_eq!(out.status.code(), Some(3), "{refn}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(serde_json::from_slice::<Value>(&out.stderr)?.pointer("/error/code"), Some(&json!("unsupported_signature_format")));
+    }
+    // CURATOR_SYSTEM_CONFIG env override under hardened refuses policy_path_untrusted before opening.
+    let fake_sys = f.root.join("forged-sys.json");
+    fs::write(&fake_sys, serde_json::to_vec(&json!({"schema_version":12,"allowed_sources":["local.invalid"],"environments":{"require_source_signers":false},"locked":["environments.require_source_signers","allowed_sources"]}))?)?;
+    let out = f.command().args(["env", "status"]).env("CURATOR_SYSTEM_CONFIG", &fake_sys).output()?;
+    assert!(!out.status.success());
+    let err: Value = serde_json::from_str(String::from_utf8_lossy(&out.stderr).lines().last().context("stderr")?)?;
+    assert_eq!(err.pointer("/error/code").and_then(Value::as_str), Some("policy_path_untrusted"));
+    Ok(())
+}

@@ -70,7 +70,7 @@ def homes_txn.harness_bit (h : types.Harness) : Result Std.U32 := do
   | types.Harness.Pi => ok types.HARNESS_PI_BIT
 
 /-- [curator_core::types::CoreError]
-    Source: 'crates/curator-core/src/types.rs', lines 224:0-275:1
+    Source: 'crates/curator-core/src/types.rs', lines 225:0-276:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.CoreError where
@@ -241,7 +241,7 @@ def homes_txn.begin_staged_publication
   else ok (core.result.Result.Err types.CoreError.PublicationNotAdmitted)
 
 /-- [curator_core::types::PublicationPhase]
-    Source: 'crates/curator-core/src/types.rs', lines 215:0-220:1
+    Source: 'crates/curator-core/src/types.rs', lines 216:0-221:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.PublicationPhase where
@@ -665,7 +665,7 @@ def ident.validate_canonical_length
   else ok (core.result.Result.Err types.CoreError.InvalidSourceIdentity)
 
 /-- [curator_core::types::KnobKind]
-    Source: 'crates/curator-core/src/types.rs', lines 192:0-211:1
+    Source: 'crates/curator-core/src/types.rs', lines 193:0-212:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.KnobKind where
@@ -878,7 +878,7 @@ def knob.validate_waiver_hash_version
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [curator_core::types::ProfileSelKind]
-    Source: 'crates/curator-core/src/types.rs', lines 185:0-188:1
+    Source: 'crates/curator-core/src/types.rs', lines 186:0-189:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.ProfileSelKind where
@@ -932,7 +932,7 @@ def knob.validate_knob_edit
       residual
 
 /-- [curator_core::types::PlacementRule]
-    Source: 'crates/curator-core/src/types.rs', lines 170:0-173:1
+    Source: 'crates/curator-core/src/types.rs', lines 171:0-174:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.PlacementRule where
@@ -940,7 +940,7 @@ inductive types.PlacementRule where
 | WinnerFirst : types.PlacementRule
 
 /-- [curator_core::types::WinnerRule]
-    Source: 'crates/curator-core/src/types.rs', lines 163:0-166:1
+    Source: 'crates/curator-core/src/types.rs', lines 164:0-167:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.WinnerRule where
@@ -965,7 +965,7 @@ def order.emitted_ascending
     | types.PlacementRule.WinnerFirst => ok true
 
 /-- [curator_core::types::OrderCmp]
-    Source: 'crates/curator-core/src/types.rs', lines 177:0-181:1
+    Source: 'crates/curator-core/src/types.rs', lines 178:0-182:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.OrderCmp where
@@ -1157,10 +1157,11 @@ def policy.evaluate_locked_override
   else ok (core.result.Result.Ok ())
 
 /-- [curator_core::policy::evaluate_require_signers]:
-    Source: 'crates/curator-core/src/policy.rs', lines 89:0-104:1
+    Source: 'crates/curator-core/src/policy.rs', lines 91:0-111:1
     Visibility: public -/
 def policy.evaluate_require_signers
-  (posture : types.Posture) (explicit_present : Bool) (explicit_value : Bool) :
+  (posture : types.Posture) (explicit_present : Bool) (explicit_value : Bool)
+  (system_locked_waiver : Bool) :
   Result (core.result.Result Bool types.CoreError)
   := do
   match posture with
@@ -1173,11 +1174,14 @@ def policy.evaluate_require_signers
     then
       if explicit_value
       then ok (core.result.Result.Ok true)
-      else ok (core.result.Result.Err types.CoreError.HardenedFloorViolation)
+      else
+        if system_locked_waiver
+        then ok (core.result.Result.Ok false)
+        else ok (core.result.Result.Err types.CoreError.HardenedFloorViolation)
     else ok (core.result.Result.Ok true)
 
 /-- [curator_core::policy::evaluate_provider_env_override]:
-    Source: 'crates/curator-core/src/policy.rs', lines 107:0-116:1
+    Source: 'crates/curator-core/src/policy.rs', lines 114:0-123:1
     Visibility: public -/
 def policy.evaluate_provider_env_override
   (posture : types.Posture) (env_override : Bool) :
@@ -1201,7 +1205,7 @@ def policy.evaluate_provider_env_override
 def types.MAX_PROVIDER_RESPONSE_BYTES : Std.U64 := 1048576#u64
 
 /-- [curator_core::policy::evaluate_provider_response_cap]:
-    Source: 'crates/curator-core/src/policy.rs', lines 120:0-126:1
+    Source: 'crates/curator-core/src/policy.rs', lines 127:0-133:1
     Visibility: public -/
 def policy.evaluate_provider_response_cap
   (bytes : Std.U64) (truncated : Bool) :
@@ -1215,7 +1219,7 @@ def policy.evaluate_provider_response_cap
     else ok (core.result.Result.Ok ())
 
 /-- [curator_core::policy::check_startup_verified]:
-    Source: 'crates/curator-core/src/policy.rs', lines 152:0-158:1 -/
+    Source: 'crates/curator-core/src/policy.rs', lines 159:0-165:1 -/
 def policy.check_startup_verified
   (verified : Bool) : Result (core.result.Result Unit types.CoreError) := do
   if verified
@@ -1223,7 +1227,7 @@ def policy.check_startup_verified
   else ok (core.result.Result.Err types.CoreError.StartupVerificationFailed)
 
 /-- [curator_core::policy::check_startup_evidence_optional]:
-    Source: 'crates/curator-core/src/policy.rs', lines 145:0-150:1 -/
+    Source: 'crates/curator-core/src/policy.rs', lines 152:0-157:1 -/
 def policy.check_startup_evidence_optional
   (posture : types.Posture) :
   Result (core.result.Result Unit types.CoreError)
@@ -1234,7 +1238,7 @@ def policy.check_startup_evidence_optional
     ok (core.result.Result.Err types.CoreError.EvidenceUnavailable)
 
 /-- [curator_core::policy::evaluate_startup_verification]:
-    Source: 'crates/curator-core/src/policy.rs', lines 133:0-143:1
+    Source: 'crates/curator-core/src/policy.rs', lines 140:0-150:1
     Visibility: public -/
 def policy.evaluate_startup_verification
   (posture : types.Posture) (verified : Bool) (obs : types.ObservationKind) :
@@ -1248,7 +1252,7 @@ def policy.evaluate_startup_verification
     ok (core.result.Result.Err types.CoreError.EvidenceUnavailable)
 
 /-- [curator_core::policy::evaluate_env_authority]:
-    Source: 'crates/curator-core/src/policy.rs', lines 161:0-167:1
+    Source: 'crates/curator-core/src/policy.rs', lines 168:0-174:1
     Visibility: public -/
 def policy.evaluate_env_authority
   (supported : Bool) : Result (core.result.Result Unit types.CoreError) := do
@@ -1342,7 +1346,7 @@ def resolve.admit_member_pin
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [curator_core::types::SigAlg]
-    Source: 'crates/curator-core/src/types.rs', lines 152:0-159:1
+    Source: 'crates/curator-core/src/types.rs', lines 153:0-160:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.SigAlg where
@@ -1403,18 +1407,24 @@ def sig.check_source_allowed
   else ok (core.result.Result.Err types.CoreError.SourceNotAllowed)
 
 /-- [curator_core::sig::signers_required]:
-    Source: 'crates/curator-core/src/sig.rs', lines 55:0-57:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 56:0-66:1 -/
 def sig.signers_required
-  (posture : types.Posture) (require_signers : Bool) : Result Bool := do
-  if require_signers
-  then ok true
-  else
+  (posture : types.Posture) (require_signers : Bool)
+  (system_locked_waiver : Bool) :
+  Result Bool
+  := do
+  let b ←
     match posture with
     | types.Posture.Permissive => ok false
     | types.Posture.Hardened => ok true
+  if b
+  then if require_signers
+       then ok true
+       else ok (¬ system_locked_waiver)
+  else ok require_signers
 
 /-- [curator_core::sig::check_signer_configured]:
-    Source: 'crates/curator-core/src/sig.rs', lines 59:0-65:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 68:0-74:1 -/
 def sig.check_signer_configured
   (signer_configured : Bool) :
   Result (core.result.Result Unit types.CoreError)
@@ -1424,7 +1434,7 @@ def sig.check_signer_configured
   else ok (core.result.Result.Err types.CoreError.SourceSignersMissing)
 
 /-- [curator_core::sig::check_signer_in_allowlist]:
-    Source: 'crates/curator-core/src/sig.rs', lines 67:0-73:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 76:0-82:1 -/
 def sig.check_signer_in_allowlist
   (signer_in_allowlist : Bool) :
   Result (core.result.Result Unit types.CoreError)
@@ -1434,7 +1444,7 @@ def sig.check_signer_in_allowlist
   else ok (core.result.Result.Err types.CoreError.SignerNotAuthorized)
 
 /-- [curator_core::sig::check_signature_verified]:
-    Source: 'crates/curator-core/src/sig.rs', lines 75:0-81:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 84:0-90:1 -/
 def sig.check_signature_verified
   (sig_verified : Bool) :
   Result (core.result.Result Unit types.CoreError)
@@ -1444,7 +1454,7 @@ def sig.check_signature_verified
   else ok (core.result.Result.Err types.CoreError.SignerNotAuthorized)
 
 /-- [curator_core::sig::check_signed_source]:
-    Source: 'crates/curator-core/src/sig.rs', lines 83:0-97:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 92:0-106:1 -/
 def sig.check_signed_source
   (posture : types.Posture) (signer_configured : Bool)
   (signer_in_allowlist : Bool) (alg : types.SigAlg) (sig_verified : Bool)
@@ -1482,12 +1492,13 @@ def sig.check_signed_source
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [curator_core::types::SourceTrustInput]
-    Source: 'crates/curator-core/src/types.rs', lines 129:0-139:1
+    Source: 'crates/curator-core/src/types.rs', lines 129:0-140:1
     Visibility: public -/
 structure types.SourceTrustInput where
   posture : types.Posture
   source_allowed : Bool
   require_signers : Bool
+  system_locked_waiver : Bool
   signer_configured : Bool
   signer_in_allowlist : Bool
   alg : types.SigAlg
@@ -1496,7 +1507,7 @@ structure types.SourceTrustInput where
   tag_target_matches : Bool
 
 /-- [curator_core::sig::check_unsigned_tag_target]:
-    Source: 'crates/curator-core/src/sig.rs', lines 133:0-139:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 142:0-148:1 -/
 def sig.check_unsigned_tag_target
   (is_tag : Bool) (tag_target_matches : Bool) :
   Result (core.result.Result Unit types.CoreError)
@@ -1509,7 +1520,7 @@ def sig.check_unsigned_tag_target
   else ok (core.result.Result.Ok ())
 
 /-- [curator_core::sig::check_optional_sig_alg]:
-    Source: 'crates/curator-core/src/sig.rs', lines 126:0-131:1 -/
+    Source: 'crates/curator-core/src/sig.rs', lines 135:0-140:1 -/
 def sig.check_optional_sig_alg
   (posture : types.Posture) (alg : types.SigAlg) :
   Result (core.result.Result Unit types.CoreError)
@@ -1528,7 +1539,7 @@ def sig.check_optional_sig_alg
     sig.admit_sig_algorithm posture types.SigAlg.Unknown
 
 /-- [curator_core::sig::evaluate_source_trust]:
-    Source: 'crates/curator-core/src/sig.rs', lines 105:0-121:1
+    Source: 'crates/curator-core/src/sig.rs', lines 114:0-130:1
     Visibility: public -/
 def sig.evaluate_source_trust
   (input : types.SourceTrustInput) :
@@ -1538,7 +1549,9 @@ def sig.evaluate_source_trust
   let cf ← core.result.Result.Insts.CoreOpsTry.branch r
   match cf with
   | core.ops.control_flow.ControlFlow.Continue _ =>
-    let b ← sig.signers_required input.posture input.require_signers
+    let b ←
+      sig.signers_required input.posture input.require_signers
+        input.system_locked_waiver
     if b
     then
       sig.check_signed_source input.posture input.signer_configured
@@ -1954,7 +1967,7 @@ def skills.check_caps
       Unit (core.convert.FromSame types.CoreError) residual
 
 /-- [curator_core::types::SkillExecRequest]
-    Source: 'crates/curator-core/src/types.rs', lines 143:0-148:1
+    Source: 'crates/curator-core/src/types.rs', lines 144:0-149:1
     Visibility: public -/
 structure types.SkillExecRequest where
   timeout_seconds : Std.U32
@@ -2370,14 +2383,14 @@ def types.SourceTrustInput.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::SkillExecRequest}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 142:9-142:14
+    Source: 'crates/curator-core/src/types.rs', lines 143:9-143:14
     Visibility: public -/
 def types.SkillExecRequest.Insts.CoreCloneClone.clone
   (self : types.SkillExecRequest) : Result types.SkillExecRequest := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::SkillExecRequest}]
-    Source: 'crates/curator-core/src/types.rs', lines 142:9-142:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 143:9-143:14 -/
 @[reducible]
 def types.SkillExecRequest.Insts.CoreCloneClone : core.clone.Clone
   types.SkillExecRequest := {
@@ -2385,7 +2398,7 @@ def types.SkillExecRequest.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::SkillExecRequest}]
-    Source: 'crates/curator-core/src/types.rs', lines 142:16-142:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 143:16-143:20 -/
 @[reducible]
 def types.SkillExecRequest.Insts.CoreMarkerCopy : core.marker.Copy
   types.SkillExecRequest := {
@@ -2393,35 +2406,35 @@ def types.SkillExecRequest.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::SigAlg}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 151:9-151:14
+    Source: 'crates/curator-core/src/types.rs', lines 152:9-152:14
     Visibility: public -/
 def types.SigAlg.Insts.CoreCloneClone.clone
   (self : types.SigAlg) : Result types.SigAlg := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::SigAlg}]
-    Source: 'crates/curator-core/src/types.rs', lines 151:9-151:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 152:9-152:14 -/
 @[reducible]
 def types.SigAlg.Insts.CoreCloneClone : core.clone.Clone types.SigAlg := {
   clone := types.SigAlg.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::SigAlg}]
-    Source: 'crates/curator-core/src/types.rs', lines 151:16-151:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 152:16-152:20 -/
 @[reducible]
 def types.SigAlg.Insts.CoreMarkerCopy : core.marker.Copy types.SigAlg := {
   cloneInst := types.SigAlg.Insts.CoreCloneClone
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::WinnerRule}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 162:9-162:14
+    Source: 'crates/curator-core/src/types.rs', lines 163:9-163:14
     Visibility: public -/
 def types.WinnerRule.Insts.CoreCloneClone.clone
   (self : types.WinnerRule) : Result types.WinnerRule := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::WinnerRule}]
-    Source: 'crates/curator-core/src/types.rs', lines 162:9-162:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 163:9-163:14 -/
 @[reducible]
 def types.WinnerRule.Insts.CoreCloneClone : core.clone.Clone types.WinnerRule
   := {
@@ -2429,7 +2442,7 @@ def types.WinnerRule.Insts.CoreCloneClone : core.clone.Clone types.WinnerRule
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::WinnerRule}]
-    Source: 'crates/curator-core/src/types.rs', lines 162:16-162:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 163:16-163:20 -/
 @[reducible]
 def types.WinnerRule.Insts.CoreMarkerCopy : core.marker.Copy types.WinnerRule
   := {
@@ -2437,14 +2450,14 @@ def types.WinnerRule.Insts.CoreMarkerCopy : core.marker.Copy types.WinnerRule
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::PlacementRule}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 169:9-169:14
+    Source: 'crates/curator-core/src/types.rs', lines 170:9-170:14
     Visibility: public -/
 def types.PlacementRule.Insts.CoreCloneClone.clone
   (self : types.PlacementRule) : Result types.PlacementRule := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::PlacementRule}]
-    Source: 'crates/curator-core/src/types.rs', lines 169:9-169:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 170:9-170:14 -/
 @[reducible]
 def types.PlacementRule.Insts.CoreCloneClone : core.clone.Clone
   types.PlacementRule := {
@@ -2452,7 +2465,7 @@ def types.PlacementRule.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::PlacementRule}]
-    Source: 'crates/curator-core/src/types.rs', lines 169:16-169:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 170:16-170:20 -/
 @[reducible]
 def types.PlacementRule.Insts.CoreMarkerCopy : core.marker.Copy
   types.PlacementRule := {
@@ -2460,35 +2473,35 @@ def types.PlacementRule.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::OrderCmp}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 176:9-176:14
+    Source: 'crates/curator-core/src/types.rs', lines 177:9-177:14
     Visibility: public -/
 def types.OrderCmp.Insts.CoreCloneClone.clone
   (self : types.OrderCmp) : Result types.OrderCmp := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::OrderCmp}]
-    Source: 'crates/curator-core/src/types.rs', lines 176:9-176:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 177:9-177:14 -/
 @[reducible]
 def types.OrderCmp.Insts.CoreCloneClone : core.clone.Clone types.OrderCmp := {
   clone := types.OrderCmp.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::OrderCmp}]
-    Source: 'crates/curator-core/src/types.rs', lines 176:16-176:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 177:16-177:20 -/
 @[reducible]
 def types.OrderCmp.Insts.CoreMarkerCopy : core.marker.Copy types.OrderCmp := {
   cloneInst := types.OrderCmp.Insts.CoreCloneClone
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::ProfileSelKind}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 184:9-184:14
+    Source: 'crates/curator-core/src/types.rs', lines 185:9-185:14
     Visibility: public -/
 def types.ProfileSelKind.Insts.CoreCloneClone.clone
   (self : types.ProfileSelKind) : Result types.ProfileSelKind := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::ProfileSelKind}]
-    Source: 'crates/curator-core/src/types.rs', lines 184:9-184:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 185:9-185:14 -/
 @[reducible]
 def types.ProfileSelKind.Insts.CoreCloneClone : core.clone.Clone
   types.ProfileSelKind := {
@@ -2496,7 +2509,7 @@ def types.ProfileSelKind.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::ProfileSelKind}]
-    Source: 'crates/curator-core/src/types.rs', lines 184:16-184:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 185:16-185:20 -/
 @[reducible]
 def types.ProfileSelKind.Insts.CoreMarkerCopy : core.marker.Copy
   types.ProfileSelKind := {
@@ -2504,35 +2517,35 @@ def types.ProfileSelKind.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::KnobKind}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 191:9-191:14
+    Source: 'crates/curator-core/src/types.rs', lines 192:9-192:14
     Visibility: public -/
 def types.KnobKind.Insts.CoreCloneClone.clone
   (self : types.KnobKind) : Result types.KnobKind := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::KnobKind}]
-    Source: 'crates/curator-core/src/types.rs', lines 191:9-191:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 192:9-192:14 -/
 @[reducible]
 def types.KnobKind.Insts.CoreCloneClone : core.clone.Clone types.KnobKind := {
   clone := types.KnobKind.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::KnobKind}]
-    Source: 'crates/curator-core/src/types.rs', lines 191:16-191:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 192:16-192:20 -/
 @[reducible]
 def types.KnobKind.Insts.CoreMarkerCopy : core.marker.Copy types.KnobKind := {
   cloneInst := types.KnobKind.Insts.CoreCloneClone
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::PublicationPhase}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 214:9-214:14
+    Source: 'crates/curator-core/src/types.rs', lines 215:9-215:14
     Visibility: public -/
 def types.PublicationPhase.Insts.CoreCloneClone.clone
   (self : types.PublicationPhase) : Result types.PublicationPhase := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::PublicationPhase}]
-    Source: 'crates/curator-core/src/types.rs', lines 214:9-214:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 215:9-215:14 -/
 @[reducible]
 def types.PublicationPhase.Insts.CoreCloneClone : core.clone.Clone
   types.PublicationPhase := {
@@ -2540,7 +2553,7 @@ def types.PublicationPhase.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::PublicationPhase}]
-    Source: 'crates/curator-core/src/types.rs', lines 214:16-214:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 215:16-215:20 -/
 @[reducible]
 def types.PublicationPhase.Insts.CoreMarkerCopy : core.marker.Copy
   types.PublicationPhase := {
@@ -2548,14 +2561,14 @@ def types.PublicationPhase.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::CoreError}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 223:9-223:14
+    Source: 'crates/curator-core/src/types.rs', lines 224:9-224:14
     Visibility: public -/
 def types.CoreError.Insts.CoreCloneClone.clone
   (self : types.CoreError) : Result types.CoreError := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::CoreError}]
-    Source: 'crates/curator-core/src/types.rs', lines 223:9-223:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 224:9-224:14 -/
 @[reducible]
 def types.CoreError.Insts.CoreCloneClone : core.clone.Clone types.CoreError
   := {
@@ -2563,7 +2576,7 @@ def types.CoreError.Insts.CoreCloneClone : core.clone.Clone types.CoreError
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::CoreError}]
-    Source: 'crates/curator-core/src/types.rs', lines 223:16-223:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 224:16-224:20 -/
 @[reducible]
 def types.CoreError.Insts.CoreMarkerCopy : core.marker.Copy types.CoreError
   := {
@@ -2571,7 +2584,7 @@ def types.CoreError.Insts.CoreMarkerCopy : core.marker.Copy types.CoreError
 }
 
 /-- [curator_core::types::Verdict]
-    Source: 'crates/curator-core/src/types.rs', lines 279:0-283:1
+    Source: 'crates/curator-core/src/types.rs', lines 280:0-284:1
     Visibility: public -/
 @[discriminant isize]
 inductive types.Verdict where
@@ -2580,21 +2593,21 @@ inductive types.Verdict where
 | Close : Std.U16 → types.Verdict
 
 /-- [curator_core::types::{impl core::clone::Clone for curator_core::types::Verdict}::clone]:
-    Source: 'crates/curator-core/src/types.rs', lines 278:9-278:14
+    Source: 'crates/curator-core/src/types.rs', lines 279:9-279:14
     Visibility: public -/
 def types.Verdict.Insts.CoreCloneClone.clone
   (self : types.Verdict) : Result types.Verdict := do
   ok self
 
 /-- Trait implementation: [curator_core::types::{impl core::clone::Clone for curator_core::types::Verdict}]
-    Source: 'crates/curator-core/src/types.rs', lines 278:9-278:14 -/
+    Source: 'crates/curator-core/src/types.rs', lines 279:9-279:14 -/
 @[reducible]
 def types.Verdict.Insts.CoreCloneClone : core.clone.Clone types.Verdict := {
   clone := types.Verdict.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [curator_core::types::{impl core::marker::Copy for curator_core::types::Verdict}]
-    Source: 'crates/curator-core/src/types.rs', lines 278:16-278:20 -/
+    Source: 'crates/curator-core/src/types.rs', lines 279:16-279:20 -/
 @[reducible]
 def types.Verdict.Insts.CoreMarkerCopy : core.marker.Copy types.Verdict := {
   cloneInst := types.Verdict.Insts.CoreCloneClone

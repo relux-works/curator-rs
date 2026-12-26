@@ -25,8 +25,8 @@ def thenCheck (firstCheck nextCheck : Decision Unit) : Decision Unit :=
   | .Err e => .Err e
   | .Ok _ => nextCheck
 
-def signaturesRequired (p : types.Posture) (required : Bool) : Bool :=
-  match p with | .Hardened => true | .Permissive => required
+def signaturesRequired (p : types.Posture) (required waiver : Bool) : Bool :=
+  match p with | .Hardened => required || !waiver | .Permissive => required
 
 def signedSpec (p : types.Posture) (configured listed : Bool) (alg : types.SigAlg)
     (verified tag target : Bool) : Decision Unit :=
@@ -41,7 +41,7 @@ def optionalAlg (p : types.Posture) (alg : types.SigAlg) : Decision Unit :=
 
 def sourceTrustSpec (x : types.SourceTrustInput) : Decision Unit :=
   if !x.source_allowed then .Err .SourceNotAllowed
-  else if signaturesRequired x.posture x.require_signers then
+  else if signaturesRequired x.posture x.require_signers x.system_locked_waiver then
     signedSpec x.posture x.signer_configured x.signer_in_allowlist x.alg x.sig_verified
       x.is_tag x.tag_target_matches
   else thenCheck (optionalAlg x.posture x.alg) (tagCommitBindingSpec x.is_tag true x.tag_target_matches)
@@ -71,15 +71,16 @@ theorem source_ok (inp : types.SourceTrustInput) :
     sourceTrustSpec inp = .Ok () ↔
       inp.source_allowed = true ∧
       (inp.is_tag = true → inp.tag_target_matches = true) ∧
-      ((inp.posture = .Hardened ∨ inp.require_signers = true →
+      (((inp.require_signers = true ∨ (inp.posture = .Hardened ∧ inp.system_locked_waiver = false)) →
         inp.signer_configured = true ∧ sigAlgAdmitted inp.posture inp.alg ∧
           inp.signer_in_allowlist = true ∧ inp.sig_verified = true) ∧
-       (inp.posture = .Permissive → inp.require_signers = false →
+       (¬(inp.require_signers = true ∨ (inp.posture = .Hardened ∧ inp.system_locked_waiver = false)) →
         inp.alg = .Unsigned ∨ sigAlgAdmitted inp.posture inp.alg)) := by
   have optionalOk (p a) : optionalAlg p a = .Ok () ↔ a = .Unsigned ∨ sigAlgAdmitted p a := by
     cases p <;> cases a <;> simp [optionalAlg, admitSigAlgSpec, sigAlgAdmitted]
   cases hs : inp.source_allowed <;> cases hp : inp.posture <;> cases hr : inp.require_signers <;>
-    simp [sourceTrustSpec, hs, hp, hr, signaturesRequired, signed_ok, thenCheck_ok, tag_target,
+    cases hw : inp.system_locked_waiver <;>
+    simp [sourceTrustSpec, hs, hp, hr, hw, signaturesRequired, signed_ok, thenCheck_ok, tag_target,
       optionalOk, and_comm]
 
 /-! Publication (046–050). The physical preimage is checked again at commit. -/

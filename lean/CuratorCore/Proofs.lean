@@ -260,22 +260,30 @@ theorem locked_policy_dominates (user : types.Posture) (s : Std.U16) (locked : B
     policy.effective_posture user s false sp locked = ok user := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> cases locked <;> simp [policy.effective_posture]
 
-theorem hardened_floor_no_weakening (p : types.Posture) (ep ev b : Bool) :
-    (policy.evaluate_require_signers p ep ev = ok (core.result.Result.Ok b) ↔
-      (p = .Hardened ∧ ¬ (ep = true ∧ ev = false) ∧ b = true) ∨
+theorem hardened_floor_no_weakening (p : types.Posture) (ep ev slw b : Bool) :
+    (policy.evaluate_require_signers p ep ev slw = ok (core.result.Result.Ok b) ↔
+      (p = .Hardened ∧ ((ep = true ∧ ev = false ∧ slw = true ∧ b = false) ∨
+        (¬ (ep = true ∧ ev = false) ∧ b = true))) ∨
       (p = .Permissive ∧ b = (ep && ev))) ∧
-    (policy.evaluate_require_signers p ep ev =
+    (policy.evaluate_require_signers p ep ev slw =
         ok (core.result.Result.Err types.CoreError.HardenedFloorViolation) ↔
-      p = .Hardened ∧ ep = true ∧ ev = false) ∧
-    (∃ r, policy.evaluate_require_signers p ep ev = ok r) ∧
-    policy.evaluate_require_signers .Hardened true false =
+      p = .Hardened ∧ ep = true ∧ ev = false ∧ slw = false) ∧
+    (∃ r, policy.evaluate_require_signers p ep ev slw = ok r) ∧
+    (slw = false →
+      (policy.evaluate_require_signers p ep ev slw = ok (core.result.Result.Ok b) ↔
+        (p = .Hardened ∧ ¬ (ep = true ∧ ev = false) ∧ b = true) ∨
+        (p = .Permissive ∧ b = (ep && ev)))) ∧
+    policy.evaluate_require_signers .Hardened true false false =
       ok (core.result.Result.Err types.CoreError.HardenedFloorViolation) ∧
-    policy.evaluate_require_signers .Hardened true true = ok (core.result.Result.Ok true) ∧
-    policy.evaluate_require_signers .Hardened false ev = ok (core.result.Result.Ok true) ∧
-    policy.evaluate_require_signers .Permissive true false = ok (core.result.Result.Ok false) ∧
-    policy.evaluate_require_signers .Permissive true true = ok (core.result.Result.Ok true) := by
-  refine ⟨?_, ?_, ?_, rfl, rfl, ?_, rfl, rfl⟩ <;>
-    cases p <;> cases ep <;> cases ev <;> cases b <;> simp [policy.evaluate_require_signers]
+    policy.evaluate_require_signers .Hardened true false true = ok (core.result.Result.Ok false) ∧
+    policy.evaluate_require_signers .Hardened true true true = ok (core.result.Result.Ok true) ∧
+    policy.evaluate_require_signers .Hardened false false true = ok (core.result.Result.Ok true) ∧
+    policy.evaluate_require_signers .Hardened true true false = ok (core.result.Result.Ok true) ∧
+    policy.evaluate_require_signers .Hardened false ev slw = ok (core.result.Result.Ok true) ∧
+    policy.evaluate_require_signers .Permissive true false slw = ok (core.result.Result.Ok false) ∧
+    policy.evaluate_require_signers .Permissive true true slw = ok (core.result.Result.Ok true) := by
+  cases p <;> cases ep <;> cases ev <;> cases slw <;> cases b <;>
+    simp [policy.evaluate_require_signers]
 
 theorem no_env_downgrade (p : types.Posture) :
     policy.evaluate_system_path_override .Hardened true =
@@ -700,46 +708,49 @@ theorem source_admit_authorized (inp : types.SourceTrustInput) :
     (sig.evaluate_source_trust inp = ok (core.result.Result.Ok ()) ↔
       inp.source_allowed = true ∧
       (inp.is_tag = true → inp.tag_target_matches = true) ∧
-      ((inp.posture = .Hardened ∨ inp.require_signers = true →
+      (((inp.require_signers = true ∨ (inp.posture = .Hardened ∧ inp.system_locked_waiver = false)) →
         inp.signer_configured = true ∧ sigAlgAdmitted inp.posture inp.alg ∧
           inp.signer_in_allowlist = true ∧ inp.sig_verified = true) ∧
-       (inp.posture = .Permissive → inp.require_signers = false →
+       (¬(inp.require_signers = true ∨ (inp.posture = .Hardened ∧ inp.system_locked_waiver = false)) →
         inp.alg = .Unsigned ∨ sigAlgAdmitted inp.posture inp.alg))) ∧
     sig.evaluate_source_trust inp = ok (sourceTrustSpec inp) ∧
     (inp.is_tag = true → inp.tag_target_matches = false →
       sig.evaluate_source_trust inp ≠ ok (core.result.Result.Ok ())) ∧
     (∃ r, sig.evaluate_source_trust inp = ok r) ∧
-    sig.evaluate_source_trust
-      { posture := .Hardened, source_allowed := true, require_signers := false,
-        signer_configured := true, signer_in_allowlist := true, alg := .SshEd25519,
-        sig_verified := true, is_tag := false, tag_target_matches := false } =
-      ok (core.result.Result.Ok ()) ∧
-    sig.evaluate_source_trust
-      { posture := .Hardened, source_allowed := true, require_signers := false,
-        signer_configured := true, signer_in_allowlist := true, alg := .Unknown,
-        sig_verified := true, is_tag := false, tag_target_matches := false } =
-      ok (core.result.Result.Err types.CoreError.SignerAlgUnsupported) ∧
-    sig.evaluate_source_trust
-      { posture := .Hardened, source_allowed := true, require_signers := false,
-        signer_configured := true, signer_in_allowlist := true, alg := .SshEd25519,
-        sig_verified := true, is_tag := true, tag_target_matches := true } =
-      ok (core.result.Result.Ok ()) ∧
-    sig.evaluate_source_trust
-      { posture := .Hardened, source_allowed := true, require_signers := false,
-        signer_configured := true, signer_in_allowlist := true, alg := .SshEd25519,
-        sig_verified := true, is_tag := true, tag_target_matches := false } =
-      ok (core.result.Result.Err types.CoreError.TagCommitBindingMismatch) ∧
-    sig.evaluate_source_trust
-      { posture := .Permissive, source_allowed := true, require_signers := false,
-        signer_configured := false, signer_in_allowlist := false, alg := .Unsigned,
-        sig_verified := false, is_tag := true, tag_target_matches := false } =
-      ok (core.result.Result.Err types.CoreError.TagCommitBindingMismatch) := by
-  refine ⟨?_, source_trust_eq inp, ?_, ⟨_, source_trust_eq inp⟩, ?_, ?_, ?_, ?_, ?_⟩
+    (inp.system_locked_waiver = false →
+      (sig.evaluate_source_trust inp = ok (core.result.Result.Ok ()) ↔
+        inp.source_allowed = true ∧
+        (inp.is_tag = true → inp.tag_target_matches = true) ∧
+        ((inp.posture = .Hardened ∨ inp.require_signers = true →
+          inp.signer_configured = true ∧ sigAlgAdmitted inp.posture inp.alg ∧
+            inp.signer_in_allowlist = true ∧ inp.sig_verified = true) ∧
+         (inp.posture = .Permissive → inp.require_signers = false →
+          inp.alg = .Unsigned ∨ sigAlgAdmitted inp.posture inp.alg)))) ∧
+    -- Overlapping-fault witnesses 1..8 and positive controls:
+    sig.evaluate_source_trust ⟨.Hardened, false, false, true, false, false, .Unknown, false, true, false⟩ = ok (.Err .SourceNotAllowed) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, false, false, .ReservedPq, false, true, false⟩ = ok (.Err .SourceSignersMissing) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .Unknown, true, true, false⟩ = ok (.Err .SignerAlgUnsupported) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, true, true, true, false, .SshEd25519, false, true, false⟩ = ok (.Err .SignerNotAuthorized) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .Unsigned, false, true, false⟩ = ok (.Err .TagCommitBindingMismatch) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, true, true, true, true, .Unsigned, false, false, false⟩ = ok (.Err .SignerNotAuthorized) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, true, true, false, false, .Unsigned, false, false, false⟩ = ok (.Err .SourceSignersMissing) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .ReservedPq, false, false, false⟩ = ok (.Err .SignerAlgUnsupported) ∧
+    sig.evaluate_source_trust ⟨.Permissive, true, false, true, false, false, .Unknown, false, false, false⟩ = ok (.Err .SignerAlgUnsupported) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .ClassicalWeak, false, false, false⟩ = ok (.Err .SignerAlgUnsupported) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .ClassicalWeak, true, false, false⟩ = ok (.Err .SignerAlgUnsupported) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .SshEd25519, true, false, false⟩ = ok (.Ok ()) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, false, true, true, .SshEd25519, true, true, true⟩ = ok (.Ok ()) ∧
+    sig.evaluate_source_trust ⟨.Hardened, true, false, true, false, false, .Unsigned, false, false, false⟩ = ok (.Ok ()) := by
+  refine ⟨?_, source_trust_eq inp, ?_, ⟨_, source_trust_eq inp⟩, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simpa only [source_trust_eq, Result.ok.injEq] using source_ok inp
   · intro hit htm hok
     rw [source_trust_eq, Result.ok.injEq] at hok
     have ht := ((source_ok inp).mp hok).2.1 hit
     simp [htm] at ht
+  · intro hw
+    rw [source_trust_eq, Result.ok.injEq, source_ok]
+    cases inp.posture <;> cases inp.require_signers <;> simp [hw]
   all_goals rw [source_trust_eq]; rfl
 
 theorem signature_algorithm_no_fallback (p : types.Posture) (alg : types.SigAlg)
@@ -755,6 +766,8 @@ theorem signature_algorithm_no_fallback (p : types.Posture) (alg : types.SigAlg)
     (∃ r, sig.admit_sig_algorithm p alg = ok r) ∧
     ((inp.alg = .ReservedPq ∨ inp.alg = .Unknown) →
       sig.evaluate_source_trust inp ≠ ok (core.result.Result.Ok ())) ∧
+    (inp.posture = .Hardened → inp.alg = .ClassicalWeak →
+      sig.evaluate_source_trust inp ≠ ok (core.result.Result.Ok ())) ∧
     sig.admit_sig_algorithm p .SshEd25519 = ok (core.result.Result.Ok ()) ∧
     sig.admit_sig_algorithm p .SkSshEd25519 = ok (core.result.Result.Ok ()) ∧
     sig.admit_sig_algorithm .Permissive .ClassicalWeak = ok (core.result.Result.Ok ()) ∧
@@ -762,7 +775,7 @@ theorem signature_algorithm_no_fallback (p : types.Posture) (alg : types.SigAlg)
       ok (core.result.Result.Err types.CoreError.SignerAlgUnsupported) ∧
     sig.admit_sig_algorithm p .Unsigned =
       ok (core.result.Result.Err types.CoreError.SignerNotAuthorized) := by
-  refine ⟨?_, ?_, ?_, ⟨_, admit_alg_eq p alg⟩, ?_, ?_, ?_, rfl, rfl, ?_⟩
+  refine ⟨?_, ?_, ?_, ⟨_, admit_alg_eq p alg⟩, ?_, ?_, ?_, ?_, rfl, rfl, ?_⟩
   · cases p <;> cases alg <;> simp [admit_alg_eq, admitSigAlgSpec, sigAlgAdmitted]
   · cases p <;> cases alg <;> simp [admit_alg_eq, admitSigAlgSpec]
   · cases p <;> cases alg <;> simp [admit_alg_eq, admitSigAlgSpec]
@@ -770,7 +783,13 @@ theorem signature_algorithm_no_fallback (p : types.Posture) (alg : types.SigAlg)
     have h := ((source_admit_authorized inp).1.mp hok).2.2
     rcases halg with h1 | h1 <;> rw [h1] at h <;>
       cases hp : inp.posture <;> cases hrs : inp.require_signers <;>
-      simp [hp, hrs, sigAlgAdmitted] at h
+      cases hw : inp.system_locked_waiver <;>
+      simp [hp, hrs, hw, sigAlgAdmitted] at h
+  · intro hp halg hok
+    have h := ((source_admit_authorized inp).1.mp hok).2.2
+    rw [hp, halg] at h
+    cases hrs : inp.require_signers <;> cases hw : inp.system_locked_waiver <;>
+      simp [hrs, hw, sigAlgAdmitted] at h
   all_goals cases p <;> rfl
 
 private theorem budget_eq (n e : Std.U32) :
