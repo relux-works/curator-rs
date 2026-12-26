@@ -105,6 +105,7 @@ fn dir_open_flags() -> rustix::fs::OFlags {
 fn directory(path: &Path, create: bool) -> Result<Descriptor, ProfileError> {
     directory_stop(path, create, None)?.ok_or(ProfileError::Invalid("directory"))
 }
+pub(crate) fn open_dir_fd(path: &Path, create: bool) -> Result<std::os::fd::OwnedFd, ProfileError> { directory(path, create).map(|d| d.0) }
 fn directory_stop(path: &Path, create: bool, stop_ids: Option<&BTreeSet<FileId>>) -> Result<Option<Descriptor>, ProfileError> {
     use nix::{sys::stat::{Mode, fstat, fstatat, mkdirat}, unistd::Uid};
     use rustix::fs::{CWD, Mode as RMode, OFlags, openat};
@@ -359,7 +360,7 @@ pub fn validate_codex_vendor_skills_dir(path: &Path, allow_absent: bool) -> Resu
     fn walk(fd: std::os::fd::OwnedFd, uid: u32, entries: &mut usize, depth: u32) -> Result<(), ProfileError> {
         if depth > 64 { return Err(CoreError::PathDepthExceeded.into()); }
         let meta = fstat(fd.as_raw_fd())?;
-        if meta.st_mode & nix::libc::S_IFMT != nix::libc::S_IFDIR || meta.st_uid != uid { return Err(CoreError::PathEscapeRefused.into()); }
+        if meta.st_mode & nix::libc::S_IFMT != nix::libc::S_IFDIR || meta.st_uid != uid || meta.st_mode & 0o022 != 0 { return Err(CoreError::PathEscapeRefused.into()); }
         let (dir_fd, mut subdirs) = (fd.try_clone()?, Vec::new());
         let dir_raw = dir_fd.as_raw_fd();
         for item in nix::dir::Dir::from(fd)?.iter() {
@@ -368,7 +369,7 @@ pub fn validate_codex_vendor_skills_dir(path: &Path, allow_absent: bool) -> Resu
             if raw.contains(&b'/') || raw.contains(&b'\\') || raw.contains(&0) { return Err(CoreError::PathInvalidComponent.into()); }
             *entries += 1; if *entries > 16_384 { return Err(CoreError::ClosureBudgetExceeded.into()); }
             let m = fstatat(Some(dir_raw), Path::new(<std::ffi::OsStr as OsStrExt>::from_bytes(&raw)), AtFlags::AT_SYMLINK_NOFOLLOW)?;
-            if m.st_uid != uid { return Err(CoreError::PathEscapeRefused.into()); }
+            if m.st_uid != uid || m.st_mode & 0o022 != 0 { return Err(CoreError::PathEscapeRefused.into()); }
             match m.st_mode & nix::libc::S_IFMT {
                 nix::libc::S_IFLNK => return Err(CoreError::PathEscapeRefused.into()),
                 nix::libc::S_IFREG if m.st_nlink != 1 => return Err(CoreError::PathEscapeRefused.into()),
@@ -703,7 +704,7 @@ fn source_allow_and_signers(config: &MachineConfig, source: &SourceId) -> Result
     let env = raw.get("environments").unwrap_or(&Value::Null);
     let explicit = env.get("require_source_signers").and_then(Value::as_bool);
     let (mut explicit_empty, mut keys) = (false, Vec::new());
-    if let Some(signers) = env.get("source_signers").and_then(|v| v.get(source.as_str())).and_then(Value::as_array) {
+    if let Some(signers) = crate::config_store::source_signers_entry(raw, source.as_str()).and_then(|(_, v)| v.as_array()) {
         if signers.is_empty() { explicit_empty = true; }
         for signer in signers {
             if signer.get("type").and_then(Value::as_str) != Some("ssh") { return Err(CoreError::SignerAlgUnsupported.into()); }
@@ -726,7 +727,7 @@ fn evaluate_selected_member_object(
 ) -> Result<gitops::SourceTrustReceipt, ProfileError> {
     if let Some((oid, exp_tag)) = rec_obj {
         let mut res = gitops::resolve_commit(repo, oid)?;
-        if res.is_tag { res.expected_tag = exp_tag.clone(); }
+        res.expected_tag = exp_tag.clone();
         if res.commit != commit { return Err(CoreError::TagCommitBindingMismatch.into()); }
         return gitops::verify_git_object_trust_with_waiver(repo, &res, pol.posture, pol.allowed, pol.require_signers, pol.waiver, &pol.signers);
     }
@@ -832,7 +833,7 @@ fn class_char(p: &[char]) -> Option<(char, &[char])> {
 }
 /// A non-empty `[...]` body after `[`: whether `c` is in it and the pattern after `]`. Only `^`
 /// negates (matching Go `filepath.Match`, where `!` is literal); `lo-hi` is an inclusive range.
-fn glob_class(p: &[char], c: char) -> Option<(bool, &[char])> {
+fn glob_class(p: &[char], c: char, ci: bool) -> Option<(bool, &[char])> {
     let (negated, mut p) = match p.split_first() {
         Some(('^', rest)) => (true, rest),
         _ => (false, p),
@@ -849,31 +850,41 @@ fn glob_class(p: &[char], c: char) -> Option<(bool, &[char])> {
             Some(('-', rest)) => class_char(rest)?,
             _ => (lo, rest),
         };
-        (hit, first, p) = (hit || (lo..=hi).contains(&c), false, rest);
+        let m = (lo..=hi).contains(&c)
+            || (ci && ((lo..=hi).contains(&c.to_ascii_lowercase()) || (lo..=hi).contains(&c.to_ascii_uppercase())));
+        (hit, first, p) = (hit || m, false, rest);
     }
 }
-/// Go `filepath.Match` grammar for `source:` revocations: `*` spans no `/`, `?` is one non-`/`
-/// character, `[...]` a character class and `\c` the literal `c`. The pattern is pre-validated.
-fn glob(p: &[char], t: &[char]) -> bool {
-    match (p.split_first(), t.split_first()) {
-        (None, _) => t.is_empty(),
-        (Some(('*', rest)), next) => glob(rest, t) || next.is_some_and(|(c, tail)| *c != '/' && glob(p, tail)),
-        (Some(('?', rest)), Some((c, tail))) => *c != '/' && glob(rest, tail),
-        (Some(('[', rest)), Some((c, tail))) => glob_class(rest, *c).is_some_and(|(hit, rest)| hit && glob(rest, tail)),
-        (Some(('\\', rest)), Some((c, tail))) => rest.split_first().is_some_and(|(e, rest)| e == c && glob(rest, tail)),
-        (Some((e, rest)), Some((c, tail))) => e == c && glob(rest, tail),
-        (Some(_), None) => false,
+fn glob(p: &[char], t: &[char], ci: bool) -> bool {
+    let (mut pi, mut ti, mut star) = (0usize, 0usize, None::<(usize, usize)>);
+    let eq = |a: char, b: char| a == b || (ci && a.eq_ignore_ascii_case(&b));
+    let back = |star: &mut Option<(usize, usize)>, pi: &mut usize, ti: &mut usize| -> bool {
+        let Some((sp, st)) = (*star).filter(|&(_, st)| t.get(st).is_some_and(|&c| c != '/')) else { return false };
+        *star = Some((sp, st + 1)); *pi = sp + 1; *ti = st + 1; true
+    };
+    while let Some(&tc) = t.get(ti) {
+        match p.get(pi) {
+            Some('*') => { star = Some((pi, ti)); pi += 1; }
+            Some('?') if tc != '/' => { pi += 1; ti += 1; }
+            Some('[') => if let Some((true, rest)) = p.get(pi + 1..).and_then(|s| glob_class(s, tc, ci)) { pi = p.len() - rest.len(); ti += 1; } else if !back(&mut star, &mut pi, &mut ti) { return false; }
+            Some('\\') if p.get(pi + 1).is_some_and(|&e| eq(e, tc)) => { pi += 2; ti += 1; }
+            Some(&e) if !matches!(e, '?' | '[' | '\\') && eq(e, tc) => { pi += 1; ti += 1; }
+            _ if !back(&mut star, &mut pi, &mut ti) => return false,
+            _ => {}
+        }
     }
+    while p.get(pi) == Some(&'*') { pi += 1; }
+    pi == p.len()
 }
-/// Go `ErrBadPattern` cases: an unterminated or empty class, a bare `-`/`]` inside a class, or a
-/// trailing `\`.
-fn glob_valid(p: &[char]) -> bool {
-    match p.split_first() {
-        None => true,
-        Some(('[', rest)) => glob_class(rest, '\0').is_some_and(|(_, rest)| glob_valid(rest)),
-        Some(('\\', rest)) => rest.split_first().is_some_and(|(_, rest)| glob_valid(rest)),
-        Some((_, rest)) => glob_valid(rest),
+fn glob_valid(mut p: &[char]) -> bool {
+    while let Some((c, rest)) = p.split_first() {
+        p = match c {
+            '[' => match glob_class(rest, '\0', false) { Some((_, next)) => next, None => return false },
+            '\\' => match rest.split_first() { Some((_, next)) => next, None => return false },
+            _ => rest,
+        };
     }
+    true
 }
 /// `HW-PARITY-004` (`P0-4`): `audit.revocations` refuses a member when an entry names its content
 /// hash (`sha256:<hex>` or bare hex, any listed tree hash), its commit, or `source:<glob>` over any
@@ -893,8 +904,8 @@ fn check_revoked(config: &MachineConfig, kind: &str, name: &str, sources: &[&str
     }
     let hit = |entry: &str| match entry.trim().strip_prefix("source:") {
         Some(pattern) => {
-            let pattern: Vec<char> = pattern.trim().chars().collect();
-            sources.iter().filter(|s| !s.is_empty()).any(|s| glob(&pattern, &s.chars().collect::<Vec<_>>()))
+            let pat: Vec<char> = pattern.trim().chars().collect();
+            sources.iter().filter(|s| !s.is_empty()).any(|s| glob(&pat, &s.chars().collect::<Vec<_>>(), true))
         }
         None => {
             let wanted = entry.trim().trim_start_matches("sha256:").to_ascii_lowercase();
@@ -1296,7 +1307,7 @@ impl Closure<'_> {
         let reference = declared_reference(declaration)?;
         if !same {
             let url = value_string(declaration, "git", "requires declaration")?;
-            let id = SourceId::parse(url)?;
+            let id = SourceId::parse_network_uri(url)?;
             let reference = reference.ok_or(ProfileError::Invalid("explicit revision, tag or range required"))?;
             let (repo, res, proof) = open_source(home, url, &id, &reference, self.policy)?;
             return Ok(Some(ExternalSource { source: id, commit: res.commit, object: res.object, expected_tag: res.expected_tag, repo, raw: url.into(), proof }));
@@ -3604,7 +3615,7 @@ mod tests {
         text.chars().collect()
     }
     fn matches(pattern: &str, text: &str) -> bool {
-        glob_valid(&chars(pattern)) && glob(&chars(pattern), &chars(text))
+        glob_valid(&chars(pattern)) && glob(&chars(pattern), &chars(text), false)
     }
 
     // Claim (P1, Go `filepath.Match`): `source:` globs support classes, ranges, `^` negation (`!`

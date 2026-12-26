@@ -26,7 +26,7 @@ use curator_wire::{
     ident::{AttachmentSlot, HarnessExt, ProfileId, RepoRelPath, SeatName, ServiceName, provider_role},
     json_ccj,
     knob::{KnobAddress, parse_knob_string},
-    providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, parse_provider_system, valid_env_key},
+    providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, is_s4_forbidden_env_name, parse_provider_system, safe_launch_env},
     skill::SkillInstallMode,
 };
 use serde_json::{Value, json};
@@ -363,13 +363,7 @@ impl Cli {
         } else {
             let home = home.ok_or(WireError::ConfigUnavailable)?;
             let raw = if home.is_absolute() { home.clone() } else { std::env::current_dir()?.join(&home) };
-            let canonical = match fs::symlink_metadata(&home) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(CoreError::PathEscapeRefused.into());
-                }
-                Ok(_) => fs::canonicalize(&home)?,
-                Err(_) => home,
-            };
+            let canonical = curator_shell::fs_safe::validate_home_path(&home)?;
             (canonical, Some(raw))
         };
         let mut paths = ConfigPaths::new(home, config.clone());
@@ -1433,13 +1427,13 @@ impl Cli {
         }
         for (key, value) in result.env_overlay.iter().flatten() {
             if key != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
-                provider_env(&mut command, key, value)?;
+                provider_env(&mut command, key, value, harness)?;
             }
         }
         for binding in result.env.iter().flatten() {
             let (key, value) = binding.split_once('=').ok_or(WireError::ProviderInvalidResponse)?;
             if key != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
-                provider_env(&mut command, key, value)?;
+                provider_env(&mut command, key, value, harness)?;
             }
         }
         if let Some((run, session_dir)) = &attachment_run {
@@ -2613,11 +2607,6 @@ fn validated_executable(raw: &str) -> Result<PathBuf> {
     }
     Ok(canonical)
 }
-fn safe_env_key(key: &str) -> bool {
-    !key.is_empty()
-        && !key.contains(['\0', '='])
-        && !["DYLD_", "LD_", "CURATOR_", "HALIGWARD_", "ARCHON_"].iter().any(|prefix| key.starts_with(prefix))
-}
 const SAFE_LOOKUP_KEYS: [&str; 9] = [
     "PATH",
     "HOME",
@@ -2644,10 +2633,7 @@ fn baseline_host_env(config: &Value) -> BTreeMap<String, String> {
         .flatten().filter_map(Value::as_str);
     let mut env = baseline_lookup_env();
     for key in extra {
-        if safe_env_key(key)
-            && valid_env_key(key)
-            && key != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
-            && !["ARCHON_", "CURATOR_"].iter().any(|p| key.starts_with(p))
+        if !is_s4_forbidden_env_name(key)
             && let Ok(value) = std::env::var(key)
             && !value.contains('\0') {
             env.insert(key.to_owned(), value);
@@ -2667,8 +2653,8 @@ fn compile_request_env(home: &Path, resolved: &Value) -> Result<Vec<String>> {
     merged.insert("HOME".into(), home.to_str().ok_or(WireError::ConfigUnavailable)?.into());
     Ok(merged.into_iter().map(|(k, v)| format!("{k}={v}")).collect())
 }
-fn provider_env(command: &mut Command, key: &str, value: &str) -> Result<()> {
-    if !safe_env_key(key) || value.contains('\0') {
+fn provider_env(command: &mut Command, key: &str, value: &str, harness: Harness) -> Result<()> {
+    if !safe_launch_env(key, value, harness) {
         return Err(WireError::ProviderInvalidResponse.into());
     }
     command.env(key, value);

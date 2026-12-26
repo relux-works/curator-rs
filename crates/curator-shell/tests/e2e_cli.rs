@@ -620,7 +620,7 @@ fn semver_ranges_git_failures_and_status_check() -> Result {
     let e = E2e::new()?;
     for (tag, body) in [("v1.0.0", "One zero."), ("v1.2.0", "One two."), ("v2.0.0", "Two zero.")] {
         e.commit(&[("agent-context.json", ctx("starter", json!([{"path":"ROOT.md"}]), json!({})), 0o644), ("ROOT.md", format!("{body}\n"), 0o644)])?;
-        e.git(&["tag", tag])?;
+        e.git(&["tag", "-s", tag, "-m", tag])?;
     }
     e.config(json!({}))?;
     assert!(install(&e, "pinned", &["--range", "^1.0.0"])?.status.success());

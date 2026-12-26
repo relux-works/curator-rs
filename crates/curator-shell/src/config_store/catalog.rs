@@ -136,8 +136,9 @@ fn read_catalog(store: &ConfigStore, loaded: &LoadedConfig) -> Result<Option<Str
     let legacy_present = ["catalog.toml", "runtimes.toml", "engines.toml"].iter().any(|name| {
         !matches!(fs::symlink_metadata(home.join(".haligward").join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     });
+    let raw = store.paths.raw_home_dir.as_deref().unwrap_or(home);
     if store.paths.user_override().is_some() || !home.is_absolute()
-        || std::env::var("HOME").ok().as_deref() != Some(path_text(home)?)
+        || std::env::var("HOME").ok().as_deref() != Some(path_text(raw)?)
         || loaded.source_path.as_ref().is_some_and(|p| *p != home.join(".curator/config.json"))
         || legacy_present {
         return Err(CoreError::PolicyPathUntrusted.into());

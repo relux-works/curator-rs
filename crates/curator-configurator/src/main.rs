@@ -71,8 +71,10 @@ fn parse_cli() -> Result<(ConfigPaths, Flags, Vec<String>), ShellError> {
         }
     }
     let home = home.ok_or(WireError::ConfigUnavailable)?;
-    home.to_str().ok_or(WireError::ConfigUnavailable)?;
-    Ok((ConfigPaths::new(home, config), flags, args))
+    let raw = if home.is_absolute() { home.clone() } else { std::env::current_dir()?.join(&home) };
+    let canonical = curator_shell::fs_safe::validate_home_path(&home)?;
+    canonical.to_str().ok_or(WireError::ConfigUnavailable)?;
+    Ok((ConfigPaths::new(canonical, config).with_raw_home(raw), flags, args))
 }
 fn text_args(
     flags: &mut Flags,

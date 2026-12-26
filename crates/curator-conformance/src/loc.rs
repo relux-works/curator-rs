@@ -318,9 +318,9 @@ pub const COMPAT_EXCEPTIONS: [(&str, &str); 5] = [
     ),
     // Built-in native credential directory name for Antigravity (`SPEC-024` `HW-PARITY-001`).
     ("crates/curator-shell/src/homes.rs", "gemini"),
-    // Security Audit S4 forbidden MCP env-name blocklist entries (`SPEC-024` `HW-PARITY-005`).
-    ("crates/curator-shell/src/mcp_native.rs", "npm_config"),
-    ("crates/curator-shell/src/mcp_native.rs", "gemini_api_key"),
+    // Security Audit S4 forbidden env-name blocklist entries (`SPEC-024` `HW-PARITY-005`).
+    ("crates/curator-wire/src/providers_wire.rs", "npm_config"),
+    ("crates/curator-wire/src/providers_wire.rs", "gemini_api_key"),
 ];
 
 /// Whether `word`, seen in the file at `path`, is a scoped compatibility word.

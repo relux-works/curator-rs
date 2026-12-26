@@ -538,7 +538,7 @@ impl ConfigStore {
             json!({"schema_version":1,"skills_root":path_text(&skills)?,"projects":{}});
         for path in self.paths.read_paths() {
             path_text(&path)?;
-            match fs_safe::read_state_observation(&path) {
+            match fs_safe::read_user_config_observation(&path)? {
                 Observation::Present(bytes) => {
                     preimages.insert(path.clone(), Some(json_ccj::sha256_hex(&bytes)));
                     if source_path.is_none() {
@@ -805,9 +805,19 @@ pub(crate) fn redact(mut value: Value) -> Value {
     }
     value
 }
+pub(crate) fn source_signers_entry<'a>(raw: &'a Value, source: &str) -> Option<(&'a str, &'a Value)> {
+    let map = raw.pointer("/environments/source_signers")?.as_object()?;
+    map.get_key_value(source)
+        .or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(source)))
+        .map(|(k, v)| (k.as_str(), v))
+}
 fn show_env(raw: &Value, address: Option<&KnobAddress>) -> Value {
     let raw = redact(raw.clone());
-    let value = address.map(address_path).map_or_else(|| raw.get("environments"), |p| at(&raw, &p));
+    let value = match address {
+        None => raw.get("environments"),
+        Some(KnobAddress::SourceSignersFor { source }) => source_signers_entry(&raw, source.as_str()).map(|(_, v)| v),
+        Some(a) => at(&raw, &address_path(a)),
+    };
     match value {
         Some(value) => json!({"observation":"present","value":value}),
         None => json!({"observation":"absent"}),
@@ -847,10 +857,10 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
     };
     Ok(match address {
         KnobAddress::SourceSignersAll => true,
-        KnobAddress::SourceSignersFor { .. } => {
+        KnobAddress::SourceSignersFor { source } => {
             let new = value.as_array().ok_or(WireError::InvalidKnobValue)?;
             new.is_empty()
-                || at(loaded.effective.raw(), &address_path(&address)).and_then(Value::as_array)
+                || source_signers_entry(loaded.effective.raw(), source.as_str()).and_then(|(_, v)| v.as_array())
                     .is_some_and(|old| old.iter().any(|s| !new.contains(s)))
         }
         KnobAddress::Provider { .. } | KnobAddress::Attachment { .. } => {
@@ -1051,7 +1061,12 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             }
         }
     }
-    let path = address_path(&address);
+    let mut path = address_path(&address);
+    if let KnobAddress::SourceSignersFor { source } = &address
+        && let Some((existing, _)) = source_signers_entry(&raw, source.as_str())
+            .or_else(|| source_signers_entry(loaded.effective.raw(), source.as_str())) {
+        path = segments(&["environments", "source_signers", existing]);
+    }
     let locked = loaded.system_locks.iter().any(|k| overlaps(&path, &lock_path(k)));
     if let KnobAddress::Isolation { profile, .. } = &address {
         knob::validate_isolation_profile_sel(
@@ -1893,6 +1908,17 @@ pub(crate) mod tests {
         };
         fs::write(&real_sys_file, b"{}")?;
         assert!(matches!(epc.verify_fresh(), Err(crate::ShellError::Core(CoreError::ConfigPreimageChanged))));
+        // Unlocked inherited system signer updated via mixed-case user mutation reuses canonical spelling.
+        let k1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        let sys_u = json!({"schema_version":12,"environments":{"source_signers":{"example.com/org/repo":[{"type":"ssh","key":k1}]}}});
+        let loaded_u = LoadedConfig {
+            user_raw: user_hard.clone(), effective: merged(&user_hard, &sys_u, &[])?, system_locks: vec![],
+            preimage_sha256: BTreeMap::new(), source_path: None, system_raw: sys_u, system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(), fixed_system_paths: vec![], env_system_override: None,
+            system_preimages: BTreeMap::new(), user_paths: None, synthetic_waiver: false,
+        };
+        let out_u = ConfigStore::evaluate_chain(&loaded_u, Path::new("/tmp/u.json"), &[(ConfigOp::SetSourceSigners(SourceId::parse("example.com/org/REPO")?, json!([{"type":"ssh","key":k1}])), true, true)], true)?;
+        assert!(out_u[0].user_raw.pointer("/environments/source_signers/example.com~1org~1repo").is_some());
         Ok(())
     }
 }

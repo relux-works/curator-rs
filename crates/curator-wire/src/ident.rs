@@ -110,15 +110,17 @@ impl ProfileId {
     }
 }
 fn valid_host(s: &str) -> bool {
-    if !s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) {
-        return false;
-    }
-    for b in s.bytes() {
-        if !curator_core::ident::is_valid_host_byte(b.to_ascii_lowercase()) {
-            return false;
-        }
-    }
-    true
+    !s.is_empty() && s.split('.').all(|l| {
+        !l.is_empty()
+            && l.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && l.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+            && l.bytes().all(|b| curator_core::ident::is_valid_host_byte(b.to_ascii_lowercase()))
+    })
+}
+fn valid_userinfo(u: &str) -> bool {
+    !u.is_empty() && u.len() <= 64
+        && u.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && u.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 impl SourceId {
     /// Accepts a canonical ID in addition to Go's network URL/SCP inputs.
@@ -138,7 +140,7 @@ impl SourceId {
             }
             let (authority, path) = rest.split_once('/').ok_or(fail.clone())?;
             let host = match authority.split_once('@') {
-                Some((user, h)) if !user.is_empty() && !user.contains(':') => h,
+                Some((user, h)) if valid_userinfo(user) => h,
                 Some(_) => return Err(fail),
                 None => authority,
             };
@@ -148,7 +150,7 @@ impl SourceId {
                 return Err(fail);
             }
             let host = match authority.split_once('@') {
-                Some((user, h)) if !user.is_empty() => h,
+                Some((user, h)) if valid_userinfo(user) => h,
                 Some(_) => return Err(fail),
                 None => authority,
             };
@@ -156,8 +158,14 @@ impl SourceId {
         } else {
             value.split_once('/').ok_or(fail.clone())?
         };
-        let path = path.trim_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
+        let mut path = path.trim_matches('/');
+        while let Some(c) = path.len().checked_sub(4)
+            && c > 0
+            && path.as_bytes().get(c - 1) != Some(&b'/')
+            && path.as_bytes().get(c..).is_some_and(|s| s.eq_ignore_ascii_case(b".git"))
+        {
+            path = path.get(..c).ok_or(fail.clone())?;
+        }
         if !valid_host(host) || RepoRelPath::parse(path).is_err() {
             return Err(fail);
         }
@@ -171,7 +179,9 @@ impl SourceId {
         if !raw.contains("://") && !raw.split_once(':').is_some_and(|(host, _)| !host.contains('/')) {
             return Err(WireError::InvalidSourceIdentity);
         }
-        Self::parse(raw)
+        let id = Self::parse(raw)?;
+        if id.as_str().starts_with("local.invalid/") { return Err(WireError::InvalidSourceIdentity); }
+        Ok(id)
     }
     pub fn matches_prefix(&self, prefix: &str) -> bool {
         matches_prefix(self.as_str(), prefix)

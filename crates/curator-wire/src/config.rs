@@ -136,8 +136,9 @@ pub fn validate_startup(v: &Value) -> Result<u8> {
 }
 pub fn validate_signers(v: &Value, all: bool) -> Result<()> {
     if all {
+        let mut folded = BTreeSet::new();
         for (source, signers) in object(v)? {
-            if SourceId::parse(source)?.as_str() != source {
+            if SourceId::parse(source)?.as_str() != source || !folded.insert(source.to_ascii_lowercase()) {
                 return Err(WireError::InvalidSourceIdentity);
             }
             validate_signers(signers, false)?;
@@ -188,7 +189,11 @@ pub fn validate_runtime_for(harness: Harness, v: &Value) -> Result<()> {
     Ok(())
 }
 pub fn validate_runtime(v: &Value) -> Result<()> {
-    shape(v, "enabled:b binary:s adapter:s credential_store:s allowed_models:a notes:s")?;
+    let obj = shape(v, "enabled:b binary:s adapter:s credential_store:s allowed_models:a notes:s")?;
+    if ["binary", "adapter"].iter().any(|k| obj.get(*k).and_then(Value::as_str).is_some_and(|s| s.chars().any(char::is_control)))
+        || obj.get("notes").and_then(Value::as_str).is_some_and(|s| s.chars().any(crate::providers_wire::hidden)) {
+        return Err(WireError::InvalidKnobValue);
+    }
     if let Some(v) = v.get("credential_store") {
         enumeration(v, "native|file|keychain")?;
     }
@@ -200,6 +205,7 @@ pub fn validate_runtime(v: &Value) -> Result<()> {
             if id.is_empty()
                 || id.chars().count() > 128
                 || id.chars().any(|c| c.is_whitespace() || c.is_control())
+                || m.get("notes").and_then(Value::as_str).is_some_and(|s| s.chars().any(crate::providers_wire::hidden))
                 || !seen.insert(id)
             {
                 return Err(WireError::InvalidKnobValue);
@@ -379,12 +385,10 @@ fn validate_environments(v: &Value, schema: u64) -> Result<()> {
                     }
                 }
             }
-            "native_home" => {
-                for (h, v) in object(value)? {
-                    harness_key(h)?;
-                    string(v)?;
-                }
-            }
+            "native_home" => for (h, v) in object(value)? {
+                harness_key(h)?;
+                if string(v)?.chars().any(char::is_control) { return Err(WireError::InvalidKnobValue); }
+            },
             "permissions" | "forms" | "claude_settings_mode" | "in_place_mode" | "scoped_current" => {
                 for (p, v) in object(value)? {
                     ProfileId::parse(p)?;
@@ -484,6 +488,8 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
             continue;
         }
         match key.as_str() {
+            "skills_root" | "worktree_alias_pattern" if string(value)?.chars().any(char::is_control) => return Err(WireError::InvalidKnobValue),
+            "preferred_locale" if string(value)?.chars().any(crate::providers_wire::hidden) => return Err(WireError::InvalidKnobValue),
             "adapter_mode" => enumeration(value, "auto|symlink|copy")?,
             "security_posture" => enumeration(value, "permissive|hardened")?,
             "default_agents" => {
@@ -608,7 +614,7 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                     if !["python3-v1", "sh-v1", "node-v1"].contains(&k.as_str()) {
                         return Err(WireError::UnknownField);
                     }
-                    string(v)?;
+                    if string(v)?.chars().any(char::is_control) { return Err(WireError::InvalidKnobValue); }
                 }
             }
             "locked" => {

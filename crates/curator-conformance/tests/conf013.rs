@@ -471,7 +471,7 @@ fn loc_scoped_exceptions_apply_only_in_their_file() {
         "gemini"
     ));
     assert!(loc::is_excepted(
-        "crates/curator-shell/src/mcp_native.rs",
+        "crates/curator-wire/src/providers_wire.rs",
         "npm_config"
     ));
     assert!(!loc::is_excepted(
@@ -479,21 +479,21 @@ fn loc_scoped_exceptions_apply_only_in_their_file() {
         "npm_config"
     ));
     assert!(loc::is_excepted(
-        "crates/curator-shell/src/mcp_native.rs",
+        "crates/curator-wire/src/providers_wire.rs",
         "gemini_api_key"
     ));
     assert!(!loc::is_excepted(
         "crates/curator-shell/src/profiles.rs",
         "gemini_api_key"
     ));
-    // Each exception is word-scoped too: `homes.rs` does not shield the S4 words, `mcp_native.rs`
+    // Each exception is word-scoped too: `homes.rs` does not shield the S4 words, `providers_wire.rs`
     // does not shield a bare `gemini`.
     assert!(!loc::is_excepted(
         "crates/curator-shell/src/homes.rs",
         "npm_config"
     ));
     assert!(!loc::is_excepted(
-        "crates/curator-shell/src/mcp_native.rs",
+        "crates/curator-wire/src/providers_wire.rs",
         "gemini"
     ));
 }

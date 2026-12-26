@@ -256,7 +256,12 @@ pub fn parse_knob_value(address: &KnobAddress, value: Value) -> Result<KnobValue
         }
         CurrentProfile if value.is_null() => Ok(KnobValue::Null),
         PassableEnvNames if value.is_null() => Ok(KnobValue::Null),
-        AllowedSources | McpPackageAllowlist | PassableEnvNames => Ok(KnobValue::Strings(
+        AllowedSources => {
+            let list: Vec<String> = serde_json::from_value(value).map_err(|_| invalid.clone())?;
+            if list.iter().any(|s| !crate::ident::is_valid_source_prefix(s)) { return Err(invalid); }
+            Ok(KnobValue::Strings(list))
+        }
+        McpPackageAllowlist | PassableEnvNames => Ok(KnobValue::Strings(
             serde_json::from_value(value).map_err(|_| invalid)?,
         )),
         SourceSignersAll | SourceSignersFor { .. } => {

@@ -484,13 +484,21 @@ fn cache_keys_and_origin_are_collision_safe() -> Result {
 fn bare_local_repository_and_lightweight_tag_work() -> Result {
     let f = Fixture::new()?;
     run(&f.repo, &["tag", "light"])?;
+    run(&f.repo, &["tag", "-s", "signed", "-m", "release"])?;
     let bare = f._temp.path().join("bare.git");
     run(&f.repo, &["clone", "--bare", f.repo.to_str().ok_or("source")?, bare.to_str().ok_or("bare")?])?;
     let mut req = f.request()?;
     req.source = bare.to_str().ok_or("bare")?.into();
     req.ref_spec = "refs/tags/light".into();
+    assert!(matches!(f.manager().install_profile(req.clone()), Err(ProfileError::Core(CoreError::SignerNotAuthorized))));
+    req.ref_spec = "refs/tags/signed".into();
     let report = f.manager().install_profile(req)?;
     assert_eq!(report.lock.members.len(), 3);
+    let cached = gitops::local_cache_dir(&f.home, bare.to_str().ok_or("bare")?)?;
+    let light = gitops::resolve_reference(&cached, "refs/tags/light")?;
+    let receipt = gitops::verify_git_object_trust(&cached, &light, Posture::Permissive, true, false, &[])?;
+    assert_eq!(receipt.outcome, gitops::SourcePolicyOutcome::PermissiveUnsigned);
+    assert!(receipt.into_proof().is_none());
     Ok(())
 }
 #[test]
@@ -1894,7 +1902,7 @@ fn range_install_pins_the_commit_and_sync_re_resolves() -> Result {
     let first = run(&f.repo, &["rev-parse", "HEAD"])?;
     write(&f.repo, "ROOT.md", "Major two.\n")?;
     f.commit()?;
-    run(&f.repo, &["tag", "v2.0.0"])?;
+    run(&f.repo, &["tag", "-s", "v2.0.0", "-m", "release"])?;
     let mut req = f.request()?;
     req.ref_spec = "range:^1.0.0".into();
     let manager = f.manager();
@@ -1913,14 +1921,14 @@ fn range_install_pins_the_commit_and_sync_re_resolves() -> Result {
     let mut root = f.root()?;
     set(&mut root, "/requires/contexts/base/range", json!("^1.0.0"))?;
     f.set_root(root)?;
-    run(&f.repo, &["tag", "v1.2.0"])?;
+    run(&f.repo, &["tag", "-s", "v1.2.0", "-m", "release"])?;
     let mut req = f.request()?;
     req.ref_spec = "range:~1.2".into();
     let bound = temp()?;
     ProfileManager::new(bound.path().join("home")).install_profile(req.clone())?;
     write(&f.repo, "ROOT.md", "Minor three.\n")?;
     f.commit()?;
-    run(&f.repo, &["tag", "v1.3.0"])?;
+    run(&f.repo, &["tag", "-s", "v1.3.0", "-m", "release"])?;
     let mismatch = temp()?;
     let refused = ProfileManager::new(mismatch.path().join("home")).install_profile(req);
     assert!(matches!(refused, Err(ProfileError::Core(CoreError::SameRepoCommitMismatch))));

@@ -287,11 +287,14 @@ fn render_fields(value: &Value, format: OutputFormat, fields: &[String]) -> Resu
     if matches!(format, OutputFormat::Json) || value.get("error").is_some() {
         return json();
     }
+    fn clean(s: &str) -> String {
+        s.replace(|c| crate::providers_wire::hidden(c) && !matches!(c, '\n' | '\r' | '\t'), "")
+    }
     fn cell(v: Option<&Value>) -> Result<String> {
         match v {
-            Some(Value::String(s)) => Ok(s.clone()),
+            Some(Value::String(s)) => Ok(clean(s)),
             None | Some(Value::Null) => Ok(String::new()),
-            Some(v) => String::from_utf8(json_ccj::canonical(v)?).map_err(|_| WireError::InvalidJson),
+            Some(v) => Ok(clean(&String::from_utf8(json_ccj::canonical(v)?).map_err(|_| WireError::InvalidJson)?)),
         }
     }
     fn keys(map: Option<&Map<String, Value>>, fields: &[String]) -> Result<Vec<String>> {
@@ -304,7 +307,8 @@ fn render_fields(value: &Value, format: OutputFormat, fields: &[String]) -> Resu
         Ok(fields.to_vec())
     }
     fn csv(s: &str) -> String {
-        if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.into() }
+        let s = clean(s);
+        if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
     }
     if let Some(rows) = value.as_array() {
         if !rows.iter().all(Value::is_object) {
@@ -328,13 +332,10 @@ fn render_fields(value: &Value, format: OutputFormat, fields: &[String]) -> Resu
         return Ok(out);
     }
     if let Some(map) = value.as_object() {
+        let esc = |s: String| s.replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t");
         let mut out = String::new();
         for key in keys(Some(map), fields)? {
-            out.push_str(&format!(
-                "{}:{}\n",
-                csv(&key),
-                cell(map.get(&key))?.replace('\n', "\\n").replace('\r', "\\r")
-            ));
+            out.push_str(&format!("{}:{}\n", esc(csv(&key)), esc(cell(map.get(&key))?)));
         }
         return Ok(out);
     }

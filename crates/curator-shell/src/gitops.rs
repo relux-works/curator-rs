@@ -57,47 +57,26 @@ impl Drop for GitChild {
 fn git(repo: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, ProfileError> {
     git_exec(repo, args, false, &[])
 }
-/// Read-only extraction of credential helpers and HTTP version from operator gitconfig
-/// for authenticated private HTTPS fetches. Never forwards URL rewrites, hooks, or ambient GIT_*.
+/// Read-only extraction of credential helpers and HTTP version from operator global gitconfig
+/// for authenticated private HTTPS fetches. Never reads CWD/system config or ambient GIT_*.
 fn https_transport_config() -> Vec<String> {
     let mut command = Command::new("git");
-    command.env_clear();
+    command.current_dir("/").env_clear();
     for key in ["PATH", "HOME", "XDG_CONFIG_HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
+        if let Some(value) = std::env::var_os(key) { command.env(key, value); }
     }
-    command.envs([("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")]);
-    command.args(["config", "--list", "--null"]);
-    let Ok(output) = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
+    command.envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")]);
+    command.args(["config", "--global", "--list", "--null"]);
+    let Ok((status, stdout, _)) = crate::providers::run_bounded(command, &[], Duration::from_secs(5), 1_048_576, true) else { return Vec::new(); };
+    if !status.success() { return Vec::new(); }
     let mut extra = Vec::new();
-    for entry in output.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
-        let Ok(text) = std::str::from_utf8(entry) else {
-            continue;
-        };
-        let Some((key, value)) = text.split_once('\n') else {
-            continue;
-        };
-        if value.contains(['\0', '\n', '\r']) {
-            continue;
-        }
+    for entry in stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let Some((key, value)) = std::str::from_utf8(entry).ok().and_then(|t| t.split_once('\n')) else { continue; };
+        if key.contains(['=', '\0', '\n', '\r']) || value.contains(['\0', '\n', '\r']) { continue; }
         let allowed = key == "credential.helper"
             || (key.starts_with("credential.") && key.ends_with(".helper"))
             || (key == "http.version" && matches!(value, "HTTP/1.1" | "HTTP/2"));
-        if allowed {
-            extra.push("-c".into());
-            extra.push(format!("{key}={value}"));
-        }
+        if allowed { extra.extend(["-c".into(), format!("{key}={value}")]); }
     }
     extra
 }
@@ -712,7 +691,8 @@ pub(crate) fn verify_git_object_trust_with_waiver(
     }
     let headers = object_headers(&raw)?;
     let lines: Vec<_> = headers.split(|b| *b == b'\n').collect();
-    let mut binding = !resolved.is_tag;
+    let is_tag_ref = resolved.is_tag || resolved.expected_tag.is_some();
+    let mut binding = !is_tag_ref || (!resolved.is_tag && resolved.object == resolved.commit);
     // A configured signer policy for the source demands a verified signature even when the
     // posture and `require_source_signers` leave signatures optional.
     let require_signers = require_signers || !trusted_signers.is_empty();
@@ -730,6 +710,9 @@ pub(crate) fn verify_git_object_trust_with_waiver(
         else if NON_SSH.iter().any(|m| has_line(m)) { SigKind::NonSsh }
         else if raw.windows(b"-----BEGIN ".len()).any(|w| w == b"-----BEGIN ") { SigKind::Malformed }
         else { SigKind::Absent }
+    } else if resolved.expected_tag.is_some() {
+        // Lightweight tag: carries no signed tag object (`SPEC-021 HW-CORE-007`).
+        SigKind::Absent
     } else {
         let signatures: Vec<_> = lines.iter().filter_map(|l| l.split(|b| *b == b' ').next()).filter(|n| *n == b"gpgsig" || *n == b"gpgsig-sha256").collect();
         let expected = if resolved.object.len() == 40 { b"gpgsig".as_slice() } else { b"gpgsig-sha256".as_slice() };
@@ -771,7 +754,7 @@ pub(crate) fn verify_git_object_trust_with_waiver(
     evaluate_source_trust(SourceTrustInput {
         posture, source_allowed, require_signers, system_locked_waiver: waiver.is_active(),
         signer_configured: !trusted_signers.is_empty(), signer_in_allowlist: authorized,
-        alg: algorithm, sig_verified: verified, is_tag: resolved.is_tag, tag_target_matches: binding,
+        alg: algorithm, sig_verified: verified, is_tag: is_tag_ref, tag_target_matches: binding,
     })?;
     let proof = verified.then(|| VerifiedObjectProof { source, commit: resolved.commit.clone(), repo: repo_dir.into() });
     let outcome = if verified { SourcePolicyOutcome::Verified } else { SourcePolicyOutcome::PermissiveUnsigned };

@@ -13,7 +13,9 @@ use curator_wire::{
     WireError,
     ident::{HarnessExt, ProfileId, matches_prefix},
     json_ccj::{self, sha256_hex},
-    providers_wire::valid_env_key,
+};
+pub use curator_wire::providers_wire::{
+    FORBIDDEN_MCP_ENV_NAMES, FORBIDDEN_MCP_ENV_PREFIXES, is_s4_forbidden_env_name,
 };
 use serde_json::{Value, json};
 use std::{
@@ -23,31 +25,6 @@ use std::{
 
 pub const CAPABILITY: &str = "profile-mcp-native-writer-v1";
 pub const PUBLISHED: &str = "MCP configuration installed. Authentication not checked.";
-/// S4 exact names (compared ASCII-uppercased): shell startup/option hooks, manager and home
-/// selectors, resolver, TLS-trust and proxy redirection, and credential variables no profile MCP
-/// server may request. Any `*_PROXY` name is refused by suffix as well.
-pub const FORBIDDEN_MCP_ENV_NAMES: [&str; 63] = [
-    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
-    "PS4", "PROMPT_COMMAND", "ZDOTDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
-    "XDG_STATE_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY",
-    "RES_OPTIONS", "HOSTALIASES", "LOCALDOMAIN", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-    "PATHEXT", "COMSPEC", "WINDIR", "SYSTEMROOT", "__PYVENV_LAUNCHER__", "RUBYOPT", "RUBYLIB",
-    "PERLLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "GCONV_PATH", "SSH_AUTH_SOCK",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_CLOUD_QUOTA_PROJECT", "KIMI_API_KEY", "MOONSHOT_API_KEY", "AGY_ADC_AUTH",
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME", "KIMI_CODE_HOME", "ANTIGRAVITY_HOME", "PI_CODING_AGENT_DIR", "CSK_PROJECT_ROOT",
-    "GEMINI_API_KEY",
-];
-/// S4 prefixes (compared ASCII-uppercased): dynamic loaders, interpreter injection, exported shell
-/// functions, manager namespaces, cloud credential families, Git hooks (`GIT_SSH`, `GIT_ASKPASS`,
-/// `GIT_EXEC_PATH`, `GIT_CONFIG_*`) and package-index redirection (pip, uv and the `npm_config`
-/// family, a code-injection route).
-pub const FORBIDDEN_MCP_ENV_PREFIXES: [&str; 13] = [
-    "LD_", "DYLD_", "PYTHON", "NODE_", "PERL5", "BASH_FUNC_", "HALIGWARD_", "ARCHON_", "CURATOR_",
-    "AWS_", "GIT_", "PIP_", "UV_",
-];
 
 /// One admitted MCP package server (`stdio` only: no other transport is qualified for writes).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,17 +112,6 @@ fn valid_name(name: &str) -> bool {
     name.len() <= 128
         && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-/// S4 forbidden-env predicate shared by native MCP writers and `attachment-provider/v1`.
-/// Names and prefixes match case-insensitively: Python reads `*_proxy` in any case, and the
-/// `npm_config` family is read case-insensitively as well.
-pub fn is_s4_forbidden_env_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    !valid_env_key(name)
-        || FORBIDDEN_MCP_ENV_NAMES.contains(&upper.as_str())
-        || FORBIDDEN_MCP_ENV_PREFIXES.iter().any(|p| upper.starts_with(p))
-        || upper.starts_with("NPM_CONFIG")
-        || upper.ends_with("_PROXY")
 }
 /// S4: refuses a forbidden or malformed name, then applies the `passable_env_names` ceiling.
 pub fn validate_mcp_env_name(name: &str, policy: &McpPolicy) -> Result<(), ProfileError> {
@@ -378,13 +344,14 @@ fn toml_string_value(t: &[u8], start: usize, end: usize) -> Result<String, Profi
 }
 /// Validates inline tables (`{ k = v, ... }`) and arrays (`[ ... ]`) inside a TOML value span:
 /// rejects empty member values and duplicate keys within any inline table.
-fn validate_toml_value(t: &[u8], start: usize, end: usize) -> Result<(), ProfileError> {
+fn validate_toml_value(t: &[u8], start: usize, end: usize, depth: usize) -> Result<(), ProfileError> {
     let i = ws(t, start, true);
     if i >= end {
         return Err(bad());
     }
     match t.get(i) {
         Some(b'{') => {
+            if depth >= json_ccj::MAX_DEPTH { return Err(bad()); }
             let mut j = ws(t, i + 1, true);
             let mut seen = BTreeSet::<Vec<String>>::new();
             while j < end && t.get(j) != Some(&b'}') {
@@ -398,7 +365,7 @@ fn validate_toml_value(t: &[u8], start: usize, end: usize) -> Result<(), Profile
                     return Err(bad());
                 }
                 let trimmed = val_end - t.get(val_start..val_end).ok_or_else(bad)?.iter().rev().take_while(|c| b" \t\r\n".contains(c)).count();
-                validate_toml_value(t, val_start, trimmed)?;
+                validate_toml_value(t, val_start, trimmed, depth + 1)?;
                 j = ws(t, val_end, true);
                 if t.get(j) == Some(&b',') {
                     j = ws(t, j + 1, true);
@@ -412,6 +379,7 @@ fn validate_toml_value(t: &[u8], start: usize, end: usize) -> Result<(), Profile
             Ok(())
         }
         Some(b'[') => {
+            if depth >= json_ccj::MAX_DEPTH { return Err(bad()); }
             let mut j = ws(t, i + 1, true);
             while j < end && t.get(j) != Some(&b']') {
                 if t.get(j) == Some(&b'#') {
@@ -424,7 +392,7 @@ fn validate_toml_value(t: &[u8], start: usize, end: usize) -> Result<(), Profile
                 }
                 let trimmed = elem_end - t.get(j..elem_end).ok_or_else(bad)?.iter().rev().take_while(|c| b" \t\r\n".contains(c)).count();
                 if trimmed > j {
-                    validate_toml_value(t, j, trimmed)?;
+                    validate_toml_value(t, j, trimmed, depth + 1)?;
                 }
                 j = ws(t, elem_end, true);
                 if t.get(j) == Some(&b',') {
@@ -459,7 +427,7 @@ fn toml_unique_keys(t: &[u8]) -> Result<(), ProfileError> {
             Kind::KeyValue(path, value) => {
                 let end = scan(t, value, b"\n#")?;
                 let trimmed = end - t.get(value..end).ok_or_else(bad)?.iter().rev().take_while(|c| b" \t\r".contains(c)).count();
-                validate_toml_value(t, value, trimmed)?;
+                validate_toml_value(t, value, trimmed, 0)?;
                 seen.insert([scope.as_slice(), path.as_slice()].concat())
             }
             Kind::Blank => true,
@@ -608,7 +576,7 @@ fn json_value_end(b: &[u8], i: usize) -> Result<usize, ProfileError> {
             loop {
                 match b.get(j).ok_or_else(unreadable)? {
                     b'"' => j = json_string_end(b, j)?,
-                    b'{' | b'[' => (depth, j) = (depth + 1, j + 1),
+                    b'{' | b'[' => { depth += 1; if depth > json_ccj::MAX_DEPTH { return Err(unreadable()); } j += 1; }
                     b'}' | b']' => {
                         depth = depth.checked_sub(1).ok_or_else(unreadable)?;
                         j += 1;
@@ -655,21 +623,23 @@ fn json_object(b: &[u8], i: usize) -> Result<(Vec<Member>, usize), ProfileError>
 /// Refuses a JSON document holding a duplicate object key at any depth; values (floats included)
 /// are only delimited, so the bytes must already parse.
 pub(crate) fn json_unique_keys(b: &[u8]) -> Result<(), ProfileError> {
-    fn value(b: &[u8], i: usize) -> Result<usize, ProfileError> {
+    fn value(b: &[u8], i: usize, depth: usize) -> Result<usize, ProfileError> {
         let i = jws(b, i);
         match b.get(i) {
             Some(b'{') => {
+                if depth >= json_ccj::MAX_DEPTH { return Err(unreadable()); }
                 let (members, close) = json_object(b, i)?;
-                members.iter().try_for_each(|m| value(b, m.value.0).map(drop))?;
+                members.iter().try_for_each(|m| value(b, m.value.0, depth + 1).map(drop))?;
                 Ok(close + 1)
             }
             Some(b'[') => {
+                if depth >= json_ccj::MAX_DEPTH { return Err(unreadable()); }
                 let mut j = jws(b, i + 1);
                 if b.get(j) == Some(&b']') {
                     return Ok(j + 1);
                 }
                 loop {
-                    j = jws(b, value(b, j)?);
+                    j = jws(b, value(b, j, depth + 1)?);
                     match b.get(j) {
                         Some(b',') => j += 1,
                         Some(b']') => return Ok(j + 1),
@@ -680,7 +650,7 @@ pub(crate) fn json_unique_keys(b: &[u8]) -> Result<(), ProfileError> {
             _ => json_value_end(b, i),
         }
     }
-    if jws(b, value(b, 0)?) == b.len() { Ok(()) } else { Err(unreadable()) }
+    if jws(b, value(b, 0, 0)?) == b.len() { Ok(()) } else { Err(unreadable()) }
 }
 fn json_entries(b: &[u8]) -> Result<BTreeMap<String, Option<Vec<u8>>>, ProfileError> {
     json_ccj::validate(b)?;

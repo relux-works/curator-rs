@@ -13,7 +13,7 @@ pub const MAX_PRESETS: usize = 64;
 pub const MAX_PRESET_SEATS: usize = 64;
 pub const MAX_PRESET_DESCRIPTION_BYTES: usize = 256;
 
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202F}'
         | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
 }
@@ -272,10 +272,43 @@ pub fn valid_env_key(key: &str) -> bool {
     key.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
         && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-fn safe_launch_env(key: &str, value: &str) -> bool {
-    valid_env_key(key)
-        && !value.contains('\0')
-        && !["DYLD_", "LD_", "HALIGWARD_", "ARCHON_", "CURATOR_"].iter().any(|p| key.starts_with(p))
+pub const FORBIDDEN_MCP_ENV_NAMES: [&str; 63] = [
+    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
+    "PS4", "PROMPT_COMMAND", "ZDOTDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+    "XDG_STATE_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY",
+    "RES_OPTIONS", "HOSTALIASES", "LOCALDOMAIN", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "PATHEXT", "COMSPEC", "WINDIR", "SYSTEMROOT", "__PYVENV_LAUNCHER__", "RUBYOPT", "RUBYLIB",
+    "PERLLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "GCONV_PATH", "SSH_AUTH_SOCK",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_QUOTA_PROJECT", "KIMI_API_KEY", "MOONSHOT_API_KEY", "AGY_ADC_AUTH",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME", "KIMI_CODE_HOME", "ANTIGRAVITY_HOME", "PI_CODING_AGENT_DIR", "CSK_PROJECT_ROOT",
+    "GEMINI_API_KEY",
+];
+pub const FORBIDDEN_MCP_ENV_PREFIXES: [&str; 13] = [
+    "LD_", "DYLD_", "PYTHON", "NODE_", "PERL5", "BASH_FUNC_", "HALIGWARD_", "ARCHON_", "CURATOR_",
+    "AWS_", "GIT_", "PIP_", "UV_",
+];
+pub fn is_s4_forbidden_env_name(name: &str) -> bool {
+    let u = name.to_ascii_uppercase();
+    !valid_env_key(name) || FORBIDDEN_MCP_ENV_NAMES.contains(&u.as_str())
+        || FORBIDDEN_MCP_ENV_PREFIXES.iter().any(|p| u.starts_with(p))
+        || u.starts_with("NPM_CONFIG") || u.ends_with("_PROXY")
+}
+const SAFE_LAUNCH_LOOKUP: [&str; 10] = [
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TERM", "TERM_PROGRAM", "COLORTERM", "LANG", "LC_ALL",
+];
+pub fn safe_launch_env(key: &str, value: &str, harness: Harness) -> bool {
+    if !valid_env_key(key) || value.contains('\0') { return false; }
+    let own = match harness {
+        Harness::Antigravity => matches!(key, "ANTIGRAVITY_HOME" | "ANTIGRAVITY_APP_DATA_DIR" | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" | "AGY_CLI_DISABLE_AUTO_UPDATE"),
+        Harness::ClaudeCode => key == "CLAUDE_CONFIG_DIR",
+        Harness::CodexCli => key == "CODEX_HOME",
+        Harness::KimiCode => key == "KIMI_CODE_HOME",
+        Harness::Pi => key == "PI_CODING_AGENT_DIR",
+    };
+    SAFE_LAUNCH_LOOKUP.contains(&key) || own || !is_s4_forbidden_env_name(key)
 }
 pub const MAX_SERVICE_ENTRY_BYTES: usize = 16_384;
 pub const MAX_SERVICES: usize = 64;
@@ -611,13 +644,13 @@ impl LaunchCompileResult {
         if value.protocol != RUNTIME_PROVIDER_PROTOCOL || value.binary.is_empty() {
             return Err(WireError::ProviderInvalidResponse);
         }
-        parse_provider_system(&value.system)?;
+        let harness = parse_provider_system(&value.system)?;
         if value.binary.contains('\0')
             || value.argv.as_ref().is_some_and(|args| args.iter().any(|a| a.contains('\0')))
             || value.env.as_ref().is_some_and(|env| {
-                env.iter().any(|e| !e.split_once('=').is_some_and(|(k, v)| safe_launch_env(k, v)))
+                env.iter().any(|e| !e.split_once('=').is_some_and(|(k, v)| safe_launch_env(k, v, harness)))
             })
-            || value.env_overlay.as_ref().is_some_and(|env| env.iter().any(|(k, v)| !safe_launch_env(k, v)))
+            || value.env_overlay.as_ref().is_some_and(|env| env.iter().any(|(k, v)| !safe_launch_env(k, v, harness)))
             || value.home.as_ref()
                 .is_some_and(|home| !std::path::Path::new(home).is_absolute() || home.contains('\0')) {
             return Err(WireError::ProviderInvalidResponse);
@@ -815,13 +848,8 @@ impl SkillRuntimeErrorBody {
             .find(|e| e.code() == self.code).unwrap_or(ProviderInvalidResponse)
     }
 }
-/// Skill env keys: loader, shell-startup, interpreter-option and control variables are never
-/// forwarded (`SHELLOPTS=xtrace` + `PS4='$(cmd)'` alone would run `cmd` before any script).
 pub fn validate_skill_env_key(key: &str) -> bool {
-    const EXACT: [&str; 16] = ["PATH", "HOME", "TMPDIR", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
-        "PS4", "CDPATH", "GLOBIGNORE", "GCONV_PATH", "LOCPATH", "NLSPATH", "RUBYOPT", "NODE_OPTIONS"];
-    const PREFIXES: [&str; 7] = ["LD_", "DYLD_", "HALIGWARD_", "ARCHON_", "CURATOR_", "PYTHON", "PERL5"];
-    valid_env_key(key) && !EXACT.contains(&key) && !PREFIXES.iter().any(|p| key.starts_with(p))
+    !is_s4_forbidden_env_name(key) && !["CDPATH", "GLOBIGNORE", "LOCPATH", "NLSPATH"].contains(&key.to_ascii_uppercase().as_str())
 }
 
 /// The replaceable provider owns the compiled model vocabulary.

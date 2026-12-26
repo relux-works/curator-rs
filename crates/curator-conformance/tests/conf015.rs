@@ -877,7 +877,7 @@ fn conf015_control_parity_ceilings_detect_overflow() {
 #[test]
 fn conf015_control_scoped_strip_boundary_exceptions() -> TestResult {
     let homes = "crates/curator-shell/src/homes.rs";
-    let mcp = "crates/curator-shell/src/mcp_native.rs";
+    let mcp = "crates/curator-wire/src/providers_wire.rs";
     let gemini_dir = "const NATIVE: &str = \".gemini\";\n";
     let s4 = "const S4: [&str; 2] = [\"NPM_CONFIG\", \"GEMINI_API_KEY\"];\n";
     for (file, plant, red) in [
