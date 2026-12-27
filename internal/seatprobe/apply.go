@@ -218,7 +218,10 @@ func readOpRecord(opsDir, seat string) (SeatOperationRecord, bool, error) {
 		return SeatOperationRecord{}, false, err
 	}
 	p := opRecordPath(opsDir, seat)
-	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err := checkNoSymlinkAncestors(p); err != nil {
+		return SeatOperationRecord{}, false, err
+	}
+	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return SeatOperationRecord{}, false, nil
@@ -233,6 +236,9 @@ func readOpRecord(opsDir, seat string) (SeatOperationRecord, bool, error) {
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 || st.Mode&0o077 != 0 {
 		return SeatOperationRecord{}, false, fmt.Errorf("unsafe operation record %s", p)
+	}
+	if os.Geteuid() == 0 && effectiveOwnerUID(p, st) != 0 {
+		return SeatOperationRecord{}, false, fmt.Errorf("untrusted non-root operation record %s (uid=%d)", p, st.Uid)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxOpRecordBytes+1))
 	if err != nil {
@@ -1750,7 +1756,7 @@ func ApplySeatV2(ctx context.Context, opts ApplyOptions) (ApplyReport, error) {
 	// Stage 9: Copy public proxy artifacts + post-copy /healthz recheck (closes copy TOCTOU),
 	// then materialize managed skills/AGENTS.md, workspace+plan.json, and .zshenv blocks.
 	sourceEnvDir := filepath.Join(filepath.Dir(pol.Runtime.ProxyReadyFile), "env")
-	if err := SyncSeatProxyArtifacts(pol.Config.Home, sourceEnvDir, opID.UID, acct.UID, acct.GID, receipt.Artifacts, receipt.CABundleSHA256, true); err != nil {
+	if err := SyncSeatProxyArtifactsWithRunDir(pol.Config.Home, sourceEnvDir, dirs.RunDir, opID.UID, acct.UID, acct.GID, receipt.Artifacts, receipt.CABundleSHA256, true); err != nil {
 		return fail(rep, err)
 	}
 	postProbe, postErr := probeFn(ctx, pol.EffectiveProxyPort)

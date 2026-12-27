@@ -36,7 +36,17 @@ var (
 	rlimitShellBinary = "/bin/sh"
 	taskpolicyBinary  = "/usr/sbin/taskpolicy"
 	niceBinary        = "/usr/bin/nice"
+	envBinary         = "/usr/bin/env"
 )
+
+func isShellInjectionEnvKey(key string) bool {
+	u := strings.ToUpper(strings.TrimSpace(key))
+	switch u {
+	case "SHELLOPTS", "BASHOPTS", "BASH_ENV", "ENV", "PS4", "IFS", "CDPATH", "GLOBIGNORE", "FPATH", "ZDOTDIR":
+		return true
+	}
+	return strings.HasPrefix(u, "BASH_") || strings.HasPrefix(u, "LD_") || strings.HasPrefix(u, "DYLD_")
+}
 
 // rlimitExecScript is a compile-time constant POSIX shell wrapper with zero
 // string interpolation. Positional arguments ($1=max_procs, $2=max_open_files,
@@ -145,6 +155,9 @@ func checkResourcePolicyBinaries(rp ResolvedResourcePolicy) error {
 	if err := checkNode(rlimitShellBinary, 0, 0, 0022, true); err != nil {
 		return err
 	}
+	if err := checkNode(envBinary, 0, 0, 0022, true); err != nil {
+		return err
+	}
 	if rp.QoS != ResourceQoSDefault {
 		if err := checkNode(taskpolicyBinary, 0, 0, 0022, true); err != nil {
 			return err
@@ -162,8 +175,13 @@ func checkResourcePolicyBinaries(rp ResolvedResourcePolicy) error {
 // `/usr/bin/sandbox-exec -f <profile.sb> ...`) with hard+soft kernel rlimits,
 // macOS taskpolicy QoS clamping, and nice priority before exec-ing into the
 // Seatbelt-confined process.
+//
+// Security invariant: outer `/bin/sh` runs with a hardcoded minimal environment
+// (`PATH=/usr/bin:/bin`) so seat/profile env vars (e.g. `SHELLOPTS`/`PS4`) can
+// NEVER execute code outside Seatbelt; seat env vars are injected only inside
+// `sandbox-exec` via `/usr/bin/env -i`.
 func wrapWithResourcePolicy(spec ExecSpec, rp ResolvedResourcePolicy) ExecSpec {
-	args := make([]string, 0, len(spec.Args)+12)
+	args := make([]string, 0, len(spec.Args)+len(spec.Env)+16)
 	args = append(args,
 		"-c", rlimitExecScript, "curator-seat-rlimit",
 		strconv.Itoa(rp.MaxProcs),
@@ -179,8 +197,32 @@ func wrapWithResourcePolicy(spec ExecSpec, rp ResolvedResourcePolicy) ExecSpec {
 	if rp.Nice > 0 {
 		args = append(args, niceBinary, "-n", strconv.Itoa(rp.Nice))
 	}
-	args = append(args, spec.Binary)
-	args = append(args, spec.Args...)
+	if spec.Binary == sandboxExecBinary && len(spec.Args) >= 3 && spec.Args[0] == "-f" && len(spec.Env) > 0 {
+		args = append(args, sandboxExecBinary, "-f", spec.Args[1], envBinary, "-i")
+		for _, kv := range spec.Env {
+			k, _, ok := strings.Cut(kv, "=")
+			if !ok || isShellInjectionEnvKey(k) {
+				continue
+			}
+			args = append(args, kv)
+		}
+		args = append(args, spec.Args[2:]...)
+		spec.Env = []string{"PATH=/usr/bin:/bin"}
+	} else {
+		args = append(args, spec.Binary)
+		args = append(args, spec.Args...)
+		if len(spec.Env) > 0 {
+			filtered := make([]string, 0, len(spec.Env))
+			for _, kv := range spec.Env {
+				k, _, ok := strings.Cut(kv, "=")
+				if !ok || isShellInjectionEnvKey(k) {
+					continue
+				}
+				filtered = append(filtered, kv)
+			}
+			spec.Env = filtered
+		}
+	}
 	spec.Binary = rlimitShellBinary
 	spec.Args = args
 	return spec

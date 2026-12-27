@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -209,7 +210,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	var capRules []seatproxy.CredentialRule
 	var policySHA256 string
 	if path := strings.TrimSpace(*policyPath); path != "" {
-		raw, err := os.ReadFile(path)
+		raw, err := seatproxy.ReadBoundedRegularFile(path, 1<<20, false)
 		if err != nil {
 			fmt.Fprintf(stderr, "curator-proxy: read policy: %v\n", err)
 			return 1
@@ -339,8 +340,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if strings.TrimSpace(*unixSocket) != "" {
-		if *allowUID < 0 {
-			fmt.Fprintln(stderr, "curator-proxy: --allow-uid is required when --unix-socket is set")
+		if *allowUID < 0 || *allowUID > math.MaxUint32 {
+			fmt.Fprintln(stderr, "curator-proxy: --allow-uid must be in 0..4294967295 when --unix-socket is set")
 			return 2
 		}
 		if err := broker.StartUnix(*unixSocket, uint32(*allowUID), 0o660); err != nil {
@@ -355,8 +356,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		if effSignUID < 0 {
 			effSignUID = *allowUID
 		}
-		if effSignUID < 0 {
-			fmt.Fprintln(stderr, "curator-proxy: --sign-uid (or --allow-uid) is required when --sign-sock is set")
+		if effSignUID < 0 || effSignUID > math.MaxUint32 {
+			fmt.Fprintln(stderr, "curator-proxy: --sign-uid (or --allow-uid) must be in 0..4294967295 when --sign-sock is set")
 			return 2
 		}
 		if strings.TrimSpace(*signingKeyFile) == "" {
@@ -633,6 +634,21 @@ func hasReservedManagerPrefix(key string) bool {
 		strings.HasPrefix(upper, "ARCHON_")
 }
 
+func isSensitiveChildEnvKey(key, scrubKey string) bool {
+	if (scrubKey != "" && key == scrubKey) || hasReservedManagerPrefix(key) {
+		return true
+	}
+	if strings.EqualFold(key, "VAULTWARD_BROKER_SOCK") {
+		return true
+	}
+	for _, p := range harnessregistry.DefaultSeatProxyProfiles() {
+		if p.TokenEnvVar != "" && strings.EqualFold(key, p.TokenEnvVar) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildChildEnv(base []string, overrides map[string]string, scrubKey string) []string {
 	merged := map[string]string{}
 	for _, kv := range base {
@@ -640,7 +656,7 @@ func buildChildEnv(base []string, overrides map[string]string, scrubKey string) 
 		if !ok {
 			continue
 		}
-		if (scrubKey != "" && k == scrubKey) || hasReservedManagerPrefix(k) {
+		if isSensitiveChildEnvKey(k, scrubKey) {
 			continue
 		}
 		merged[k] = v

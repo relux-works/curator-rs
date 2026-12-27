@@ -67,12 +67,14 @@ var deniedPassthroughPrefixes = [...]netip.Prefix{
 
 // IsDeniedPassthroughAddr reports whether an address violates the CONNECT policy.
 func IsDeniedPassthroughAddr(addr netip.Addr) (bool, string) {
+	if !addr.IsValid() {
+		return true, "addr_denied:invalid"
+	}
+	if addr.Zone() != "" {
+		return true, "addr_denied:zone"
+	}
 	addr = addr.Unmap()
 	switch {
-	case !addr.IsValid():
-		return true, "addr_denied:invalid"
-	case addr.Zone() != "":
-		return true, "addr_denied:zone"
 	case addr.IsUnspecified():
 		return true, "addr_denied:unspecified"
 	case addr.IsLoopback():

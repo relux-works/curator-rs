@@ -3,6 +3,7 @@ package seatprobe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +13,10 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/relux-works/curator-rs/internal/harnessregistry"
 	"github.com/relux-works/curator-rs/internal/seatfirewall"
@@ -234,7 +238,11 @@ func RunProbe(ctx context.Context, opts ProbeOptions) (ProbeReport, error) {
 
 	outDir := strings.TrimSpace(opts.OutDir)
 	if outDir == "" && !opts.DryRun {
-		outDir = fmt.Sprintf("/tmp/curator-seat-probe-%s", time.Now().UTC().Format("20060102-150405"))
+		tmpDir, merr := os.MkdirTemp("", "curator-seat-probe-*")
+		if merr != nil {
+			return ProbeReport{}, fmt.Errorf("seatprobe: creating probe output dir: %w", merr)
+		}
+		outDir = tmpDir
 	}
 
 	if !opts.DryRun {
@@ -781,21 +789,66 @@ func firstLine(s string) string {
 	return s
 }
 
-// WriteArtifacts persists redacted report.json and SUMMARY.md with 0600 mode.
+// WriteArtifacts persists redacted report.json and SUMMARY.md with 0600 mode
+// strictly via pinned O_DIRECTORY|O_NOFOLLOW descriptors and atomic Renameat.
 func WriteArtifacts(outDir string, rep ProbeReport) error {
-	if err := os.MkdirAll(outDir, 0o700); err != nil {
+	clean := filepath.Clean(outDir)
+	if err := checkNoSymlinkAncestors(clean); err != nil {
 		return err
+	}
+	parent := filepath.Dir(clean)
+	if parent != "" && parent != clean {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return err
+		}
+	}
+	parentFD, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(parentFD)
+
+	base := filepath.Base(clean)
+	created := false
+	if base != "." && base != "/" {
+		if merr := unix.Mkdirat(parentFD, base, 0o700); merr == nil {
+			created = true
+		} else if !errors.Is(merr, syscall.EEXIST) {
+			return merr
+		}
+	}
+	var dirFD int
+	if base == "." || base == "/" {
+		dirFD, err = unix.Open(clean, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	} else {
+		dirFD, err = unix.Openat(parentFD, base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dirFD)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(dirFD, &st); err != nil {
+		return err
+	}
+	if st.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("seatprobe: refusing probe output dir %s owned by uid %d (want %d)", clean, st.Uid, os.Geteuid())
+	}
+	if created {
+		if err := unix.Fchmod(dirFD, 0o700); err != nil {
+			return err
+		}
 	}
 	rawJSON, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return err
 	}
 	rawJSON = append(rawJSON, '\n')
-	if err := os.WriteFile(filepath.Join(outDir, "report.json"), rawJSON, 0o600); err != nil {
+	if err := atomicWriteFileAt(dirFD, "report.json", rawJSON, 0o600, 0, 0, false); err != nil {
 		return err
 	}
 	summary := RenderSummaryMarkdown(rep)
-	return os.WriteFile(filepath.Join(outDir, "SUMMARY.md"), []byte(summary), 0o600)
+	return atomicWriteFileAt(dirFD, "SUMMARY.md", []byte(summary), 0o600, 0, 0, false)
 }
 
 // RenderSummaryMarkdown formats a concise human-readable Step-0 probe matrix.

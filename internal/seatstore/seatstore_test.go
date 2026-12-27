@@ -111,4 +111,17 @@ func TestSaveSpecAndRuntimeDecoupledFromLegacyReadDiscovery(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(legacyDir, "sessions", "beta", launchspec.SpecFilename)); !os.IsNotExist(err) {
 		t.Fatalf("SaveSpec unexpectedly wrote into legacy directory: %v", err)
 	}
+
+	// Gate-2 R1 P2-5: SeatDir and ListSpecs fail closed when no private home can be resolved.
+	t.Setenv("HOME", "")
+	t.Setenv("CURATOR_HOST_HOME", "")
+	t.Setenv("CURATOR_SESSION_HOST_HOME", "")
+	t.Setenv("HALIGWARD_SANCTUARY_HOME", "")
+	t.Setenv("ARCHON_SANCTUARY_HOME", "")
+	if _, err := SeatDir("", "alpha"); err == nil {
+		t.Fatal("SeatDir succeeded with empty resolved sanctuary root")
+	}
+	if _, err := ListSpecs(""); err == nil {
+		t.Fatal("ListSpecs succeeded with empty resolved sanctuary root")
+	}
 }

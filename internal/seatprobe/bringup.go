@@ -291,7 +291,7 @@ func checkCrossSeatUnixDir(canon string, cfg SeatConfig) error {
 			continue
 		}
 		seg := strings.SplitN(strings.TrimPrefix(lower, rlow+"/"), "/", 2)[0]
-		execAllowed := allowedExec != "" && (allowedExec == allowedSeat || allowedExec == allowedSeat+"-lead" || strings.HasPrefix(allowedExec, allowedSeat+"-"))
+		execAllowed := allowedExec != "" && (allowedExec == allowedSeat || allowedExec == allowedSeat+"-lead")
 		if seg != allowedSeat && (!execAllowed || seg != allowedExec) {
 			return fmt.Errorf("seatprobe: unix_socket_dir %q belongs to another seat under %s", canon, root)
 		}
@@ -459,12 +459,24 @@ func checkSeatFiles(ctx context.Context, cfg SeatConfig, uid uint32) error {
 }
 
 func (e seatEngine) proxy(ctx context.Context, seat string, rt SeatRuntimeConfig, uid uint32, client *http.Client) ProxyCheckResult {
-	return e.proxyForOperator(ctx, seat, rt, uid, -1, client)
+	return e.proxyForOperator(ctx, seat, rt, uid, -1, DefaultRunDir, client)
 }
 
-func (e seatEngine) proxyForOperator(ctx context.Context, seat string, rt SeatRuntimeConfig, uid uint32, allowedOperatorUID int, client *http.Client) ProxyCheckResult {
+func (e seatEngine) proxyWithRunDir(ctx context.Context, seat string, rt SeatRuntimeConfig, uid uint32, allowedRunDir string, client *http.Client) ProxyCheckResult {
+	return e.proxyForOperator(ctx, seat, rt, uid, -1, allowedRunDir, client)
+}
+
+func authorizedRunDirForRegistry(regDir string) string {
+	clean := filepath.Clean(fallback(regDir, DefaultRegistryDir))
+	if clean == filepath.Clean(DefaultRegistryDir) {
+		return DefaultRunDir
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(clean)), "run")
+}
+
+func (e seatEngine) proxyForOperator(ctx context.Context, seat string, rt SeatRuntimeConfig, uid uint32, allowedOperatorUID int, allowedRunDir string, client *http.Client) ProxyCheckResult {
 	r := ProxyCheckResult{ReadyFile: rt.ProxyReadyFile}
-	raw, err := proxyMetadataForOperator(rt.ProxyReadyFile, e.manifestAccess, int(uid), allowedOperatorUID)
+	raw, err := proxyMetadataForOperator(rt.ProxyReadyFile, e.manifestAccess, int(uid), allowedOperatorUID, allowedRunDir)
 	if err == nil {
 		r.ListenAddr, r.Port, err = readyAddress(raw, seat)
 	}
@@ -1132,7 +1144,14 @@ func readLiveAdmittedRoots(lockDir *os.File, seat, expectedSHA string, infoFn fu
 }
 
 func registerAdmittedProcess(ctx context.Context, lockDirPath, seat string, pid int, profileSHA string, infoFn func(int) (ProcessIdentity, error)) (func(), error) {
+	return registerAdmittedProcessMode(ctx, lockDirPath, seat, pid, profileSHA, nil, false, infoFn)
+}
+
+func registerAdmittedProcessMode(ctx context.Context, lockDirPath, seat string, pid int, profileSHA string, expected *ProcessIdentity, strictLive bool, infoFn func(int) (ProcessIdentity, error)) (func(), error) {
 	if pid <= 0 || strings.TrimSpace(lockDirPath) == "" || profileSHA == "" {
+		if strictLive {
+			return func() {}, errors.New("seatprobe: strict detached registration requires valid pid, lock dir, and profile digest")
+		}
 		return func() {}, nil
 	}
 	if infoFn == nil {
@@ -1140,6 +1159,9 @@ func registerAdmittedProcess(ctx context.Context, lockDirPath, seat string, pid 
 	}
 	id, err := infoFn(pid)
 	if errors.Is(err, os.ErrNotExist) {
+		if strictLive {
+			return func() {}, fmt.Errorf("seatprobe: detached daemon pid %d disappeared before admission registration", pid)
+		}
 		// On macOS XNU, proc_pidinfo(PROC_PIDTBSDINFO) returns ESRCH even for
 		// an unreaped fast-exiting zombie child before cmd.Wait(). Because the
 		// caller has not reaped pid yet (zero PID reuse) and ESRCH confirms
@@ -1148,6 +1170,9 @@ func registerAdmittedProcess(ctx context.Context, lockDirPath, seat string, pid 
 	}
 	if err != nil {
 		return func() {}, err
+	}
+	if expected != nil && (id.UID != expected.UID || id.StartSec != expected.StartSec || id.StartUsec != expected.StartUsec) {
+		return func() {}, fmt.Errorf("seatprobe: detached daemon pid %d identity changed before registration", pid)
 	}
 	lck, err := lockSeatAdmittedFile(ctx, lockDirPath, seat, true)
 	if err != nil {
@@ -1440,15 +1465,83 @@ func (a *SeatSandboxAdmission) WaitUntilSandboxed(ctx context.Context, rootPID i
 	return false
 }
 
+// RegisterDetachedPID records an already-authenticated live detached daemon PID
+// in root-private launch state, rejecting disappearance or start-time drift.
+func (a *SeatSandboxAdmission) RegisterDetachedPID(ctx context.Context, pid int, expected ProcessIdentity) (func(), error) {
+	if a == nil || a.euid != 0 || a.lock == nil || a.lockDir == "" || a.ProfileSHA256 == "" || pid <= 0 {
+		return func() {}, errors.New("seat sandbox admission unavailable for detached daemon registration")
+	}
+	return registerAdmittedProcessMode(ctx, a.lockDir, a.seat, pid, a.ProfileSHA256, &expected, true, queryProcessIdentity)
+}
+
+// WaitUntilLiveSandboxed verifies that a detached daemon PID is authenticated
+// via host.sock kernel LOCAL_PEERCRED/LOCAL_PEERPID, still live, owned by the
+// expected seat UID, and confined under kernel Seatbelt. Requires an active
+// root admission lock and rejects exited, unauthenticated, or mismatched PIDs.
+func (a *SeatSandboxAdmission) WaitUntilLiveSandboxed(ctx context.Context, socketPath string, pid int, maxWait time.Duration) (ProcessIdentity, error) {
+	if a == nil || a.euid != 0 || a.lock == nil || a.seatUID == 0 {
+		return ProcessIdentity{}, errors.New("seat sandbox admission unavailable for detached daemon verification")
+	}
+	if pid <= 0 {
+		return ProcessIdentity{}, fmt.Errorf("invalid detached daemon pid %d", pid)
+	}
+	if strings.TrimSpace(socketPath) == "" {
+		return ProcessIdentity{}, errors.New("missing host socket path for detached daemon verification")
+	}
+	if maxWait <= 0 {
+		maxWait = 2 * time.Second
+	}
+	deadline := time.Now().Add(maxWait)
+	var lastPeerErr error
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ProcessIdentity{}, ctx.Err()
+		}
+		id, err := queryProcessIdentity(pid)
+		if errors.Is(err, os.ErrNotExist) {
+			return ProcessIdentity{}, fmt.Errorf("detached daemon pid %d exited before Seatbelt verification", pid)
+		}
+		if err == nil && !pidMatchesUID(id, a.seatUID) {
+			return ProcessIdentity{}, fmt.Errorf("detached daemon pid %d belongs to uid=%d (want %d)", pid, id.UID, a.seatUID)
+		}
+		peerPID, perr := socketPeerIdentity(ctx, socketPath, a.seatUID)
+		if perr != nil {
+			lastPeerErr = perr
+		} else if peerPID != pid {
+			return ProcessIdentity{}, fmt.Errorf("authenticated host.sock LOCAL_PEERPID=%d differs from launched host_pid=%d", peerPID, pid)
+		} else if err == nil {
+			if sb, nr, cerr := checkProcessSandboxed(pid); cerr == nil && sb && nr {
+				return id, nil
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if lastPeerErr != nil {
+		return ProcessIdentity{}, fmt.Errorf("detached daemon pid %d failed host.sock authentication: %w", pid, lastPeerErr)
+	}
+	return ProcessIdentity{}, fmt.Errorf("detached daemon pid %d timed out waiting for Seatbelt confinement verification", pid)
+}
+
 // KillSeatDescendants freezes and terminates any live seatUID descendant
 // processes under rootPID while rootPID is stopped, closing fork/reparenting
-// races before releasing LOCK_SH on aborted interactive admission.
+// races before releasing LOCK_SH on aborted interactive admission. Only signals
+// rootPID itself after confirming it is either owned by a.seatUID or a direct
+// child wrapper of this process.
 func (a *SeatSandboxAdmission) KillSeatDescendants(rootPID int) {
 	if a == nil || a.euid != 0 || rootPID <= 0 || a.seatUID == 0 {
 		return
 	}
-	// Freeze the wrapper first so it cannot spawn or exit/reparent children
-	// while we sweep its descendant tree.
+	id, ierr := queryProcessIdentity(rootPID)
+	if ierr != nil {
+		return
+	}
+	isSeatOwned := pidMatchesUID(id, a.seatUID)
+	isOwnWrapper := id.PPID == os.Getpid()
+	if !isSeatOwned && !isOwnWrapper {
+		return
+	}
+	// Freeze the verified seat process or direct launcher wrapper so it cannot
+	// spawn or exit/reparent children while we sweep its descendant tree.
 	_ = syscall.Kill(rootPID, syscall.SIGSTOP)
 	for pass := 0; pass < 3; pass++ {
 		pids, err := listProcessesByUID(a.seatUID)
@@ -1641,6 +1734,9 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 	} else {
 		manifests, merr = resolveTargetManifests(seat, false, "", regDir, "", e.manifestAccess)
 	}
+	if hasRecordedState && recordedState.UID != 0 && seatUID != 0 && recordedState.UID != seatUID {
+		return fail(fmt.Errorf("seatprobe: requested seat UID %d differs from activated UID %d for seat %q", seatUID, recordedState.UID, seat))
+	}
 	if merr != nil {
 		if errors.Is(merr, os.ErrNotExist) {
 			if hasRecordedState && (recordedState.RegistryDir != "" || recordedState.ManifestPath != "") {
@@ -1686,7 +1782,7 @@ func acquireSeatSandboxLaunchCore(seat string, seatUID uint32, sandboxDir, regis
 		}
 		effOpUID = resolveEffectiveOperatorUIDForAdmission(cfg, opsDir, allowedOperatorUID, euid, nil, nil)
 	}
-	proxyRes := e.proxyForOperator(context.Background(), cfg.Seat, rt, seatUID, effOpUID, httpClient)
+	proxyRes := e.proxyForOperator(context.Background(), cfg.Seat, rt, seatUID, effOpUID, authorizedRunDirForRegistry(regDir), httpClient)
 	if !proxyRes.Healthy {
 		detail := proxyRes.Detail
 		if detail == "" {
@@ -2751,11 +2847,11 @@ func (e seatEngine) upLocked(ctx context.Context, m registeredManifest, o SeatUp
 	if allowedOpUID <= 0 {
 		allowedOpUID = -1
 	}
-	r.Proxy = e.proxyForOperator(ctx, cfg.Seat, rt, cred.UID, allowedOpUID, o.HTTPClient)
+	regDir := fallback(o.RegistryDir, DefaultRegistryDir)
+	r.Proxy = e.proxyForOperator(ctx, cfg.Seat, rt, cred.UID, allowedOpUID, authorizedRunDirForRegistry(regDir), o.HTTPClient)
 	if !r.Proxy.Healthy {
 		return errors.New(r.Proxy.Detail)
 	}
-	regDir := fallback(o.RegistryDir, DefaultRegistryDir)
 	resPol, err := seatResolvedUnixPolicy(cfg, regDir, o.ClaimsDir, e.manifestAccess)
 	if err != nil {
 		return err
@@ -3488,7 +3584,7 @@ func (e seatEngine) status(ctx context.Context, m registeredManifest, opts SeatS
 	if allowedOpUID <= 0 {
 		allowedOpUID = -1
 	}
-	r.Proxy = e.proxyForOperator(ctx, cfg.Seat, rt, cred.UID, allowedOpUID, opts.HTTPClient)
+	r.Proxy = e.proxyForOperator(ctx, cfg.Seat, rt, cred.UID, allowedOpUID, authorizedRunDirForRegistry(opts.RegistryDir), opts.HTTPClient)
 	seatUID := cred.UID
 	var pfErr error
 	if e.euid == 0 {

@@ -528,13 +528,16 @@ func TestNativeLifecycle(t *testing.T) {
 				return ExecResult{}
 			}
 			sbIdx := slices.Index(s.Args, sandboxExecBinary)
-			if s.Binary == rlimitShellBinary && sbIdx > 0 && len(s.Args) >= sbIdx+5 && s.Args[sbIdx+1] == "-f" && s.Args[sbIdx+2] == profilePath && s.Args[sbIdx+3] == filepath.Join(f.bin, "curator-host") && s.Args[sbIdx+4] == "start" {
+			if s.Binary == rlimitShellBinary && sbIdx > 0 && len(s.Args) >= sbIdx+6 && s.Args[sbIdx+1] == "-f" && s.Args[sbIdx+2] == profilePath && s.Args[sbIdx+3] == envBinary && s.Args[sbIdx+4] == "-i" {
 				if s.Dir != f.workspace {
 					t.Fatal(s)
 				}
 				wantPrefix := []string{"-c", rlimitExecScript, "curator-seat-rlimit", "128", "2048", "512", taskpolicyBinary, "-c", "utility", niceBinary, "-n", "15"}
 				if !slices.Equal(s.Args[:sbIdx], wantPrefix) {
 					t.Fatalf("unexpected resource-limit wrapper prefix: got %v want %v", s.Args[:sbIdx], wantPrefix)
+				}
+				if !slices.Equal(s.Env, []string{"PATH=/usr/bin:/bin"}) {
+					t.Fatalf("expected minimal outer shell env, got %v", s.Env)
 				}
 				wantProxyURL := fmt.Sprintf("http://127.0.0.1:%d", f.port)
 				wantEnv := []string{
@@ -548,12 +551,14 @@ func TestNativeLifecycle(t *testing.T) {
 					"ALL_PROXY=" + wantProxyURL,
 					"NO_PROXY=127.0.0.1,localhost,::1",
 				}
-				if !slices.Equal(s.Env, wantEnv) {
-					t.Fatal(s.Env)
+				innerStart := sbIdx + 5
+				hostBinIdx := innerStart + len(wantEnv)
+				if len(s.Args) <= hostBinIdx+1 || !slices.Equal(s.Args[innerStart:hostBinIdx], wantEnv) || s.Args[hostBinIdx] != filepath.Join(f.bin, "curator-host") {
+					t.Fatalf("unexpected inner env/binary invocation: %v", s.Args[sbIdx:])
 				}
 				wantStart := []string{"start", "--detach", "--home", filepath.Dir(filepath.Dir(f.session)), "--execution", f.seat + "-lead", "--workspace", f.workspace, "--curator-bin", filepath.Join(f.bin, "curator"), "--socket", f.socket, "--socket-group", DefaultIPCGroup, "--socket-mode", "0660", "--adapter", "json-fixture", "--plan", filepath.Join(f.session, "plan.json"), "--mode", "headless", "--resume-stopped=true", "--vendor", "openai", "--model", "fixture-model", "--reasoning", "high", "--supervisor", "cto"}
-				if !slices.Equal(s.Args[sbIdx+4:], wantStart) {
-					t.Fatal(s.Args[sbIdx+4:])
+				if !slices.Equal(s.Args[hostBinIdx+1:], wantStart) {
+					t.Fatal(s.Args[hostBinIdx+1:])
 				}
 				for _, p := range []string{f.socket, runnerSock, lock} {
 					if _, err := os.Lstat(p); !os.IsNotExist(err) {
@@ -835,7 +840,10 @@ func TestNativeProxyReadiness(t *testing.T) {
 	f := newNativeFixture(t)
 	e := newSeatEngine(&f.safety, os.Geteuid(), nil, 0, nil, nil, nil, nil, nil)
 	rt := SeatRuntimeConfig{ProxyReadyFile: f.ready, ProxyPort: f.port}
-	run := func() ProxyCheckResult { return e.proxy(context.Background(), f.seat, rt, uint32(f.uid), nil) }
+	runRoot := filepath.Dir(filepath.Dir(f.ready))
+	run := func() ProxyCheckResult {
+		return e.proxyWithRunDir(context.Background(), f.seat, rt, uint32(f.uid), runRoot, nil)
+	}
 	if r := run(); !r.Healthy || f.healthCalls.Load() != 1 {
 		t.Fatal(r)
 	}
@@ -861,15 +869,11 @@ func TestNativeProxyReadiness(t *testing.T) {
 	if _, p, err := readyAddress([]byte(`{"seat_id":"fixture","listen_addr":"[::1]:1234"}`), "fixture"); err != nil || p != 1234 {
 		t.Fatal(p, err)
 	}
-	// Root-owned setgid 2770 shared run root (matching curator-seat create) is accepted
-	// while non-seat parent dir & file remain strictly non-group/world-writable.
+	// Root-owned sticky+setgid 3770 shared run root (matching curator-seat create) is accepted
+	// while non-sticky 2770 and world-writable 2777 are refused fail-closed.
 	nativeJSON(t, f.ready, map[string]string{"seat_id": f.seat, "listen_addr": fmt.Sprintf("127.0.0.1:%d", f.port)})
-	runRoot := filepath.Dir(filepath.Dir(f.ready))
 	// On macOS, /tmp inherits group wheel; set group to caller's egid so chmod preserves S_ISGID.
 	if err := os.Chown(runRoot, -1, os.Getegid()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(runRoot, os.ModeSetgid|0770); err != nil {
 		t.Fatal(err)
 	}
 	prevOwner := effectiveOwnerUID
@@ -881,11 +885,22 @@ func TestNativeProxyReadiness(t *testing.T) {
 		}
 		return st.Uid
 	}
-	if r := run(); !r.Healthy {
-		t.Fatalf("expected root-owned 2770 shared run root to succeed, got %+v", r)
+	// Non-sticky 2770 shared run root MUST be refused (sibling seats share IPC group).
+	if err := os.Chmod(runRoot, os.ModeSetgid|0770); err != nil {
+		t.Fatal(err)
 	}
-	// World-writable run root MUST still be refused even with setgid.
-	if err := os.Chmod(runRoot, os.ModeSetgid|0777); err != nil {
+	if r := run(); r.Healthy || !strings.Contains(r.Detail, "untrusted ancestor") {
+		t.Fatalf("expected non-sticky 2770 shared run root refusal, got %+v", r)
+	}
+	// Sticky+setgid 3770 shared run root MUST succeed.
+	if err := os.Chmod(runRoot, os.ModeSticky|os.ModeSetgid|0770); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(); !r.Healthy {
+		t.Fatalf("expected root-owned 3770 shared run root to succeed, got %+v", r)
+	}
+	// World-writable run root MUST still be refused even with sticky+setgid.
+	if err := os.Chmod(runRoot, os.ModeSticky|os.ModeSetgid|0777); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(); r.Healthy || !strings.Contains(r.Detail, "untrusted ancestor") {

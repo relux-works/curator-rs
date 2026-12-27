@@ -109,12 +109,27 @@ func provisionZeroSecretGitHost(ctx context.Context, rt Runtime, cfg seatprobe.S
 	}
 
 	if apply {
+		if lerr := checkLegacyUnmigratedPluginState(cfg.Home, cfg.User); lerr != nil {
+			rep.OK = false
+			rep.Error = lerr.Error()
+			rep.Steps = append(rep.Steps, PluginStep{Name: "plugin_state_save", Status: "error", Detail: rep.Error})
+			return rep, lerr
+		}
 		state, serr := LoadPluginState(cfg.Home, cfg.User, rt.ReadFile)
-		if serr == nil {
-			entry := state.Plugins[pluginName]
-			entry.KeyPath = zsRep.PubKeyPath
-			state.Plugins[pluginName] = entry
-			_ = SavePluginState(cfg.Home, state)
+		if serr != nil {
+			rep.OK = false
+			rep.Error = fmt.Sprintf("loading plugin state: %v", serr)
+			rep.Steps = append(rep.Steps, PluginStep{Name: "plugin_state_save", Status: "error", Detail: rep.Error})
+			return rep, serr
+		}
+		entry := state.Plugins[pluginName]
+		entry.KeyPath = zsRep.PubKeyPath
+		state.Plugins[pluginName] = entry
+		if werr := SavePluginStateFor(cfg.Home, cfg.User, state); werr != nil {
+			rep.OK = false
+			rep.Error = fmt.Sprintf("saving plugin state: %v", werr)
+			rep.Steps = append(rep.Steps, PluginStep{Name: "plugin_state_save", Status: "error", Detail: rep.Error})
+			return rep, werr
 		}
 	}
 	return rep, nil
@@ -180,12 +195,12 @@ func verifyGitHostAsSeat(ctx context.Context, rt Runtime, cfg seatprobe.SeatConf
 	}
 
 	// 1. Zero-secret check: verify zero private keys or real tokens exist inside seat home.
-	if findings, serr := seatprobe.ScanSeatForSecrets(cfg.Home); serr == nil {
-		if len(findings) > 0 {
-			failStep("zero_secrets_in_seat", nil, fmt.Sprintf("found %d prohibited secret(s) in seat home", len(findings)))
-		} else {
-			rep.Steps = append(rep.Steps, PluginStep{Name: "zero_secrets_in_seat", Status: "pass", Detail: "0 private keys / real tokens in seat home"})
-		}
+	if findings, serr := seatprobe.ScanSeatForSecrets(cfg.Home); serr != nil {
+		failStep("zero_secrets_in_seat", nil, fmt.Sprintf("secret scan failed: %v", serr))
+	} else if len(findings) > 0 {
+		failStep("zero_secrets_in_seat", nil, fmt.Sprintf("found %d prohibited secret(s) in seat home", len(findings)))
+	} else {
+		rep.Steps = append(rep.Steps, PluginStep{Name: "zero_secrets_in_seat", Status: "pass", Detail: "0 private keys / real tokens in seat home"})
 	}
 
 	// 2. Verify .gitconfig configures insteadOf https:// and dummy credential helper.

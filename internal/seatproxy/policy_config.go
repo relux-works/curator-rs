@@ -84,7 +84,7 @@ type APIPolicySpec struct {
 
 // LoadPolicyConfig reads and validates a declarative proxy policy JSON file.
 func LoadPolicyConfig(path string) (PolicyConfig, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := ReadBoundedRegularFile(path, maxCredFileBytes, false)
 	if err != nil {
 		return PolicyConfig{}, err
 	}

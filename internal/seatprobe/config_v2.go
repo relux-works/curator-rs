@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/user"
@@ -23,39 +24,39 @@ import (
 
 // Closed refusal codes for SPEC-029 (HW-SEAT2-001..010).
 const (
-	ErrCodeUnsupportedVersion    = "unsupported_seat_config_version"
-	ErrCodeV1V2Mismatch          = "v1_v2_field_mismatch"
-	ErrCodeProxyRequiredV2       = "proxy_required_in_v2"
-	ErrCodeRuntimeDirCollision   = "runtime_dir_collision"
-	ErrCodeConflictingPlanConfig = "conflicting_plan_config"
-	ErrCodeMissingSessionPlan    = "missing_session_plan"
-	ErrCodeCustodyViolation      = "custody_violation"
-	ErrCodeRootRequired          = "root_required"
-	ErrCodeOperatorIdentityReq   = "operator_identity_required"
-	ErrCodeInconsistentOverride  = "inconsistent_runtime_override"
-	ErrCodeAmbiguousAccountOwner = "ambiguous_seat_account_ownership"
-	ErrCodeUnixSocketPathTooLong = "unix_socket_path_too_long"
-	ErrCodeProxyPortCollision    = "proxy_port_collision"
-	ErrCodeProxyPortMismatch     = "proxy_port_mismatch"
-	ErrCodeProxyBlockUnknownReq  = "proxy_block_unknown_required"
-	ErrCodeProxyNotConverged     = "proxy_not_converged"
-	ErrCodeUnixSocketOverlap     = "unix_socket_overlap"
-	ErrCodeForbiddenSharedBin    = "forbidden_shared_binary"
-	ErrCodeUnpinnedSharedBin     = "unpinned_shared_binary"
-	ErrCodeRequiredBinMissing    = "required_binary_missing"
-	ErrCodeBinaryDigestMismatch  = "binary_digest_mismatch"
-	ErrCodeSharedBinConflict     = "shared_bin_version_conflict"
-	ErrCodeUnapprovedToolingSrc  = "unapproved_tooling_source"
-	ErrCodeUnmanagedDestConflict = "unmanaged_destination_conflict"
-	ErrCodeManagedFileModified   = "managed_file_locally_modified"
-	ErrCodeUndefinedTemplateVar  = "undefined_template_var"
-	ErrCodeSecretPatternRejected = "secret_pattern_rejected"
-	ErrCodeReservedEnvForbidden  = "reserved_env_var_forbidden"
-	ErrCodeEnvVarCollision       = "env_var_collision"
-	ErrCodeV2RequiresRoot        = "v2_requires_root"
-	ErrCodeSeatRetirementPending = "seat_retirement_pending"
-	ErrCodeConfirmationRequired  = "confirmation_required"
-	ErrCodeManifestTooLarge      = "manifest_size_exceeded"
+	ErrCodeUnsupportedVersion              = "unsupported_seat_config_version"
+	ErrCodeV1V2Mismatch                    = "v1_v2_field_mismatch"
+	ErrCodeProxyRequiredV2                 = "proxy_required_in_v2"
+	ErrCodeRuntimeDirCollision             = "runtime_dir_collision"
+	ErrCodeConflictingPlanConfig           = "conflicting_plan_config"
+	ErrCodeMissingSessionPlan              = "missing_session_plan"
+	ErrCodeCustodyViolation                = "custody_violation"
+	ErrCodeRootRequired                    = "root_required"
+	ErrCodeOperatorIdentityReq             = "operator_identity_required"
+	ErrCodeInconsistentOverride            = "inconsistent_runtime_override"
+	ErrCodeAmbiguousAccountOwner           = "ambiguous_seat_account_ownership"
+	ErrCodeUnixSocketPathTooLong           = "unix_socket_path_too_long"
+	ErrCodeProxyPortCollision              = "proxy_port_collision"
+	ErrCodeProxyPortMismatch               = "proxy_port_mismatch"
+	ErrCodeProxyBlockUnknownReq            = "proxy_block_unknown_required"
+	ErrCodeProxyNotConverged               = "proxy_not_converged"
+	ErrCodeUnixSocketOverlap               = "unix_socket_overlap"
+	ErrCodeForbiddenSharedBin              = "forbidden_shared_binary"
+	ErrCodeUnpinnedSharedBin               = "unpinned_shared_binary"
+	ErrCodeRequiredBinMissing              = "required_binary_missing"
+	ErrCodeBinaryDigestMismatch            = "binary_digest_mismatch"
+	ErrCodeSharedBinConflict               = "shared_bin_version_conflict"
+	ErrCodeUnapprovedToolingSrc            = "unapproved_tooling_source"
+	ErrCodeUnmanagedDestConflict           = "unmanaged_destination_conflict"
+	ErrCodeManagedFileModified             = "managed_file_locally_modified"
+	ErrCodeUndefinedTemplateVar            = "undefined_template_var"
+	ErrCodeSecretPatternRejected           = "secret_pattern_rejected"
+	ErrCodeReservedEnvForbidden            = "reserved_env_var_forbidden"
+	ErrCodeEnvVarCollision                 = "env_var_collision"
+	ErrCodeV2RequiresRoot                  = "v2_requires_root"
+	ErrCodeSeatRetirementPending           = "seat_retirement_pending"
+	ErrCodeConfirmationRequired            = "confirmation_required"
+	ErrCodeManifestTooLarge                = "manifest_size_exceeded"
 	ErrCodeAwaitingDependency              = "awaiting_dependency"
 	ErrCodeAwaitingProxy                   = "awaiting_proxy"
 	ErrCodeAwaitingProxyRetire             = "awaiting_proxy_retirement"
@@ -306,11 +307,22 @@ var (
 		"OPENAI_API_KEY":                   true,
 		"CODEX_HOME":                       true,
 		"CLAUDE_CONFIG_DIR":                true,
+		"SHELLOPTS":                        true,
+		"BASHOPTS":                         true,
+		"BASH_ENV":                         true,
+		"ENV":                              true,
+		"PS4":                              true,
+		"IFS":                              true,
+		"CDPATH":                           true,
+		"GLOBIGNORE":                       true,
+		"FPATH":                            true,
+		"ZDOTDIR":                          true,
 	}
 
 	reservedV2EnvPrefixes = []string{
 		"DYLD_",
 		"LD_",
+		"BASH_",
 		"HALIGWARD_",
 		"SANCTUARY_",
 		"ARCHON_",
@@ -573,7 +585,7 @@ func (c SeatConfig) validateV2(sctx SafetyContext) error {
 		if err := ValidateSafeAbsCleanPath("proxy.operator_home", c.Proxy.OperatorHome); err != nil {
 			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
 		}
-		if c.Proxy.OperatorHome == "/" || unsafeHomePaths[c.Proxy.OperatorHome] {
+		if c.Proxy.OperatorHome == "/" || unsafeHomePaths[strings.ToLower(c.Proxy.OperatorHome)] {
 			return newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, fmt.Sprintf("unsafe proxy.operator_home %q", c.Proxy.OperatorHome), nil)
 		}
 	}
@@ -660,7 +672,13 @@ func validateV2ProxyAPIs(apis []SeatProxyAPIMountSpec, opHome string) error {
 			}
 			if u.Scheme == "http" {
 				h := strings.ToLower(u.Hostname())
-				if h != "localhost" && h != "::1" && !strings.HasPrefix(h, "127.") {
+				isLoopback := h == "localhost"
+				if !isLoopback {
+					if ip, perr := netip.ParseAddr(h); perr == nil && ip.Zone() == "" && ip.Unmap().IsLoopback() {
+						isLoopback = true
+					}
+				}
+				if !isLoopback {
 					return newSeatError(ErrCodeV1V2Mismatch, ErrorKindUsage, fmt.Sprintf("proxy.apis[%d] (%s): http upstream must be loopback", i, prov), nil)
 				}
 			}
@@ -783,7 +801,7 @@ func validateV2Tooling(t SeatToolingConfig, seatHome, opHome string) error {
 		if err := ValidateSafeAbsCleanPath(fmt.Sprintf("tooling.skill_roots[%d]", i), root); err != nil {
 			return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, err.Error(), err)
 		}
-		if unsafeHomePaths[root] || (seatHome != "" && (root == filepath.Clean(seatHome) || isUnderDir(root, seatHome))) {
+		if unsafeHomePaths[strings.ToLower(root)] || (seatHome != "" && (strings.EqualFold(root, filepath.Clean(seatHome)) || isUnderDir(root, seatHome))) {
 			return newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("tooling.skill_roots[%d] %q is unsafe", i, root), nil)
 		}
 	}
@@ -1606,6 +1624,10 @@ func ResolveSeatEnvV2(pol ResolvedSeatPolicy, seatProxyDir string, readyCapEnv m
 		}
 		sort.Strings(pKeys)
 		for _, k := range pKeys {
+			if !validEnvKeyRe.MatchString(k) || isShellInjectionEnvKey(k) {
+				return nil, newSeatError(ErrCodeReservedEnvForbidden, ErrorKindUsage,
+					fmt.Sprintf("proxy.profile.%s exports forbidden environment key %q", p, k), nil)
+			}
 			if _, owned := sharedReserved[k]; owned {
 				continue
 			}
@@ -1628,6 +1650,10 @@ func ResolveSeatEnvV2(pol ResolvedSeatPolicy, seatProxyDir string, readyCapEnv m
 	}
 	sort.Strings(capKeys)
 	for _, k := range capKeys {
+		if !validEnvKeyRe.MatchString(k) || isShellInjectionEnvKey(k) {
+			return nil, newSeatError(ErrCodeReservedEnvForbidden, ErrorKindUsage,
+				fmt.Sprintf("proxy.capability exports forbidden environment key %q", k), nil)
+		}
 		tuples = append(tuples, SeatEnvBinding{Key: k, Value: readyCapEnv[k], Source: "proxy.capability"})
 	}
 

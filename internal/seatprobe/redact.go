@@ -8,10 +8,10 @@ import (
 const RedactedPlaceholder = "[REDACTED]"
 
 var (
-	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----(?:.*?-----END (?:[A-Z0-9 ]*PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|[^\r\n]*)`)
 	reAuthHdr  = regexp.MustCompile(`(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	reJWT      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reKnownKey = regexp.MustCompile(`\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,}|xox[baprs]-[0-9A-Za-z-]{16,})\b`)
+	reKnownKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/_-])(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|gl(?:pat|oas|rt)-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,}|xox[baprs]-[0-9A-Za-z-]{16,}|1//0[A-Za-z0-9_-]{32,})\b`)
 	reJSONKV   = regexp.MustCompile(`(?i)("?(?:access_token|refresh_token|id_token|api_key|apikey|client_secret|oauth_token|session_token|cookie|set-cookie|password|authorization|token)"?\s*:\s*")([^"\r\n]{4,})(")`)
 	reEnvKV    = regexp.MustCompile(`(?i)\b((?:[A-Z0-9_]*(?:TOKEN|API_KEY|APIKEY|SECRET|PASSWORD|COOKIE))|(?:Cookie|Set-Cookie|Authorization))(\s*[:=]\s*)([^\s"',;\r\n]{6,})`)
 )
@@ -25,10 +25,19 @@ func RedactSecrets(input string) string {
 	out := rePEMBlock.ReplaceAllString(input, RedactedPlaceholder)
 	out = reAuthHdr.ReplaceAllString(out, "${1} "+RedactedPlaceholder)
 	out = reJWT.ReplaceAllString(out, RedactedPlaceholder)
-	out = reKnownKey.ReplaceAllString(out, RedactedPlaceholder)
+	out = reKnownKey.ReplaceAllStringFunc(out, func(m string) string {
+		if len(m) > 0 && !isKnownKeyStart(m[0]) {
+			return m[:1] + RedactedPlaceholder
+		}
+		return RedactedPlaceholder
+	})
 	out = reJSONKV.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
 	out = reEnvKV.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
 	return out
+}
+
+func isKnownKeyStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 type keychainMarker struct {

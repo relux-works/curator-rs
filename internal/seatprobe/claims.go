@@ -41,10 +41,10 @@ type PendingSeatClaim struct {
 	ResolvedHostSocket     string            `json:"resolved_host_socket,omitempty"`
 	UnixSocketDirs         []string          `json:"unix_socket_dirs,omitempty"`
 	UnixSocketEndpoints    []string          `json:"unix_socket_endpoints,omitempty"`
-	Execution               string            `json:"execution,omitempty"`
-	SharedBins              map[string]string `json:"shared_bins,omitempty"`
-	PendingRetirement       bool              `json:"pending_retirement,omitempty"`
-	RevokingLocalTCPListen  bool              `json:"revoking_local_tcp_listen,omitempty"`
+	Execution              string            `json:"execution,omitempty"`
+	SharedBins             map[string]string `json:"shared_bins,omitempty"`
+	PendingRetirement      bool              `json:"pending_retirement,omitempty"`
+	RevokingLocalTCPListen bool              `json:"revoking_local_tcp_listen,omitempty"`
 }
 
 func claimPath(claimsDir, seat string) string {
@@ -56,7 +56,10 @@ func readPendingClaim(claimsDir, seat string) (PendingSeatClaim, bool, error) {
 		return PendingSeatClaim{}, false, err
 	}
 	p := claimPath(claimsDir, seat)
-	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err := checkNoSymlinkAncestors(p); err != nil {
+		return PendingSeatClaim{}, false, err
+	}
+	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PendingSeatClaim{}, false, nil
@@ -74,6 +77,9 @@ func readPendingClaim(claimsDir, seat string) (PendingSeatClaim, bool, error) {
 	}
 	if st.Mode&0o022 != 0 {
 		return PendingSeatClaim{}, false, fmt.Errorf("unsafe writable claim file %s", p)
+	}
+	if os.Geteuid() == 0 && effectiveOwnerUID(p, st) != 0 {
+		return PendingSeatClaim{}, false, fmt.Errorf("untrusted non-root claim file %s (uid=%d)", p, st.Uid)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxClaimFileBytes+1))
 	if err != nil {

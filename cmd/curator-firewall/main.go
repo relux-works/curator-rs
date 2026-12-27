@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/relux-works/curator-rs/internal/seatfirewall"
 )
@@ -50,8 +51,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage (DRY-RUN ONLY — macOS Seatbelt SBPL; ZERO PF user/group rules):
-  curator-firewall plan     --seat <name> --uid <uid> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--allow-local-tcp-listen] [--unix-dir <path>]... [--json]
-  curator-firewall validate --uid <uid> --rules <path> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--allow-local-tcp-listen]
+  curator-firewall plan     --seat <name> --uid <uid> [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--allow-local-tcp-listen] [--unix-dir <path>]... [--unix-endpoint <path>]... [--json]
+  curator-firewall validate --uid <uid> --rules <path> [--seat <name>] [--proxy-port <port> | --unix-only] [--family ipv4|ipv6|both | --ipv6] [--allow-local-tcp-listen] [--unix-dir <path>]... [--unix-endpoint <path>]...
 `)
 }
 
@@ -65,10 +66,15 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	allowIPv6 := fs.Bool("ipv6", false, "also allow [::1]:proxy-port loopback TCP (shorthand for --family both)")
 	family := fs.String("family", "", "exact loopback IP family: ipv4, ipv6, or both")
 	allowLocalTCPListen := fs.Bool("allow-local-tcp-listen", false, "explicitly allow IPv4 local TCP bind+inbound for eligible harnesses (e.g. agy); forbidden with --unix-only")
-	var unixDirs stringSliceFlag
+	var unixDirs, unixEndpoints stringSliceFlag
 	fs.Var(&unixDirs, "unix-dir", "allowlisted canonical AF_UNIX socket directory (repeatable)")
+	fs.Var(&unixEndpoints, "unix-endpoint", "allowlisted canonical AF_UNIX client socket endpoint (repeatable)")
 	asJSON := fs.Bool("json", false, "output JSON plan")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "curator-firewall: unexpected positional arguments: %v\n", fs.Args())
 		return 2
 	}
 	if *uid > math.MaxUint32 {
@@ -77,6 +83,10 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	if *proxyPort > 65535 {
 		fmt.Fprintln(stderr, "curator-firewall: --proxy-port must be <= 65535")
+		return 2
+	}
+	if *unixOnly && *proxyPort > 0 {
+		fmt.Fprintln(stderr, "curator-firewall: --unix-only cannot be combined with --proxy-port")
 		return 2
 	}
 	if *unixOnly && (*family != "" || *allowIPv6) {
@@ -89,13 +99,16 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var sudoUID uint32
-	if raw := os.Getenv("SUDO_UID"); raw != "" {
-		if parsed, err := strconv.ParseUint(raw, 10, 32); err == nil {
-			sudoUID = uint32(parsed)
+	if raw := strings.TrimSpace(os.Getenv("SUDO_UID")); raw != "" {
+		parsed, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil {
+			fmt.Fprintf(stderr, "curator-firewall: malformed SUDO_UID %q\n", raw)
+			return 2
 		}
+		sudoUID = uint32(parsed)
 	}
 	fw := seatfirewall.NewMacOSSeatbeltBackend()
-	plan, err := fw.Plan(seatfirewall.Policy{
+	pol := seatfirewall.Policy{
 		SeatName:            *seat,
 		SeatUID:             uint32(*uid),
 		OperatorUID:         uint32(os.Getuid()),
@@ -106,7 +119,11 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		ProxyLoopbackFamily: *family,
 		UnixSocketDirs:      unixDirs,
 		AllowLocalTCPListen: *allowLocalTCPListen,
-	})
+	}
+	if len(unixEndpoints) > 0 {
+		pol.UnixSocketEndpoints = unixEndpoints
+	}
+	plan, err := fw.Plan(pol)
 	if err != nil {
 		fmt.Fprintf(stderr, "curator-firewall: %v\n", err)
 		return 1
@@ -115,7 +132,10 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(plan)
+		if err := enc.Encode(plan); err != nil {
+			fmt.Fprintf(stderr, "curator-firewall: encode plan: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 	fmt.Fprintf(stdout, "Backend:  %s (DRY-RUN ONLY — ZERO PF USER/GROUP RULES)\n", plan.Backend)
@@ -129,6 +149,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	seat := fs.String("seat", "", "optional expected seat name (enables full policy grant verification)")
 	uid := fs.Uint64("uid", 0, "expected seat OS UID")
 	rulesPath := fs.String("rules", "", "path to SBPL profile file to validate")
 	proxyPort := fs.Uint("proxy-port", 0, "optional expected loopback proxy port")
@@ -136,7 +157,14 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	allowIPv6 := fs.Bool("ipv6", false, "allow [::1]:proxy-port TCP rule (shorthand for --family both)")
 	family := fs.String("family", "", "exact loopback IP family: ipv4, ipv6, or both")
 	allowLocalTCPListen := fs.Bool("allow-local-tcp-listen", false, "explicitly expect IPv4 local TCP bind+inbound rules (requires --proxy-port)")
+	var unixDirs, unixEndpoints stringSliceFlag
+	fs.Var(&unixDirs, "unix-dir", "expected canonical AF_UNIX socket directory (requires --seat)")
+	fs.Var(&unixEndpoints, "unix-endpoint", "expected canonical AF_UNIX client socket endpoint (requires --seat)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "curator-firewall: unexpected positional arguments: %v\n", fs.Args())
 		return 2
 	}
 	if *uid > math.MaxUint32 {
@@ -163,17 +191,30 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "curator-firewall: --family/--ipv6/--allow-local-tcp-listen requires --proxy-port")
 		return 2
 	}
+	if (len(unixDirs) > 0 || len(unixEndpoints) > 0) && strings.TrimSpace(*seat) == "" {
+		fmt.Fprintln(stderr, "curator-firewall: --unix-dir/--unix-endpoint requires --seat")
+		return 2
+	}
 	if *rulesPath == "" {
 		fmt.Fprintln(stderr, "curator-firewall: --rules is required")
 		return 2
 	}
 	const maxRulesBytes = 65536
-	f, err := os.Open(*rulesPath)
+	f, err := os.OpenFile(*rulesPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		fmt.Fprintf(stderr, "curator-firewall: read rules: %v\n", err)
 		return 1
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		fmt.Fprintf(stderr, "curator-firewall: stat rules: %v\n", err)
+		return 1
+	}
+	if !info.Mode().IsRegular() {
+		fmt.Fprintln(stderr, "curator-firewall: INVALID: rules path must be a regular file")
+		return 1
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxRulesBytes+1))
 	if err != nil {
 		fmt.Fprintf(stderr, "curator-firewall: read rules: %v\n", err)
@@ -184,7 +225,22 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fw := seatfirewall.NewMacOSSeatbeltBackend()
-	if *unixOnly || *proxyPort > 0 {
+	if strings.TrimSpace(*seat) != "" {
+		pol := seatfirewall.Policy{
+			SeatName:            strings.TrimSpace(*seat),
+			SeatUID:             uint32(*uid),
+			ProxyPort:           uint16(*proxyPort),
+			UnixSocketOnly:      *unixOnly,
+			AllowLoopbackIPv6:   *allowIPv6,
+			ProxyLoopbackFamily: *family,
+			UnixSocketDirs:      unixDirs,
+			AllowLocalTCPListen: *allowLocalTCPListen,
+		}
+		if len(unixEndpoints) > 0 {
+			pol.UnixSocketEndpoints = unixEndpoints
+		}
+		err = fw.ValidateProfileForPolicy(pol, string(raw))
+	} else if *unixOnly || *proxyPort > 0 {
 		fam, ferr := seatfirewall.ResolveProxyLoopbackFamily(seatfirewall.Policy{
 			AllowLoopbackIPv6:   *allowIPv6,
 			ProxyLoopbackFamily: *family,

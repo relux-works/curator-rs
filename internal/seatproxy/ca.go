@@ -169,44 +169,16 @@ func (ca *EphemeralCA) combinedCABundle() []byte {
 
 // WriteCombinedCABundleWithPerms atomically replaces the bundle with the
 // requested file mode and, when gid is nonnegative, group ownership.
-func (ca *EphemeralCA) WriteCombinedCABundleWithPerms(dstPath string, dirMode, fileMode os.FileMode, gid int) (err error) {
-	info, err := os.Lstat(dstPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+func (ca *EphemeralCA) WriteCombinedCABundleWithPerms(dstPath string, dirMode, fileMode os.FileMode, gid int) error {
+	perms := SeatArtifactPerms{
+		DirMode:  dirMode,
+		FileMode: fileMode,
+		GID:      gid,
+	}
+	if err := EnsureSeatArtifactDir(filepath.Dir(dstPath), perms); err != nil {
 		return err
 	}
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("seatproxy: refusing to replace CA bundle symlink %q", dstPath)
-	}
-	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, dirMode); err != nil {
-		return err
-	}
-	combined := ca.combinedCABundle()
-	tmp, err := os.CreateTemp(dir, ".ca-bundle-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(combined); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(fileMode); err != nil {
-		return err
-	}
-	if gid >= 0 {
-		if err := tmp.Chown(-1, gid); err != nil {
-			return err
-		}
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dstPath)
+	return WriteSeatArtifactFile(dstPath, ca.combinedCABundle(), perms)
 }
 
 // LeafCert returns a cached or freshly minted leaf TLS certificate signed by

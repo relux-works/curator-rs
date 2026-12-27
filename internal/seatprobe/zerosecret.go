@@ -15,6 +15,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -128,32 +131,67 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 	if euidFn == nil {
 		euidFn = os.Geteuid
 	}
-	seatUID, seatGID := lookupSeatUIDGID(seatUser)
-
-	// 1. Ensure .ssh exists and purge any legacy on-seat SSH private keys!
-	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+	asRoot := euidFn() == 0
+	seatUID, seatGID, lerr := lookupSeatUIDGID(seatUser)
+	if lerr != nil {
+		if asRoot {
+			rep.OK = false
+			rep.Error = fmt.Sprintf("resolve seat user %q: %v", seatUser, lerr)
+			return rep, errors.New(rep.Error)
+		}
+		seatUID, seatGID = 0, 0
+	}
+	if asRoot && seatUID <= 0 {
+		err := fmt.Errorf("refusing zero-secret provisioning for invalid seat uid %d (%s)", seatUID, seatUser)
 		rep.OK = false
 		rep.Error = err.Error()
 		return rep, err
 	}
-	removed := purgeLegacySeatPrivateKeys(sshDir)
+
+	// Pin seatHome via O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK so root never follows symlinks.
+	homeFD, herr := openPinnedSeatHomeFD(seatHome)
+	if herr != nil {
+		rep.OK = false
+		rep.Error = herr.Error()
+		return rep, herr
+	}
+	defer unix.Close(homeFD)
+
+	// 1. Ensure .ssh exists via pinned dirfd and purge any legacy on-seat SSH private keys!
+	sshFD, serr := openOrCreateSeatSubdirAt(homeFD, ".ssh", 0o700, seatUID, seatGID, asRoot)
+	if serr != nil {
+		rep.OK = false
+		rep.Error = serr.Error()
+		return rep, serr
+	}
+	defer unix.Close(sshFD)
+
+	removed, perr := purgeLegacySeatPrivateKeysAt(sshFD)
+	if perr != nil {
+		rep.OK = false
+		rep.Error = fmt.Sprintf("remove_legacy_private_keys failed: %v", perr)
+		rep.Steps = append(rep.Steps, LifecycleStep{
+			Name:   "remove_legacy_private_keys",
+			Status: "failed",
+			Detail: perr.Error(),
+		})
+		return rep, perr
+	}
 	rep.Steps = append(rep.Steps, LifecycleStep{
 		Name:   "remove_legacy_private_keys",
 		Status: "applied",
 		Detail: fmt.Sprintf("removed %d legacy private key file(s)", removed),
 	})
 
-	// 2. Write ONLY read-only signing *.pub (0444) + allowed_signers (0644).
+	// 2. Write ONLY read-only signing *.pub (0444, root:wheel when root) + allowed_signers (0644).
 	if pubKey != "" {
-		_ = os.Chmod(pubPath, 0o600) // make writable if overwriting existing 0444 file
-		if err := os.WriteFile(pubPath, []byte(pubKey+"\n"), 0o444); err != nil {
+		if err := atomicWriteFileAt(sshFD, filepath.Base(pubPath), []byte(pubKey+"\n"), 0o444, 0, 0, asRoot); err != nil {
 			rep.OK = false
 			rep.Error = err.Error()
 			return rep, err
 		}
-		_ = os.Chmod(pubPath, 0o444)
 		allowedLine := fmt.Sprintf("%s %s\n", gitEmail, pubKey)
-		if err := os.WriteFile(allowedSignersPath, []byte(allowedLine), 0o644); err != nil {
+		if err := atomicWriteFileAt(sshFD, filepath.Base(allowedSignersPath), []byte(allowedLine), 0o644, seatUID, seatGID, asRoot); err != nil {
 			rep.OK = false
 			rep.Error = err.Error()
 			return rep, err
@@ -173,7 +211,7 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 
 	// 3. Write zero-secret .gitconfig (insteadOf https://, proxy, CA, dummy cred helper, SSH signing).
 	gitCfgContent := renderZeroSecretGitConfig(gitName, gitEmail, pubPath, allowedSignersPath, opts.ProxyURL, opts.CABundlePath, gitHosts)
-	if err := os.WriteFile(gitCfgPath, []byte(gitCfgContent), 0o644); err != nil {
+	if err := atomicWriteFileAt(homeFD, ".gitconfig", []byte(gitCfgContent), 0o644, seatUID, seatGID, asRoot); err != nil {
 		rep.OK = false
 		rep.Error = err.Error()
 		return rep, err
@@ -185,7 +223,7 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 	})
 
 	// 4. Upsert zero-secret dummy env block into .zshenv (descriptor-safe O_NOFOLLOW|O_NONBLOCK + atomic Renameat).
-	if err := upsertZeroSecretZshenvOwned(zshenvPath, signSock, opts.ProxyURL, opts.CABundlePath, seatUID, seatGID, euidFn() == 0 && seatUID > 0); err != nil {
+	if err := upsertZeroSecretZshenvOwned(zshenvPath, signSock, opts.ProxyURL, opts.CABundlePath, seatUID, seatGID, asRoot); err != nil {
 		rep.OK = false
 		rep.Error = err.Error()
 		return rep, err
@@ -195,17 +233,6 @@ func ProvisionZeroSecret(opts ZeroSecretOptions) (ZeroSecretReport, error) {
 		Status: "applied",
 		Detail: zshenvPath,
 	})
-
-	if euidFn() == 0 && seatUID > 0 {
-		for _, p := range []string{sshDir, allowedSignersPath, gitCfgPath} {
-			_ = os.Chown(p, seatUID, seatGID)
-		}
-		// Keep signing public key root-owned 0444 (or seat-readable 0444) so seat cannot alter its pin.
-		if _, err := os.Stat(pubPath); err == nil {
-			_ = os.Chown(pubPath, 0, 0)
-			_ = os.Chmod(pubPath, 0o444)
-		}
-	}
 
 	return rep, nil
 }
@@ -309,38 +336,112 @@ func RemoveZeroSecretZshenv(seatHome string, seatUID, seatGID int, asRoot bool) 
 	return err
 }
 
-func purgeLegacySeatPrivateKeys(sshDir string) int {
-	entries, err := os.ReadDir(sshDir)
+func purgeLegacySeatPrivateKeysAt(sshFD int) (int, error) {
+	dupFD, err := unix.Dup(sshFD)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("dup .ssh dirfd: %w", err)
+	}
+	unix.CloseOnExec(dupFD)
+	dirFile := os.NewFile(uintptr(dupFD), ".ssh")
+	defer dirFile.Close()
+	entries, err := dirFile.ReadDir(-1)
+	if err != nil {
+		return 0, fmt.Errorf("reading .ssh entries: %w", err)
 	}
 	removed := 0
 	for _, ent := range entries {
-		if ent.IsDir() || strings.HasSuffix(ent.Name(), ".pub") {
+		name := ent.Name()
+		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || strings.HasSuffix(name, ".pub") {
 			continue
 		}
-		full := filepath.Join(sshDir, ent.Name())
-		raw, rerr := os.ReadFile(full)
-		if rerr != nil {
-			continue
-		}
-		if containsPrivateKeyPEM(raw) {
-			if os.Remove(full) == nil {
-				removed++
+		fd, oerr := unix.Openat(sshFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if oerr != nil {
+			if errors.Is(oerr, os.ErrNotExist) || errors.Is(oerr, syscall.ENOENT) {
+				continue
 			}
+			if errors.Is(oerr, syscall.ELOOP) {
+				continue
+			}
+			return removed, fmt.Errorf("opening .ssh/%s for key cleanup: %w", name, oerr)
+		}
+		f := os.NewFile(uintptr(fd), name)
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(fd, &st); ferr != nil {
+			_ = f.Close()
+			return removed, fmt.Errorf("stat .ssh/%s for key cleanup: %w", name, ferr)
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+			_ = f.Close()
+			continue
+		}
+		hasKey, rerr := readerContainsPrivateKeyPEM(f, 64<<20)
+		_ = f.Close()
+		if rerr != nil {
+			return removed, fmt.Errorf("reading .ssh/%s for key cleanup: %w", name, rerr)
+		}
+		if hasKey {
+			if uerr := unix.Unlinkat(sshFD, name, 0); uerr != nil && !errors.Is(uerr, syscall.ENOENT) {
+				return removed, fmt.Errorf("removing legacy private key .ssh/%s: %w", name, uerr)
+			}
+			removed++
 		}
 	}
-	return removed
+	return removed, nil
 }
 
-func lookupSeatUIDGID(username string) (int, int) {
+// readerContainsPrivateKeyPEM streams r in bounded chunks with overlap to EOF
+// (failing closed if maxBytes is exceeded) so private key headers beyond a
+// small prefix are never missed during legacy key cleanup.
+func readerContainsPrivateKeyPEM(r io.Reader, maxBytes int64) (bool, error) {
+	const (
+		chunkSize = 64 * 1024
+		overlap   = 128
+	)
+	buf := make([]byte, chunkSize)
+	var tail []byte
+	var total int64
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if maxBytes > 0 && total > maxBytes {
+				return false, fmt.Errorf("file exceeds %d byte private-key inspection limit", maxBytes)
+			}
+			window := make([]byte, 0, len(tail)+n)
+			window = append(window, tail...)
+			window = append(window, buf[:n]...)
+			if containsPrivateKeyPEM(window) {
+				return true, nil
+			}
+			if len(window) > overlap {
+				tail = append(tail[:0], window[len(window)-overlap:]...)
+			} else {
+				tail = append(tail[:0], window...)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+func lookupSeatUIDGID(username string) (int, int, error) {
 	u, err := user.Lookup(username)
 	if err != nil {
-		return 0, 0
+		return 0, 0, err
 	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
-	return uid, gid
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse uid %q: %w", u.Uid, err)
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse gid %q: %w", u.Gid, err)
+	}
+	return uid, gid, nil
 }
 
 // SecretFinding describes one prohibited private key or real secret discovered
@@ -402,8 +503,14 @@ func ScanSeatForSecrets(seatHome string) ([]SecretFinding, error) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "node_modules" {
+			if name == "node_modules" {
 				return filepath.SkipDir
+			}
+			// Keep scanning .git/config while skipping heavy Git object/ref stores.
+			if name == "objects" || name == "logs" || name == "refs" || name == "hooks" {
+				if filepath.Base(filepath.Dir(p)) == ".git" {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}

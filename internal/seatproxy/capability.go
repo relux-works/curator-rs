@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -87,26 +86,16 @@ func LoadStaticTokenFile(name, path string) (*StaticTokenSource, error) {
 	if p == "" {
 		return nil, fmt.Errorf("seatproxy: token file path required for %q", name)
 	}
-	info, err := os.Lstat(p)
+	raw, fp, err := readBoundedFile(p, true)
 	if err != nil {
-		return nil, fmt.Errorf("seatproxy: stat token file %s: %w", p, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("seatproxy: refusing non-regular or symlink token file %s", p)
-	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("seatproxy: refusing overly permissive token file %s (mode %04o; want 0600)", p, perm)
-	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("seatproxy: reading token file %s: %w", p, err)
 	}
 	src, err := NewStaticTokenSource(name, string(raw))
 	if err != nil {
 		return nil, err
 	}
 	src.filePath = p
-	src.lastFingerprint = fingerprintFromInfo(info)
+	src.lastFingerprint = fp
 	return src, nil
 }
 
@@ -657,9 +646,33 @@ func evaluateCapabilityRule(rule *CredentialRule, reqPath, rawPath, rawQuery, me
 			return DecisionDenyPolicy, "path_denied:" + p
 		}
 	}
-	for _, q := range rule.DenyQuerySubs {
-		if q != "" && strings.Contains(strings.ToLower(rawQuery), strings.ToLower(q)) {
-			return DecisionDenyPolicy, "query_denied:" + q
+	if len(rule.DenyQuerySubs) > 0 && rawQuery != "" {
+		unescaped, uerr := url.QueryUnescape(rawQuery)
+		parsed, perr := url.ParseQuery(rawQuery)
+		if uerr != nil || perr != nil {
+			return DecisionDenyPolicy, "malformed_query_denied"
+		}
+		rawLow := strings.ToLower(rawQuery)
+		unescLow := strings.ToLower(unescaped)
+		for _, q := range rule.DenyQuerySubs {
+			if q == "" {
+				continue
+			}
+			qLow := strings.ToLower(q)
+			if strings.Contains(rawLow, qLow) || strings.Contains(unescLow, qLow) {
+				return DecisionDenyPolicy, "query_denied:" + q
+			}
+			for k, vals := range parsed {
+				kLow := strings.ToLower(k)
+				if strings.Contains(kLow, qLow) {
+					return DecisionDenyPolicy, "query_denied:" + q
+				}
+				for _, v := range vals {
+					if strings.Contains(kLow+"="+strings.ToLower(v), qLow) {
+						return DecisionDenyPolicy, "query_denied:" + q
+					}
+				}
+			}
 		}
 	}
 	if len(rule.MatchMethods) > 0 && !methodInList(method, rule.MatchMethods) {

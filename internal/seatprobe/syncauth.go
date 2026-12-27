@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/relux-works/curator-rs/internal/harnessregistry"
 )
@@ -255,26 +258,51 @@ func syncTokenAuthTarget(
 	var sourceLabel string
 
 	if tokenFilePath != "" {
-		info, err := os.Lstat(tokenFilePath)
+		if err := checkNoSymlinkAncestors(tokenFilePath); err != nil {
+			res.Status = "error"
+			res.Detail = fmt.Sprintf("refusing symlink ancestor for token file %s: %v", tokenFilePath, err)
+			return res
+		}
+		fd, err := unix.Open(tokenFilePath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
 			res.Status = "error"
-			res.Detail = fmt.Sprintf("reading token file %s: %v", tokenFilePath, err)
+			if errors.Is(err, syscall.ELOOP) {
+				res.Detail = fmt.Sprintf("refusing non-regular or symlink token file %s", tokenFilePath)
+			} else {
+				res.Detail = fmt.Sprintf("reading token file %s: %v", tokenFilePath, err)
+			}
 			return res
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		f := os.NewFile(uintptr(fd), tokenFilePath)
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(fd, &st); ferr != nil {
+			_ = f.Close()
 			res.Status = "error"
-			res.Detail = fmt.Sprintf("refusing non-regular or symlink token file %s", tokenFilePath)
+			res.Detail = fmt.Sprintf("stat token file %s: %v", tokenFilePath, ferr)
 			return res
 		}
-		if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+			_ = f.Close()
+			res.Status = "error"
+			res.Detail = fmt.Sprintf("refusing non-regular or hardlinked token file %s", tokenFilePath)
+			return res
+		}
+		if perm := os.FileMode(st.Mode).Perm(); perm&0o077 != 0 {
+			_ = f.Close()
 			res.Status = "error"
 			res.Detail = fmt.Sprintf("refusing overly permissive token file %s (mode %04o; want 0600); run: chmod 0600 %s", tokenFilePath, perm, tokenFilePath)
 			return res
 		}
-		data, err := os.ReadFile(tokenFilePath)
-		if err != nil {
+		data, rerr := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		_ = f.Close()
+		if rerr != nil {
 			res.Status = "error"
-			res.Detail = fmt.Sprintf("reading token file %s: %v", tokenFilePath, err)
+			res.Detail = fmt.Sprintf("reading token file %s: %v", tokenFilePath, rerr)
+			return res
+		}
+		if len(data) > 1<<20 {
+			res.Status = "error"
+			res.Detail = fmt.Sprintf("token file %s exceeds 1 MiB limit", tokenFilePath)
 			return res
 		}
 		rawToken = strings.TrimSpace(string(data))
@@ -359,16 +387,53 @@ func syncTokenAuthTarget(
 }
 
 func buildSettingsWithTokenEnv(settingsPath, envKey, tokenVal string) ([]byte, error) {
+	if err := checkNoSymlinkAncestors(settingsPath); err != nil {
+		return nil, fmt.Errorf("unsafe settings path %s: %w", settingsPath, err)
+	}
 	doc := map[string]any{}
-	if info, err := os.Lstat(settingsPath); err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-		if raw, rerr := os.ReadFile(settingsPath); rerr == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			if jerr := json.Unmarshal(raw, &doc); jerr != nil {
-				return nil, fmt.Errorf("existing %s is invalid JSON: %w", settingsPath, jerr)
-			}
+	fd, oerr := unix.Open(settingsPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if oerr != nil {
+		if !errors.Is(oerr, os.ErrNotExist) && !errors.Is(oerr, syscall.ENOENT) {
+			return nil, fmt.Errorf("opening existing %s: %w", settingsPath, oerr)
+		}
+	} else {
+		f := os.NewFile(uintptr(fd), settingsPath)
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(fd, &st); ferr != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("stat existing %s: %w", settingsPath, ferr)
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+			_ = f.Close()
+			return nil, fmt.Errorf("refusing non-regular or hardlinked settings file %s", settingsPath)
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		_ = f.Close()
+		if rerr != nil {
+			return nil, fmt.Errorf("reading existing %s: %w", settingsPath, rerr)
+		}
+		if len(raw) > 1<<20 {
+			return nil, fmt.Errorf("existing %s exceeds 1 MiB limit", settingsPath)
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" {
+			return nil, fmt.Errorf("existing %s is empty (expected JSON object)", settingsPath)
+		}
+		if jerr := json.Unmarshal(raw, &doc); jerr != nil {
+			return nil, fmt.Errorf("existing %s is invalid JSON: %w", settingsPath, jerr)
+		}
+		if doc == nil {
+			return nil, fmt.Errorf("existing %s must be a JSON object", settingsPath)
 		}
 	}
-	envMap, ok := doc["env"].(map[string]any)
-	if !ok || envMap == nil {
+	var envMap map[string]any
+	if existing, present := doc["env"]; present {
+		m, ok := existing.(map[string]any)
+		if !ok || m == nil {
+			return nil, fmt.Errorf("existing %s has non-object env field", settingsPath)
+		}
+		envMap = m
+	} else {
 		envMap = map[string]any{}
 	}
 	envMap[envKey] = tokenVal
@@ -377,7 +442,11 @@ func buildSettingsWithTokenEnv(settingsPath, envKey, tokenVal string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	return append(encoded, '\n'), nil
+	encoded = append(encoded, '\n')
+	if len(encoded) > 1<<20 {
+		return nil, fmt.Errorf("updated %s exceeds 1 MiB limit", settingsPath)
+	}
+	return encoded, nil
 }
 
 func syncOneSecretFile(srcPath, dstPath, seatHome string, optional, apply bool, acct UserAccount, chownFn func(string, int, int) error) SyncAuthFileItem {
@@ -471,7 +540,8 @@ func syncSecretBytes(sourceLabel string, data []byte, dstPath, seatHome string, 
 		}
 	}
 
-	if err := ensureOwnedDirChain(filepath.Dir(dstPath), seatHome, acct, chownFn); err != nil {
+	dirFD, err := ensureOwnedDirChainFD(filepath.Dir(dstPath), seatHome, acct, chownFn)
+	if err != nil {
 		return SyncAuthFileItem{
 			SourcePath: sourceLabel,
 			DestPath:   dstPath,
@@ -480,7 +550,8 @@ func syncSecretBytes(sourceLabel string, data []byte, dstPath, seatHome string, 
 			Detail:     fmt.Sprintf("creating parent dir: %v", err),
 		}
 	}
-	if err := atomicWriteSecretFile(dstPath, data, acct, chownFn); err != nil {
+	defer unix.Close(dirFD)
+	if err := atomicWriteSecretFileAt(dirFD, dstPath, data, acct, chownFn); err != nil {
 		return SyncAuthFileItem{
 			SourcePath: sourceLabel,
 			DestPath:   dstPath,
@@ -510,68 +581,48 @@ func matchesSeatOwner(info os.FileInfo, acct UserAccount) bool {
 	return int(st.Uid) == acct.UID
 }
 
-func ensureOwnedDirChain(dir, seatHome string, acct UserAccount, chownFn func(string, int, int) error) error {
+func ensureOwnedDirChainFD(dir, seatHome string, acct UserAccount, chownFn func(string, int, int) error) (int, error) {
 	cleanDir := filepath.Clean(dir)
 	cleanHome := filepath.Clean(seatHome)
 	rel, err := filepath.Rel(cleanHome, cleanDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("seatprobe: refusing destination directory %s outside seat home %s", cleanDir, cleanHome)
+		return -1, fmt.Errorf("seatprobe: refusing destination directory %s outside seat home %s", cleanDir, cleanHome)
 	}
-	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
-		return err
+	homeFD, err := openPinnedSeatHomeFD(cleanHome)
+	if err != nil {
+		return -1, err
 	}
-	cur := cleanHome
-	if rel != "." {
+	defer unix.Close(homeFD)
+	doRootChown := os.Geteuid() == 0 && acct.Exists && acct.UID > 0
+	dirFD, err := openOrCreateSeatSubdirAt(homeFD, rel, 0o700, acct.UID, acct.GID, doRootChown)
+	if err != nil {
+		return -1, err
+	}
+	// Preserve non-root unit-test chown mock observability without ever performing
+	// pathname os.Chown as root inside a seat-writable directory.
+	if !doRootChown && acct.Exists && acct.UID > 0 && chownFn != nil && rel != "." {
+		cur := cleanHome
 		for _, part := range strings.Split(rel, string(filepath.Separator)) {
 			cur = filepath.Join(cur, part)
-			if err := os.Chmod(cur, 0o700); err != nil {
-				return err
-			}
-			if acct.Exists && acct.UID > 0 {
-				if err := chownFn(cur, acct.UID, acct.GID); err != nil {
-					return err
-				}
+			if cerr := chownFn(cur, acct.UID, acct.GID); cerr != nil {
+				_ = unix.Close(dirFD)
+				return -1, cerr
 			}
 		}
 	}
-	return nil
+	return dirFD, nil
 }
 
-func atomicWriteSecretFile(dst string, data []byte, acct UserAccount, chownFn func(string, int, int) error) error {
-	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp-*")
-	if err != nil {
+func atomicWriteSecretFileAt(dirFD int, dst string, data []byte, acct UserAccount, chownFn func(string, int, int) error) error {
+	doRootChown := os.Geteuid() == 0 && acct.Exists && acct.UID > 0
+	if err := atomicWriteFileAt(dirFD, filepath.Base(dst), data, 0o600, acct.UID, acct.GID, doRootChown); err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if acct.Exists && acct.UID > 0 {
-		if err := chownFn(tmpPath, acct.UID, acct.GID); err != nil {
+	if !doRootChown && acct.Exists && acct.UID > 0 && chownFn != nil {
+		if err := chownFn(dst, acct.UID, acct.GID); err != nil {
 			return err
 		}
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }
 

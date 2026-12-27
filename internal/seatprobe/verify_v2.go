@@ -384,16 +384,31 @@ func verifySeatCore(
 					cred.Groups = grps
 				}
 				var negErrs []error
-				// Negative network probe: non-loopback connect must fail closed under Seatbelt.
+				// Negative network probe: assert kernel EPERM (not mere timeout on an unroutable IP)
+				// when attempting a non-loopback TCP connect under Seatbelt.
+				pyNetProbe := `import errno, socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(1.0)
+try:
+    s.connect(("192.0.2.1", 443))
+    sys.exit(2)
+except OSError as e:
+    if e.errno == errno.EPERM:
+        sys.exit(0)
+    sys.stderr.write(f"expected EPERM got errno={e.errno} ({e})\n")
+    sys.exit(3)
+finally:
+    s.close()
+`
 				netProbe := runner.Run(ctx, ExecSpec{
 					Binary:     sandboxExecBinary,
-					Args:       []string{"-f", profilePath, "/usr/bin/nc", "-z", "-w", "1", "192.0.2.1", "443"},
+					Args:       []string{"-f", profilePath, "/usr/bin/python3", "-I", "-B", "-c", pyNetProbe},
 					Credential: cred,
 					Dir:        neutralSeatExecDir,
 					Env:        []string{"PATH=/usr/bin:/bin"},
 				})
-				if netProbe.ExitCode == 0 {
-					negErrs = append(negErrs, errors.New("negative network probe unexpectedly succeeded under Seatbelt"))
+				if netProbe.ExitCode != 0 {
+					negErrs = append(negErrs, fmt.Errorf("negative network Seatbelt EPERM probe failed (exit=%d): %s", netProbe.ExitCode, TruncateExcerpt(netProbe.Stderr+netProbe.Stdout, 200)))
 				}
 				// Negative parent-readdir + positive O_SEARCH stat probe on each declared endpoint.
 				for _, ep := range cfg.UnixSocketEndpoints {
@@ -408,6 +423,8 @@ func verifySeatCore(
 					})
 					if lsRes.ExitCode == 0 {
 						negErrs = append(negErrs, fmt.Errorf("seat unexpectedly listed endpoint parent directory %s under Seatbelt", parent))
+					} else if lsRes.ExitCode < 0 {
+						negErrs = append(negErrs, fmt.Errorf("negative parent-readdir probe failed to execute (exit=%d): %v", lsRes.ExitCode, lsRes.Err))
 					}
 					// Verify actual Darwin O_SEARCH (O_EXEC|O_DIRECTORY = 0x40000000|O_DIRECTORY)
 					// traversal + S_IFSOCK lookup without parent readdir (P1-17 / HW-SEAT2-008).

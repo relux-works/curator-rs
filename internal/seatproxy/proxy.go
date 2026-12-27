@@ -5,18 +5,22 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/relux-works/curator-rs/internal/harnessregistry"
@@ -96,8 +100,9 @@ type Broker struct {
 	transport               *http.Transport
 	wsTransport             *http.Transport
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelFunc
+	tunnelSem chan struct{}
 
 	mu        sync.Mutex
 	tcpSrv    *http.Server
@@ -105,7 +110,9 @@ type Broker struct {
 	unixSrv   *http.Server
 	unixLn    net.Listener
 	unixPath  string
-	events    []AuditEvent
+	unixDev   uint64
+	unixIno   uint64
+	events    auditRing
 	closeOnce sync.Once
 }
 
@@ -152,6 +159,7 @@ func NewBroker(cfg BrokerConfig) (*Broker, error) {
 		DialContext:           dialFn,
 		TLSClientConfig:       tlsCfg,
 		ForceAttemptHTTP2:     true,
+		DisableCompression:    true,
 		MaxIdleConns:          64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
@@ -167,6 +175,7 @@ func NewBroker(cfg BrokerConfig) (*Broker, error) {
 		DialContext:           dialFn,
 		TLSClientConfig:       wsTLS,
 		ForceAttemptHTTP2:     false,
+		DisableCompression:    true,
 		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
 		MaxIdleConns:          16,
 		IdleConnTimeout:       90 * time.Second,
@@ -186,6 +195,7 @@ func NewBroker(cfg BrokerConfig) (*Broker, error) {
 		wsTransport:             wsTransport,
 		ctx:                     ctx,
 		cancel:                  cancel,
+		tunnelSem:               make(chan struct{}, 256),
 	}, nil
 }
 
@@ -230,11 +240,191 @@ func validateModeAMounts(rules []CredentialRule, bindings []*SecretBinding) erro
 // CA returns the ephemeral local root CA used for selective Mode B MITM.
 func (b *Broker) CA() *EphemeralCA { return b.ca }
 
+const (
+	maxRetainedAuditEvents = 4096
+	maxAuditFieldBytes     = 512
+	defaultHTTPIdleTimeout = 120 * time.Second
+)
+
+func truncateAuditField(s string) string {
+	if len(s) > maxAuditFieldBytes {
+		s = s[:maxAuditFieldBytes]
+	}
+	return strings.Clone(s)
+}
+
+type auditRing struct {
+	buf   []AuditEvent
+	head  int
+	count int
+}
+
+func (r *auditRing) push(ev AuditEvent) {
+	if len(r.buf) < maxRetainedAuditEvents {
+		r.buf = append(r.buf, ev)
+		r.count = len(r.buf)
+		return
+	}
+	r.buf[r.head] = ev
+	r.head = (r.head + 1) % maxRetainedAuditEvents
+	r.count = maxRetainedAuditEvents
+}
+
+func (r *auditRing) snapshot() []AuditEvent {
+	if r.count == 0 {
+		return nil
+	}
+	out := make([]AuditEvent, r.count)
+	if len(r.buf) < maxRetainedAuditEvents || r.head == 0 {
+		copy(out, r.buf[:r.count])
+		return out
+	}
+	n := copy(out, r.buf[r.head:])
+	copy(out[n:], r.buf[:r.head])
+	return out
+}
+
+func isLoopbackBindAddr(addr string) bool {
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil || h == "" {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(h)
+	return err == nil && ip.Zone() == "" && ip.Unmap().IsLoopback()
+}
+
+func ensureSafeSocketParentDir(sockPath string) error {
+	dir := filepath.Clean(filepath.Dir(sockPath))
+	if err := rejectSeatArtifactSymlinks(dir); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := EnsureSeatArtifactDir(dir, SeatArtifactPerms{DirMode: 0o750, FileMode: 0o600, GID: -1}); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("seatproxy: refusing socket directory %s not owned by current user", dir)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("seatproxy: refusing group/world-writable socket directory %s (mode %04o)", dir, info.Mode().Perm())
+	}
+	return nil
+}
+
+func prepareSocketPath(sockPath string) error {
+	info, err := os.Lstat(sockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("seatproxy: refusing to remove non-socket path %s", sockPath)
+	}
+	return os.Remove(sockPath)
+}
+
+func chmodVerifiedSocket(sockPath string, mode os.FileMode) (uint64, uint64, error) {
+	before, err := os.Lstat(sockPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	if before.Mode()&os.ModeSymlink != 0 || before.Mode()&os.ModeSocket == 0 {
+		return 0, 0, fmt.Errorf("seatproxy: refusing to chmod non-socket path %s", sockPath)
+	}
+	stBefore, ok := before.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, errors.New("seatproxy: missing socket inode metadata")
+	}
+	if err := os.Chmod(sockPath, mode); err != nil {
+		return uint64(stBefore.Dev), stBefore.Ino, err
+	}
+	after, err := os.Lstat(sockPath)
+	if err != nil {
+		return uint64(stBefore.Dev), stBefore.Ino, err
+	}
+	stAfter, ok := after.Sys().(*syscall.Stat_t)
+	if !ok || after.Mode()&os.ModeSymlink != 0 || after.Mode()&os.ModeSocket == 0 ||
+		uint64(stAfter.Dev) != uint64(stBefore.Dev) || stAfter.Ino != stBefore.Ino {
+		return uint64(stBefore.Dev), stBefore.Ino, fmt.Errorf("seatproxy: socket identity changed during chmod on %s", sockPath)
+	}
+	return uint64(stBefore.Dev), stBefore.Ino, nil
+}
+
+func acquireSocketPathLock(sockPath string) (func(), error) {
+	lockPath := sockPath + ".lock"
+	fd, err := syscall.Open(lockPath, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("seatproxy: open socket lock %s: %w", lockPath, err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != uint32(os.Geteuid()) {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("seatproxy: unsafe socket lock %s", lockPath)
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("seatproxy: flock %s: %w", lockPath, err)
+	}
+	return func() {
+		_ = syscall.Flock(fd, syscall.LOCK_UN)
+		_ = syscall.Close(fd)
+	}, nil
+}
+
+func removeVerifiedSocket(sockPath string, dev, ino uint64) error {
+	if sockPath == "" || (dev == 0 && ino == 0) {
+		return nil
+	}
+	unlock, lerr := acquireSocketPathLock(sockPath)
+	if lerr != nil {
+		return lerr
+	}
+	defer unlock()
+	info, err := os.Lstat(sockPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint64(st.Dev) != dev || st.Ino != ino {
+		return nil
+	}
+	if err := os.Remove(sockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // StartTCP starts listening on loopback addr (e.g. "127.0.0.1:0") and returns
 // the bound TCP address string.
 func (b *Broker) StartTCP(addr string) (string, error) {
 	if strings.TrimSpace(addr) == "" {
 		addr = "127.0.0.1:0"
+	}
+	if !isLoopbackBindAddr(addr) {
+		return "", fmt.Errorf("seatproxy: refusing non-loopback listen address %q", addr)
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -243,6 +433,7 @@ func (b *Broker) StartTCP(addr string) (string, error) {
 	srv := &http.Server{
 		Handler:           b,
 		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       defaultHTTPIdleTimeout,
 	}
 	b.mu.Lock()
 	b.tcpLn = ln
@@ -265,14 +456,30 @@ func (b *Broker) StartUnix(sockPath string, allowedUID uint32, mode os.FileMode)
 	if mode == 0 {
 		mode = 0o660
 	}
-	_ = os.Remove(clean)
+	if err := ensureSafeSocketParentDir(clean); err != nil {
+		return fmt.Errorf("seatproxy: unix socket parent dir: %w", err)
+	}
+	unlock, err := acquireSocketPathLock(clean)
+	if err != nil {
+		return err
+	}
+	if err := prepareSocketPath(clean); err != nil {
+		unlock()
+		return fmt.Errorf("seatproxy: prepare unix %s: %w", clean, err)
+	}
 	rawLn, err := net.Listen("unix", clean)
 	if err != nil {
+		unlock()
 		return fmt.Errorf("seatproxy: listen unix %s: %w", clean, err)
 	}
-	if err := os.Chmod(clean, mode); err != nil {
+	if ul, ok := rawLn.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	sockDev, sockIno, err := chmodVerifiedSocket(clean, mode)
+	unlock()
+	if err != nil {
 		_ = rawLn.Close()
-		_ = os.Remove(clean)
+		removeVerifiedSocket(clean, sockDev, sockIno)
 		return fmt.Errorf("seatproxy: chmod unix %s: %w", clean, err)
 	}
 	authLn := &peerAuthListener{
@@ -283,6 +490,7 @@ func (b *Broker) StartUnix(sockPath string, allowedUID uint32, mode os.FileMode)
 	srv := &http.Server{
 		Handler:           b,
 		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       defaultHTTPIdleTimeout,
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, unixPeerCtxKey{}, true)
 		},
@@ -291,6 +499,8 @@ func (b *Broker) StartUnix(sockPath string, allowedUID uint32, mode os.FileMode)
 	b.unixLn = authLn
 	b.unixSrv = srv
 	b.unixPath = clean
+	b.unixDev = sockDev
+	b.unixIno = sockIno
 	b.mu.Unlock()
 
 	go func() {
@@ -306,7 +516,7 @@ func (b *Broker) Close() error {
 		b.cancel()
 		b.mu.Lock()
 		tcpSrv, unixSrv := b.tcpSrv, b.unixSrv
-		unixPath := b.unixPath
+		unixPath, unixDev, unixIno := b.unixPath, b.unixDev, b.unixIno
 		b.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -322,7 +532,9 @@ func (b *Broker) Close() error {
 			}
 		}
 		if unixPath != "" {
-			_ = os.Remove(unixPath)
+			if cerr := removeVerifiedSocket(unixPath, unixDev, unixIno); cerr != nil && firstErr == nil {
+				firstErr = cerr
+			}
 		}
 		b.transport.CloseIdleConnections()
 		b.wsTransport.CloseIdleConnections()
@@ -334,9 +546,7 @@ func (b *Broker) Close() error {
 func (b *Broker) AuditEvents() []AuditEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make([]AuditEvent, len(b.events))
-	copy(out, b.events)
-	return out
+	return b.events.snapshot()
 }
 
 func (b *Broker) recordAudit(ev AuditEvent) {
@@ -344,8 +554,12 @@ func (b *Broker) recordAudit(ev AuditEvent) {
 	if ev.SeatID == "" {
 		ev.SeatID = b.cfg.SeatID
 	}
+	ev.Method = truncateAuditField(ev.Method)
+	ev.Host = truncateAuditField(ev.Host)
+	ev.Path = truncateAuditField(ev.Path)
+	ev.Error = truncateAuditField(ev.Error)
 	b.mu.Lock()
-	b.events = append(b.events, ev)
+	b.events.push(ev)
 	sink := b.cfg.AuditSink
 	b.mu.Unlock()
 	if sink != nil {
@@ -368,9 +582,34 @@ func (b *Broker) allRealSecrets() []string {
 
 func (b *Broker) responseReplacePairs() []replacePair {
 	var pairs []replacePair
+	seen := make(map[string]struct{})
+	addSecret := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		pairs = append(pairs, replacePair{from: []byte(s), to: []byte(redactedMarker)})
+	}
 	for _, secret := range b.allRealSecrets() {
-		if secret != "" {
-			pairs = append(pairs, replacePair{from: []byte(secret), to: []byte(redactedMarker)})
+		addSecret(secret)
+		if esc := url.QueryEscape(secret); esc != secret {
+			addSecret(esc)
+		}
+	}
+	for _, rule := range b.cfg.CapabilityRules {
+		if rule.InjectMode == InjectBasicGit && rule.Source != nil {
+			user := rule.BasicUsername
+			if user == "" {
+				user = "x-access-token"
+			}
+			for _, tok := range rule.Source.AllActiveSecrets() {
+				if tok != "" {
+					addSecret(base64.StdEncoding.EncodeToString([]byte(user + ":" + tok)))
+				}
+			}
 		}
 	}
 	for _, bind := range b.cfg.Bindings {
@@ -389,6 +628,10 @@ func (b *Broker) SetHealthIdentity(instanceID, configSHA256, artifactsSHA256 str
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		b.handleConnect(w, r)
+		return
+	}
+	if r.URL.Opaque != "" || r.URL.User != nil || !strings.HasPrefix(r.URL.Path, "/") {
+		http.Error(w, "curator_proxy_bad_request_target", http.StatusBadRequest)
 		return
 	}
 	if r.URL.Path == "/healthz" {
@@ -504,6 +747,7 @@ func (b *Broker) handleCapabilityModeA(w http.ResponseWriter, r *http.Request, r
 	bodyBuf, replayable := bufferReplayableBody(r)
 	b.maybeReloadCapabilitySource(r.Context(), rule, "mode_a", upstream.Host, rest, false)
 	preSubHdrs := r.Header.Clone()
+	stripConnectionNominatedHeaders(preSubHdrs, isWebSocketRequest(r))
 	out := r.Clone(r.Context())
 	out.Header = preSubHdrs.Clone()
 	injected, sentToken, err := injectCapabilityHeaderWithToken(r.Context(), out.Header, rule)
@@ -557,9 +801,8 @@ func (b *Broker) handleCapabilityModeA(w http.ResponseWriter, r *http.Request, r
 			pr.Out.Header.Del("Accept-Encoding")
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			b.scrubResponse(resp)
-			if ce := resp.Header.Get("Content-Encoding"); resp.Body != http.NoBody && ce != "" && !strings.EqualFold(ce, "identity") {
-				return errors.New("unsupported response encoding")
+			if err := b.scrubResponseStrict(resp); err != nil {
+				return err
 			}
 			ev.Action, ev.Status = "capability_forward", resp.StatusCode
 			b.recordAudit(ev)
@@ -615,7 +858,7 @@ func (b *Broker) handleModeA(w http.ResponseWriter, r *http.Request, bind *Secre
 	}
 	bodyBuf, replayable := bufferReplayableBody(r)
 	b.maybeReloadBinding(r.Context(), bind, "mode_a", upstream.Host, restPath, false)
-	preSubHdrs := r.Header.Clone()
+	var preSubHdrs http.Header
 	preSubRawQuery := r.URL.RawQuery
 	sentAccess := ""
 	injected := false
@@ -642,25 +885,27 @@ func (b *Broker) handleModeA(w http.ResponseWriter, r *http.Request, bind *Secre
 	rp := &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1, // Streaming SSE safe (zero buffering)
-		Director: func(req *http.Request) {
-			req.URL.Scheme = upstream.Scheme
-			req.URL.Host = upstream.Host
-			req.URL.Path = restPath
-			req.URL.RawPath = ""
-			req.Host = upstream.Host
-			if !isWebSocketRequest(req) && !isGRPCRequest(req) {
-				// Let Go's http.Transport negotiate gzip on the wire and transparently
-				// decompress before ModifyResponse so secret scrubbing and account-ID
-				// aliasing always operate on plaintext streams.
-				req.Header.Del("Accept-Encoding")
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = upstream.Scheme
+			pr.Out.URL.Host = upstream.Host
+			pr.Out.URL.Path = restPath
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = upstream.Host
+			if !isWebSocketRequest(pr.In) && !isGRPCRequest(pr.In) {
+				pr.Out.Header.Del("Accept-Encoding")
 			}
-			if ok, usedAccess := substituteRequestWithToken(req, bind); ok {
+			// Capture ReverseProxy-sanitized headers before substitution so 401
+			// retries never restore stripped hop-by-hop or Connection-nominated keys.
+			preSubHdrs = pr.Out.Header.Clone()
+			if ok, usedAccess := substituteRequestWithToken(pr.Out, bind); ok {
 				injected = true
 				sentAccess = usedAccess
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			b.scrubResponse(resp)
+			if err := b.scrubResponseStrict(resp); err != nil {
+				return err
+			}
 			b.recordAudit(AuditEvent{
 				Mode:     "mode_a",
 				Action:   "proxy_request",
@@ -691,11 +936,52 @@ func (b *Broker) handleModeA(w http.ResponseWriter, r *http.Request, bind *Secre
 	rp.ServeHTTP(w, r)
 }
 
+func stripConnectionNominatedHeaders(h http.Header, preserveUpgrade bool) {
+	connVals := h.Values("Connection")
+	if len(connVals) == 0 {
+		return
+	}
+	var kept []string
+	for _, raw := range connVals {
+		for _, tok := range strings.Split(raw, ",") {
+			name := strings.TrimSpace(tok)
+			if name == "" {
+				continue
+			}
+			if preserveUpgrade && strings.EqualFold(name, "Upgrade") {
+				kept = append(kept, "Upgrade")
+				continue
+			}
+			h.Del(name)
+		}
+	}
+	h.Del("Connection")
+	if len(kept) > 0 {
+		h.Set("Connection", strings.Join(kept, ", "))
+	}
+}
+
 func isWebSocketRequest(r *http.Request) bool {
-	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) == "" {
+		return false
+	}
+	for _, raw := range r.Header.Values("Connection") {
+		for _, tok := range strings.Split(raw, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isGRPCRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	return strings.HasPrefix(ct, "application/grpc")
 }
@@ -707,31 +993,77 @@ func (b *Broker) selectTransport(r *http.Request) http.RoundTripper {
 	return b.transport
 }
 
-func (b *Broker) scrubResponse(resp *http.Response) {
-	pairs := b.responseReplacePairs()
-	if len(pairs) == 0 {
-		return
+func parseContentEncodings(h http.Header) []string {
+	var out []string
+	for _, raw := range h.Values("Content-Encoding") {
+		for _, tok := range strings.Split(raw, ",") {
+			t := strings.ToLower(strings.TrimSpace(tok))
+			if t == "" || t == "identity" {
+				continue
+			}
+			out = append(out, t)
+		}
 	}
-	rewriteHeaders(resp.Header, pairs)
-	// CRITICAL: preserve io.ReadWriteCloser on 101 Switching Protocols (WebSocket
-	// upgrade) and avoid wrapping empty 204/304 bodies.
+	return out
+}
+
+func (b *Broker) scrubResponse(resp *http.Response) {
+	_ = b.scrubResponseStrict(resp)
+}
+
+func decompressOrRejectResponseEncoding(resp *http.Response) error {
 	if resp.StatusCode == http.StatusSwitchingProtocols ||
 		resp.StatusCode == http.StatusNoContent ||
 		resp.StatusCode == http.StatusNotModified {
-		return
+		return nil
+	}
+	// HEAD responses carry no response body (and Go's HTTP/2 transport uses
+	// http2noBody != http.NoBody); preserve Content-Encoding metadata without
+	// invoking gzip.NewReader on an empty body.
+	if resp.Request != nil && resp.Request.Method == http.MethodHead {
+		return nil
 	}
 	if resp.Body == nil || resp.Body == http.NoBody {
-		return
+		return nil
 	}
-	ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
-	if ce == "gzip" {
-		if gz, err := gzip.NewReader(resp.Body); err == nil {
-			resp.Body = &gzipBodyCloser{Reader: gz, raw: resp.Body}
-			resp.Header.Del("Content-Encoding")
-			ce = ""
+	encs := parseContentEncodings(resp.Header)
+	if len(encs) == 1 && encs[0] == "gzip" {
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return fmt.Errorf("seatproxy: invalid gzip response encoding: %w", err)
 		}
+		resp.Body = &gzipBodyCloser{Reader: gz, raw: resp.Body}
+		resp.Header.Del("Content-Encoding")
+		resp.ContentLength = -1
+		resp.Header.Del("Content-Length")
+		return nil
 	}
-	if ce == "" || ce == "identity" {
+	if len(encs) > 0 {
+		return fmt.Errorf("seatproxy: unsupported response encoding %q", strings.Join(encs, ","))
+	}
+	return nil
+}
+
+func (b *Broker) scrubResponseStrict(resp *http.Response) error {
+	pairs := b.responseReplacePairs()
+	if len(pairs) > 0 {
+		rewriteHeaders(resp.Header, pairs)
+	}
+	if err := decompressOrRejectResponseEncoding(resp); err != nil {
+		return err
+	}
+	// CRITICAL: preserve io.ReadWriteCloser on 101 Switching Protocols (WebSocket
+	// upgrade) and avoid wrapping empty HEAD/204/304 bodies.
+	if resp.StatusCode == http.StatusSwitchingProtocols ||
+		resp.StatusCode == http.StatusNoContent ||
+		resp.StatusCode == http.StatusNotModified ||
+		(resp.Request != nil && resp.Request.Method == http.MethodHead) {
+		return nil
+	}
+	if resp.Body == nil || resp.Body == http.NoBody {
+		return nil
+	}
+	if len(pairs) > 0 {
 		resp.Body = &scrubbedResponseBody{
 			ReadCloser: &streamReplacer{src: resp.Body, pairs: pairs},
 			resp:       resp,
@@ -740,6 +1072,7 @@ func (b *Broker) scrubResponse(resp *http.Response) {
 		resp.ContentLength = -1
 		resp.Header.Del("Content-Length")
 	}
+	return nil
 }
 
 // ReverseProxy closes the body after EOF and before forwarding trailers.
@@ -894,8 +1227,18 @@ func ruleMatchesHostPath(rules []harnessregistry.ProxyAllowRule, host, reqPath s
 			return true
 		}
 		for _, prefix := range r.PathPrefixes {
-			if strings.HasPrefix(cleanPath, prefix) || strings.HasPrefix(reqPath, prefix) {
+			if prefix == "" || prefix == "/" {
 				return true
+			}
+			trimmed := strings.TrimRight(prefix, "/")
+			for _, cand := range []string{cleanPath, reqPath} {
+				if strings.HasSuffix(prefix, "/") {
+					if strings.HasPrefix(cand, prefix) {
+						return true
+					}
+				} else if cand == trimmed || strings.HasPrefix(cand, trimmed+"/") {
+					return true
+				}
 			}
 		}
 	}

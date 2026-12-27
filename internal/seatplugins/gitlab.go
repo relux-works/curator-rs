@@ -65,6 +65,16 @@ func (p *GitLabPlugin) Verify(ctx context.Context, cfg seatprobe.SeatConfig) (Pl
 
 func (p *GitLabPlugin) Revoke(ctx context.Context, cfg seatprobe.SeatConfig, apply bool) (PluginReport, error) {
 	cfg = cfg.WithDefaults()
+	state, lerr := LoadPluginState(cfg.Home, cfg.User, p.rt.ReadFile)
+	if lerr != nil {
+		rep := PluginReport{Plugin: GitLabPluginName, Action: "revoke", Applied: apply, OK: false, Error: lerr.Error(), Steps: []PluginStep{}}
+		return rep, lerr
+	}
+	return p.revokeWithState(ctx, cfg, apply, &state)
+}
+
+func (p *GitLabPlugin) revokeWithState(ctx context.Context, cfg seatprobe.SeatConfig, apply bool, state *PluginState) (PluginReport, error) {
+	cfg = cfg.WithDefaults()
 	rep := PluginReport{
 		Plugin:  GitLabPluginName,
 		Action:  "revoke",
@@ -72,8 +82,6 @@ func (p *GitLabPlugin) Revoke(ctx context.Context, cfg seatprobe.SeatConfig, app
 		OK:      true,
 		Steps:   []PluginStep{},
 	}
-
-	state, _ := LoadPluginState(cfg.Home, cfg.User, p.rt.ReadFile)
 	records := state.Plugins[GitLabPluginName].DeployKeys
 	if len(records) == 0 {
 		rep.Steps = append(rep.Steps, PluginStep{
@@ -84,13 +92,24 @@ func (p *GitLabPlugin) Revoke(ctx context.Context, cfg seatprobe.SeatConfig, app
 		return rep, nil
 	}
 
+	for _, rec := range records {
+		if rec.KeyID == "" {
+			continue
+		}
+		if verr := validateDeployKeyRecord(rec); verr != nil {
+			rep.OK = false
+			rep.Error = verr.Error()
+			return rep, verr
+		}
+	}
+
 	if !apply {
 		for _, rec := range records {
 			endpoint := fmt.Sprintf("%s/%s", gitlabProjectDeployKeysEndpoint(rec.Repo), rec.KeyID)
 			rep.Steps = append(rep.Steps, PluginStep{
 				Name:    "legacy_deploy_key_delete:" + rec.Repo,
 				Status:  "planned",
-				Command: []string{"glab", "api", "--hostname", rec.Host, "--method", "DELETE", endpoint},
+				Command: []string{"glab", "api", "--hostname", rec.Host, "--method", "DELETE", "--", endpoint},
 			})
 		}
 		return rep, nil
@@ -102,7 +121,7 @@ func (p *GitLabPlugin) Revoke(ctx context.Context, cfg seatprobe.SeatConfig, app
 			continue
 		}
 		endpoint := fmt.Sprintf("%s/%s", gitlabProjectDeployKeysEndpoint(rec.Repo), rec.KeyID)
-		spec, res := p.rt.RunAsOperator(ctx, "glab", "api", "--hostname", rec.Host, "--method", "DELETE", endpoint)
+		spec, res := p.rt.RunAsOperator(ctx, "glab", "api", "--hostname", rec.Host, "--method", "DELETE", "--", endpoint)
 		if res.ExitCode != 0 {
 			combined := strings.ToLower(res.Stderr + res.Stdout)
 			if strings.Contains(combined, "404") || strings.Contains(combined, "not found") {
@@ -121,7 +140,14 @@ func (p *GitLabPlugin) Revoke(ctx context.Context, cfg seatprobe.SeatConfig, app
 	entry := state.Plugins[GitLabPluginName]
 	entry.DeployKeys = remaining
 	state.Plugins[GitLabPluginName] = entry
-	_ = SavePluginState(cfg.Home, state)
+	if serr := SavePluginStateFor(cfg.Home, cfg.User, *state); serr != nil {
+		rep.OK = false
+		if rep.Error == "" {
+			rep.Error = fmt.Sprintf("saving plugin state: %v", serr)
+		}
+		rep.Steps = append(rep.Steps, PluginStep{Name: "plugin_state_save", Status: "error", Detail: serr.Error()})
+		return rep, serr
+	}
 
 	if !rep.OK {
 		return rep, fmt.Errorf("%s", rep.Error)

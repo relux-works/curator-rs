@@ -15,11 +15,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 )
+
+func isDigitsOnly(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 // GitHubAppConfig configures a host-RAM GitHub App 1-hour installation token
 // minter narrowed to exact repositories and permissions.
@@ -57,26 +69,16 @@ type GitHubAppTokenSource struct {
 func NewGitHubAppTokenSource(cfg GitHubAppConfig) (*GitHubAppTokenSource, error) {
 	appID := strings.TrimSpace(cfg.AppID)
 	instID := strings.TrimSpace(cfg.InstallationID)
-	if appID == "" || instID == "" {
-		return nil, errors.New("seatproxy: github app requires app_id and installation_id")
+	if !isDigitsOnly(appID) || !isDigitsOnly(instID) {
+		return nil, errors.New("seatproxy: github app requires numeric app_id and installation_id")
 	}
 	pemBytes := cfg.PrivateKeyPEM
 	if len(pemBytes) == 0 && strings.TrimSpace(cfg.PrivateKeyFile) != "" {
 		p := strings.TrimSpace(cfg.PrivateKeyFile)
-		info, err := os.Lstat(p)
-		if err != nil {
-			return nil, fmt.Errorf("seatproxy: stat github app key %s: %w", p, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("seatproxy: refusing non-regular or symlink github app key %s", p)
-		}
-		if perm := info.Mode().Perm(); perm&0o077 != 0 {
-			return nil, fmt.Errorf("seatproxy: refusing overly permissive github app key %s (mode %04o; want 0600)", p, perm)
-		}
 		var rerr error
-		pemBytes, rerr = os.ReadFile(p)
+		pemBytes, _, rerr = readBoundedFile(p, true)
 		if rerr != nil {
-			return nil, rerr
+			return nil, fmt.Errorf("seatproxy: reading github app key %s: %w", p, rerr)
 		}
 	}
 	key, err := parseRSAPrivateKeyPEM(pemBytes)
@@ -87,9 +89,22 @@ func NewGitHubAppTokenSource(cfg GitHubAppConfig) (*GitHubAppTokenSource, error)
 	if apiBase == "" {
 		apiBase = "https://api.github.com"
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+	parsedBase, err := url.Parse(apiBase)
+	if err != nil || parsedBase.Scheme != "https" || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return nil, fmt.Errorf("seatproxy: invalid github app api_base_url %q (must be https:// without userinfo/query/fragment)", cfg.APIBaseURL)
+	}
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var client *http.Client
+	if cfg.HTTPClient == nil {
+		client = &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     &http.Transport{Proxy: nil},
+			CheckRedirect: noRedirect,
+		}
+	} else {
+		copied := *cfg.HTTPClient
+		copied.CheckRedirect = noRedirect
+		client = &copied
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {

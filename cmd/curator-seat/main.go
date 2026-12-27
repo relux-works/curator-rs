@@ -946,7 +946,13 @@ func runDestroy(args []string, stdout, stderr io.Writer) int {
 		Timeout:     timeout,
 	})
 	if !skipPlugins && !apply && err == nil {
-		plugReps, _ = seatplugins.RevokeAll(ctx, cfg, false, plugins)
+		var perr error
+		plugReps, perr = seatplugins.RevokeAll(ctx, cfg, false, plugins)
+		if perr != nil {
+			rep.OK = false
+			rep.Error = "plugin revoke planning failed: " + perr.Error()
+			err = perr
+		}
 	}
 	outRep := deleteCLIReport{DestroyReport: rep, Plugins: plugReps}
 	if err != nil {

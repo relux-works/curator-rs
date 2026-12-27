@@ -188,16 +188,12 @@ func LoadBindingForProfile(p harnessregistry.SeatProxyProfile, opts LoadOptions)
 			return nil, false, nil
 		}
 		srcPath := filepath.Join(opHome, filepath.FromSlash(p.OperatorCredRelPath))
-		raw, err := os.ReadFile(srcPath)
+		raw, fp, err := readBoundedFile(srcPath, false)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, false, nil
 			}
 			return nil, false, fmt.Errorf("seatproxy: reading %s: %w", srcPath, err)
-		}
-		var fp fileFingerprint
-		if info, serr := os.Stat(srcPath); serr == nil {
-			fp = fingerprintFromInfo(info)
 		}
 		var doc struct {
 			Tokens struct {
@@ -254,16 +250,12 @@ func LoadBindingForProfile(p harnessregistry.SeatProxyProfile, opts LoadOptions)
 			return nil, false, nil
 		}
 		srcPath := filepath.Join(opHome, filepath.FromSlash(p.OperatorCredRelPath))
-		raw, err := os.ReadFile(srcPath)
+		raw, fp, err := readBoundedFile(srcPath, false)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, false, nil
 			}
 			return nil, false, fmt.Errorf("seatproxy: reading %s: %w", srcPath, err)
-		}
-		var fp fileFingerprint
-		if info, serr := os.Stat(srcPath); serr == nil {
-			fp = fingerprintFromInfo(info)
 		}
 		var doc struct {
 			Token struct {
@@ -308,25 +300,22 @@ func LoadBindingForProfile(p harnessregistry.SeatProxyProfile, opts LoadOptions)
 func loadTokenEnvSecret(p harnessregistry.SeatProxyProfile, tokenFile string, lookupEnv func(string) string) (string, fileFingerprint, bool, error) {
 	tf := strings.TrimSpace(tokenFile)
 	if tf != "" {
-		info, err := os.Lstat(tf)
+		raw, fp, err := readBoundedFile(tf, true)
 		if err != nil {
-			return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: stat token file %s: %w", tf, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: refusing non-regular or symlink token file %s", tf)
-		}
-		if perm := info.Mode().Perm(); perm&0o077 != 0 {
-			return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: refusing overly permissive token file %s (mode %04o; want 0600); run: chmod 0600 %s", tf, perm, tf)
-		}
-		raw, err := os.ReadFile(tf)
-		if err != nil {
-			return "", fileFingerprint{}, false, err
+			switch reloadReasonCode(err) {
+			case "unsafe_file_mode":
+				return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: refusing overly permissive token file %s (want 0600): %w", tf, err)
+			case "non_regular_file":
+				return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: refusing non-regular or symlink token file %s: %w", tf, err)
+			default:
+				return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: reading token file %s: %w", tf, err)
+			}
 		}
 		tok := strings.TrimSpace(string(raw))
 		if tok == "" {
 			return "", fileFingerprint{}, false, fmt.Errorf("seatproxy: token file %s is empty", tf)
 		}
-		return tok, fingerprintFromInfo(info), true, nil
+		return tok, fp, true, nil
 	}
 	if p.TokenEnvVar != "" {
 		if val := strings.TrimSpace(lookupEnv(p.TokenEnvVar)); val != "" {
@@ -670,7 +659,7 @@ func materializeSeatMacroFiles(seatDir, operatorHome string, b *SecretBinding, p
 		if p.SeatCompanionRel != "" {
 			compBytes := []byte(`{"onboardingComplete":true,"consumerOnboardingComplete":true}` + "\n")
 			if perms.GID < 0 && operatorHome != "" && p.CompanionRelPath != "" {
-				if srcRaw, rerr := os.ReadFile(filepath.Join(operatorHome, filepath.FromSlash(p.CompanionRelPath))); rerr == nil && len(srcRaw) > 0 {
+				if srcRaw, _, rerr := readBoundedFile(filepath.Join(operatorHome, filepath.FromSlash(p.CompanionRelPath)), false); rerr == nil && len(srcRaw) > 0 {
 					compBytes = srcRaw
 				}
 			}

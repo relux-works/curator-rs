@@ -12,8 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // LifecycleStep describes one planned or executed provisioning/teardown step.
@@ -145,8 +146,8 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 			rep.Steps = append(rep.Steps, LifecycleStep{
 				Name:    "ensure_run_dir",
 				Status:  "planned",
-				Command: []string{"chmod", "2770", runDir},
-				Detail:  fmt.Sprintf("mkdir -p %s && chown root:%s %s && chmod 2770 %s", runDir, cfg.Group, runDir, runDir),
+				Command: []string{"chmod", "3770", runDir},
+				Detail:  fmt.Sprintf("mkdir -p %s && chown root:%s %s && chmod 3770 %s", runDir, cfg.Group, runDir, runDir),
 			})
 		}
 		rep.Steps = append(rep.Steps, LifecycleStep{
@@ -412,6 +413,46 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_home_0700", Status: "failed", Detail: err.Error()})
 		return rep, err
 	}
+	asRootChown := os.Geteuid() == 0
+	seatUID, seatGID, lerr := lookupSeatUIDGID(cfg.User)
+	if lerr != nil {
+		if asRootChown {
+			rep.OK = false
+			rep.Error = fmt.Sprintf("ensure_home_0700 lookup user %q failed: %v", cfg.User, lerr)
+			rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_home_0700", Status: "failed", Detail: lerr.Error()})
+			return rep, lerr
+		}
+		seatUID, seatGID = 0, 0
+	}
+	if asRootChown && seatUID <= 0 {
+		err := fmt.Errorf("refusing home ownership update for invalid seat uid %d (%s)", seatUID, cfg.User)
+		rep.OK = false
+		rep.Error = fmt.Sprintf("ensure_home_0700 failed: %v", err)
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_home_0700", Status: "failed", Detail: err.Error()})
+		return rep, err
+	}
+	homeFD, hfdErr := openPinnedSeatHomeFD(cfg.Home)
+	if hfdErr != nil {
+		rep.OK = false
+		rep.Error = fmt.Sprintf("ensure_home_0700 open failed: %v", hfdErr)
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_home_0700", Status: "failed", Detail: hfdErr.Error()})
+		return rep, hfdErr
+	}
+	defer unix.Close(homeFD)
+	if err := unix.Fchmod(homeFD, 0o700); err != nil {
+		rep.OK = false
+		rep.Error = fmt.Sprintf("ensure_home_0700 fchmod failed: %v", err)
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_home_0700", Status: "failed", Detail: err.Error()})
+		return rep, err
+	}
+	if asRootChown {
+		if err := unix.Fchown(homeFD, seatUID, seatGID); err != nil {
+			rep.OK = false
+			rep.Error = fmt.Sprintf("ensure_home_0700 fchown failed: %v", err)
+			rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_home_0700", Status: "failed", Detail: err.Error()})
+			return rep, err
+		}
+	}
 	harnessDirs, hdErr := SeatHarnessDirs(cfg.Home, cfg.Harnesses)
 	if hdErr != nil {
 		rep.OK = false
@@ -419,26 +460,31 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_harness_dirs", Status: "failed", Detail: hdErr.Error()})
 		return rep, hdErr
 	}
+	cleanHome := filepath.Clean(cfg.Home)
 	for _, dir := range harnessDirs {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		rel, rerr := filepath.Rel(cleanHome, filepath.Clean(dir))
+		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			err := fmt.Errorf("harness dir %s escapes seat home %s", dir, cleanHome)
 			rep.OK = false
-			rep.Error = fmt.Sprintf("ensure_harness_dirs mkdir %s failed: %v", dir, err)
+			rep.Error = fmt.Sprintf("ensure_harness_dirs failed: %v", err)
 			rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_harness_dirs", Status: "failed", Detail: err.Error()})
 			return rep, err
 		}
-		if err := os.Chmod(dir, 0o700); err != nil {
+		subFD, serr := openOrCreateSeatSubdirAt(homeFD, rel, 0o700, seatUID, seatGID, asRootChown)
+		if serr != nil {
 			rep.OK = false
-			rep.Error = fmt.Sprintf("ensure_harness_dirs chmod %s failed: %v", dir, err)
-			rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_harness_dirs", Status: "failed", Detail: err.Error()})
-			return rep, err
+			rep.Error = fmt.Sprintf("ensure_harness_dirs %s failed: %v", dir, serr)
+			rep.Steps = append(rep.Steps, LifecycleStep{Name: "ensure_harness_dirs", Status: "failed", Detail: serr.Error()})
+			return rep, serr
 		}
+		_ = unix.Close(subFD)
 	}
 	rep.Steps = append(rep.Steps, LifecycleStep{
 		Name:   "ensure_harness_dirs",
 		Status: "applied",
 		Detail: strings.Join(harnessDirs, ", "),
 	})
-	zshenvPath, zerr := UpsertSeatZshenv(cfg.Home)
+	zshenvPath, zerr := UpsertSeatZshenvOwned(cfg.Home, seatUID, seatGID, asRootChown)
 	if zerr != nil {
 		rep.OK = false
 		rep.Error = fmt.Sprintf("write_zshenv failed: %v", zerr)
@@ -446,11 +492,18 @@ func Provision(ctx context.Context, opts ProvisionOptions) (ProvisionReport, err
 		return rep, zerr
 	}
 	rep.Steps = append(rep.Steps, LifecycleStep{Name: "write_zshenv", Status: "applied", Detail: zshenvPath})
-	if err := runCmd("chown_home", "chown", "-R", cfg.User+":staff", cfg.Home); err != nil {
-		return rep, err
-	}
-	if err := runCmd("chmod_home_0700", "chmod", "0700", cfg.Home); err != nil {
-		return rep, err
+	// Never run `chown -R` over a seat-writable home (macOS lacks fs.protected_hardlinks):
+	// when running under real root, homeFD/harnessDirs/.zshenv were already fchowned/fchmodded;
+	// in non-root mock-runner unit tests, invoke non-recursive chown/chmod on cfg.Home.
+	if !asRootChown {
+		if err := runCmd("chown_home", "chown", cfg.User+":staff", cfg.Home); err != nil {
+			return rep, err
+		}
+		if err := runCmd("chmod_home_0700", "chmod", "0700", cfg.Home); err != nil {
+			return rep, err
+		}
+	} else {
+		rep.Steps = append(rep.Steps, LifecycleStep{Name: "chmod_home_0700", Status: "applied", Detail: cfg.Home})
 	}
 
 	// 5. Write Curator seat marker (.curator-seat.json, 0644, root-owned) and retire
@@ -779,37 +832,12 @@ func ensureRootOwnedDir(dir string, mode os.FileMode) error {
 	if err := refuseSeatMarkerAncestor(clean); err != nil {
 		return err
 	}
-	if info, lerr := os.Lstat(clean); lerr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("seatprobe: directory %s must be a real directory (not symlink/file)", clean)
-		}
-		if os.Geteuid() == 0 {
-			if st, ok := info.Sys().(*syscall.Stat_t); ok && effectiveOwnerUID(clean, *st) != 0 {
-				return fmt.Errorf("seatprobe: refusing to take root ownership of existing non-root directory %s (uid=%d)", clean, st.Uid)
-			}
-		}
-	} else if !errors.Is(lerr, os.ErrNotExist) {
-		return lerr
-	}
 	if filepath.Dir(clean) == "/opt/curator" {
-		if err := os.MkdirAll("/opt/curator", 0o755); err != nil {
+		if err := ensureOwnedDirNoFollow("/opt/curator", 0o755, 0, 0); err != nil {
 			return err
 		}
-		_ = os.Chmod("/opt/curator", 0o755)
-		if os.Geteuid() == 0 {
-			_ = os.Chown("/opt/curator", 0, 0)
-		}
 	}
-	if err := os.MkdirAll(clean, mode); err != nil {
-		return err
-	}
-	if err := os.Chmod(clean, mode); err != nil {
-		return err
-	}
-	if os.Geteuid() == 0 {
-		_ = os.Chown(clean, 0, 0)
-	}
-	return nil
+	return ensureOwnedDirNoFollow(clean, mode, 0, 0)
 }
 
 func ensureSharedRunDir(runDir, groupName string) error {

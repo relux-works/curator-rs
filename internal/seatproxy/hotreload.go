@@ -71,41 +71,30 @@ func reloadReasonCode(err error) string {
 	return "reload_error"
 }
 
+// ReadBoundedRegularFile opens path without following symlinks (O_NOFOLLOW|O_NONBLOCK),
+// verifies via fstat that it is a regular file owned by euid (or root when !strictPrivate),
+// enforces mode&0o077==0 when strictPrivate (else mode&0o022==0), and reads at most maxBytes.
+func ReadBoundedRegularFile(path string, maxBytes int64, strictPrivate bool) ([]byte, error) {
+	raw, _, err := readBoundedFileLimit(path, maxBytes, strictPrivate)
+	return raw, err
+}
+
 func readBoundedFile(path string, strictPrivateNonSymlink bool) ([]byte, fileFingerprint, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, fileFingerprint{}, &reloadFailureError{code: "stat_error"}
+	return readBoundedFileLimit(path, maxCredFileBytes, strictPrivateNonSymlink)
+}
+
+func readBoundedFileLimit(path string, maxBytes int64, strictPrivateNonSymlink bool) ([]byte, fileFingerprint, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxCredFileBytes
 	}
-	if strictPrivateNonSymlink {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
 			return nil, fileFingerprint{}, &reloadFailureError{code: "non_regular_file"}
 		}
-		if info.Mode().Perm()&0o077 != 0 {
-			return nil, fileFingerprint{}, &reloadFailureError{code: "unsafe_file_mode"}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fileFingerprint{}, os.ErrNotExist
 		}
-	} else {
-		// Follow standard operator-file stat if symlinked only after checking target is regular.
-		statInfo := info
-		if info.Mode()&os.ModeSymlink != 0 {
-			statInfo, err = os.Stat(path)
-			if err != nil {
-				return nil, fileFingerprint{}, &reloadFailureError{code: "stat_error"}
-			}
-		}
-		if !statInfo.Mode().IsRegular() {
-			return nil, fileFingerprint{}, &reloadFailureError{code: "non_regular_file"}
-		}
-		info = statInfo
-	}
-	if info.Size() > maxCredFileBytes {
-		return nil, fileFingerprint{}, &reloadFailureError{code: "file_too_large"}
-	}
-	flags := os.O_RDONLY
-	if strictPrivateNonSymlink {
-		flags |= syscall.O_NOFOLLOW
-	}
-	f, err := os.OpenFile(path, flags, 0)
-	if err != nil {
 		return nil, fileFingerprint{}, &reloadFailureError{code: "read_error"}
 	}
 	defer f.Close()
@@ -117,14 +106,31 @@ func readBoundedFile(path string, strictPrivateNonSymlink bool) ([]byte, fileFin
 	if !openedInfo.Mode().IsRegular() {
 		return nil, fileFingerprint{}, &reloadFailureError{code: "non_regular_file"}
 	}
-	if strictPrivateNonSymlink && openedInfo.Mode().Perm()&0o077 != 0 {
+	if st, ok := openedInfo.Sys().(*syscall.Stat_t); ok {
+		euid := uint32(os.Geteuid())
+		if strictPrivateNonSymlink {
+			if st.Uid != euid {
+				return nil, fileFingerprint{}, &reloadFailureError{code: "untrusted_owner"}
+			}
+		} else if st.Uid != euid && st.Uid != 0 {
+			return nil, fileFingerprint{}, &reloadFailureError{code: "untrusted_owner"}
+		}
+	}
+	if strictPrivateNonSymlink {
+		if openedInfo.Mode().Perm()&0o077 != 0 {
+			return nil, fileFingerprint{}, &reloadFailureError{code: "unsafe_file_mode"}
+		}
+	} else if openedInfo.Mode().Perm()&0o022 != 0 {
 		return nil, fileFingerprint{}, &reloadFailureError{code: "unsafe_file_mode"}
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxCredFileBytes+1))
+	if openedInfo.Size() > maxBytes {
+		return nil, fileFingerprint{}, &reloadFailureError{code: "file_too_large"}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, fileFingerprint{}, &reloadFailureError{code: "read_error"}
 	}
-	if len(raw) > maxCredFileBytes {
+	if int64(len(raw)) > maxBytes {
 		return nil, fileFingerprint{}, &reloadFailureError{code: "file_too_large"}
 	}
 	return raw, fingerprintFromInfo(openedInfo), nil
@@ -135,23 +141,25 @@ func statFingerprint(path string, strictPrivateNonSymlink bool) (fileFingerprint
 	if err != nil {
 		return fileFingerprint{}, &reloadFailureError{code: "stat_error"}
 	}
-	if strictPrivateNonSymlink {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fileFingerprint{}, &reloadFailureError{code: "non_regular_file"}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fileFingerprint{}, &reloadFailureError{code: "non_regular_file"}
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		euid := uint32(os.Geteuid())
+		if strictPrivateNonSymlink {
+			if st.Uid != euid {
+				return fileFingerprint{}, &reloadFailureError{code: "untrusted_owner"}
+			}
+		} else if st.Uid != euid && st.Uid != 0 {
+			return fileFingerprint{}, &reloadFailureError{code: "untrusted_owner"}
 		}
+	}
+	if strictPrivateNonSymlink {
 		if info.Mode().Perm()&0o077 != 0 {
 			return fileFingerprint{}, &reloadFailureError{code: "unsafe_file_mode"}
 		}
-		return fingerprintFromInfo(info), nil
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		info, err = os.Stat(path)
-		if err != nil {
-			return fileFingerprint{}, &reloadFailureError{code: "stat_error"}
-		}
-	}
-	if !info.Mode().IsRegular() {
-		return fileFingerprint{}, &reloadFailureError{code: "non_regular_file"}
+	} else if info.Mode().Perm()&0o022 != 0 {
+		return fileFingerprint{}, &reloadFailureError{code: "unsafe_file_mode"}
 	}
 	return fingerprintFromInfo(info), nil
 }

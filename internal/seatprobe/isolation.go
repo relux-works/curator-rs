@@ -187,7 +187,9 @@ func BuildUserExecSpec(mode, targetUser, targetUID, seatHome string, extraEnv []
 	if err := ValidateUserName(targetUser); err != nil {
 		return ExecSpec{}, err
 	}
-	seatPath := filepath.Join(seatHome, ".local", "bin") + ":" + safeSeatPATH
+	// Trusted root-owned bin dirs MUST precede seat-writable ~/.local/bin so a
+	// compromised seat cannot hijack operator-attached login/probe/verify tools.
+	seatPath := safeSeatPATH + ":" + filepath.Join(seatHome, ".local", "bin")
 	// macOS /usr/bin/env does not support -C; shift cwd cleanly via POSIX /bin/sh
 	// positional arguments (zero string interpolation) before exec /usr/bin/env -i.
 	shArgs := []string{
@@ -533,6 +535,14 @@ func CheckIsolation(ctx context.Context, opts CheckIsolationOptions) (IsolationR
 				Status: "fail",
 				Detail: fmt.Sprintf("ISOLATION BREACH: user %s can read operator path %s (expected EACCES)", opts.User, targetPath),
 			})
+		} else if res.ExitCode < 0 {
+			prog.printf("%s -> ERROR (spawn/exec failure exit=%d, %s)", bt.name, res.ExitCode, formatProgressDuration(res.DurationMS))
+			add(IsolationCheck{
+				Name:   bt.name,
+				Path:   targetPath,
+				Status: "fail",
+				Detail: fmt.Sprintf("boundary check failed to execute (exit=%d err=%v): refusing fail-open pass", res.ExitCode, res.Err),
+			})
 		} else {
 			prog.printf("%s -> ok (denied exit=%d, %s)", bt.name, res.ExitCode, formatProgressDuration(res.DurationMS))
 			add(IsolationCheck{
@@ -585,9 +595,12 @@ func CheckIsolation(ctx context.Context, opts CheckIsolationOptions) (IsolationR
 }
 
 func defaultStatHome(path string) HomeMeta {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return HomeMeta{Exists: false, Err: err}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return HomeMeta{Exists: true, IsDir: false, Mode: info.Mode(), Err: fmt.Errorf("seat home %s must not be a symlink", path)}
 	}
 	meta := HomeMeta{
 		Exists: true,

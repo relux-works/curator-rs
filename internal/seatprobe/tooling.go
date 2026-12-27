@@ -21,13 +21,13 @@ import (
 )
 
 const (
-	maxSkillFiles               = 64
-	maxSkillFileBytes           = 1 << 20 // 1 MiB
+	maxSkillFiles                = 64
+	maxSkillFileBytes            = 1 << 20 // 1 MiB
 	maxSkillTotalBytes           = 4 << 20 // 4 MiB
 	maxAgentsMDBytes             = 256 << 10
 	maxSeatZshenvBytes           = 256 << 10
-	maxProxyArtifactFiles       = 32
-	maxProxyArtifactFileBytes   = 1 << 20
+	maxProxyArtifactFiles        = 32
+	maxProxyArtifactFileBytes    = 1 << 20
 	managedInventoryRelDir       = ".curator-managed"
 	legacyManagedInventoryRelDir = ".haligward-managed"
 	managedInventoryFile         = "inventory.json"
@@ -130,12 +130,16 @@ func isForbiddenSkillRoot(p string) bool {
 			}
 		}
 	}
-	return unsafeHomePaths[clean] || unsafeHomePaths[canon]
+	return unsafeHomePaths[strings.ToLower(clean)] || unsafeHomePaths[strings.ToLower(canon)]
 }
 
 // openValidatedDirFD opens dir component-by-component with O_NOFOLLOW|O_DIRECTORY
 // and verifies owner in {0, opUID}, owner != seatUID, mode&0022==0, and zero extended ACLs.
 func openValidatedDirFD(dirPath string, opUID, seatUID int) (*os.File, error) {
+	return openValidatedDirFDWithIPC(dirPath, opUID, seatUID, "")
+}
+
+func openValidatedDirFDWithIPC(dirPath string, opUID, seatUID int, allowedIPCRoot string) (*os.File, error) {
 	clean := filepath.Clean(dirPath)
 	if !filepath.IsAbs(clean) || clean == "/" {
 		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
@@ -145,16 +149,20 @@ func openValidatedDirFD(dirPath string, opUID, seatUID int) (*os.File, error) {
 		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, err.Error(), err)
 	}
 	target := canonicalizeDarwinPrefix(clean)
-	parts := strings.Split(strings.TrimPrefix(target, "/"), "/")
+	ipcDev, ipcIno, ipcOK := statDirIdentity(allowedIPCRoot)
+	rawParts := strings.Split(strings.TrimPrefix(target, "/"), "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
 	curFD, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("open root: %v", err), err)
 	}
 	curPath := "/"
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
+	for i, part := range parts {
 		nextFD, oerr := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		_ = unix.Close(curFD)
 		if oerr != nil {
@@ -163,6 +171,25 @@ func openValidatedDirFD(dirPath string, opUID, seatUID int) (*os.File, error) {
 		}
 		curFD = nextFD
 		curPath = filepath.Join(curPath, part)
+		var cst syscall.Stat_t
+		if err := syscall.Fstat(curFD, &cst); err != nil {
+			_ = unix.Close(curFD)
+			return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage, fmt.Sprintf("fstat %s: %v", curPath, err), err)
+		}
+		cuid := int(effectiveOwnerUID(curPath, cst))
+		stickyRoot := cuid == 0 && cst.Mode&syscall.S_ISVTX != 0 && isSystemStickyTempDir(curPath)
+		ipcAncestor := ipcOK && i < len(parts)-1 && uint64(cst.Dev) == ipcDev && cst.Ino == ipcIno &&
+			cuid == 0 && cst.Mode&syscall.S_ISGID != 0 && cst.Mode&syscall.S_ISVTX != 0 && cst.Mode&0o002 == 0
+		if (cuid != 0 && cuid != opUID) || (seatUID > 0 && cuid == seatUID) {
+			_ = unix.Close(curFD)
+			return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("tooling directory ancestor %s owned by uid %d (must be root or operator uid %d)", curPath, cuid, opUID), nil)
+		}
+		if cst.Mode&0o022 != 0 && !stickyRoot && !ipcAncestor {
+			_ = unix.Close(curFD)
+			return nil, newSeatError(ErrCodeUnapprovedToolingSrc, ErrorKindUsage,
+				fmt.Sprintf("tooling directory ancestor %s must not be group/world writable (mode %04o)", curPath, cst.Mode&0o7777), nil)
+		}
 	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(curFD, &st); err != nil {
@@ -1083,8 +1110,221 @@ func readJSONFileNoFollow(path string, maxBytes int64, dst any) (bool, error) {
 	return true, nil
 }
 
+// openOrCreateSeatSubdirAt traverses/creates relDir strictly inside pinned rootFD
+// using Mkdirat + Openat(O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK) and applies Fchmod/Fchown
+// strictly on each newly created or pinned directory descriptor (zero pathname TOCTOU).
+func openOrCreateSeatSubdirAt(rootFD int, relDir string, mode os.FileMode, uid, gid int, chown bool) (int, error) {
+	curFD, err := unix.Dup(rootFD)
+	if err != nil {
+		return -1, err
+	}
+	unix.CloseOnExec(curFD)
+	clean := filepath.ToSlash(filepath.Clean(relDir))
+	if clean == "." || clean == "" {
+		return curFD, nil
+	}
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+		_ = unix.Close(curFD)
+		return -1, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage,
+			fmt.Sprintf("invalid relative seat directory %q", relDir), nil)
+	}
+	for _, part := range strings.Split(clean, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			_ = unix.Close(curFD)
+			return -1, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage,
+				fmt.Sprintf("invalid relative seat directory %q", relDir), nil)
+		}
+		created := false
+		if merr := unix.Mkdirat(curFD, part, uint32(mode)); merr == nil {
+			created = true
+		} else if !errors.Is(merr, syscall.EEXIST) {
+			_ = unix.Close(curFD)
+			return -1, merr
+		}
+		nextFD, oerr := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		_ = unix.Close(curFD)
+		if oerr != nil {
+			if errors.Is(oerr, syscall.ELOOP) || errors.Is(oerr, syscall.ENOTDIR) {
+				return -1, newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage,
+					fmt.Sprintf("managed path component %q is not a real directory", part), oerr)
+			}
+			return -1, oerr
+		}
+		curFD = nextFD
+		if created || mode != 0 {
+			if err := unix.Fchmod(curFD, uint32(mode)); err != nil {
+				_ = unix.Close(curFD)
+				return -1, err
+			}
+			if chown && os.Geteuid() == 0 {
+				if err := unix.Fchown(curFD, uid, gid); err != nil {
+					_ = unix.Close(curFD)
+					return -1, err
+				}
+			}
+		}
+	}
+	return curFD, nil
+}
+
+// openExistingSubdirAt opens relDir strictly inside pinned rootFD using
+// O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK without creating any directories.
+func openExistingSubdirAt(rootFD int, relDir string) (int, error) {
+	curFD, err := unix.Dup(rootFD)
+	if err != nil {
+		return -1, err
+	}
+	unix.CloseOnExec(curFD)
+	clean := filepath.ToSlash(filepath.Clean(relDir))
+	if clean == "." || clean == "" {
+		return curFD, nil
+	}
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+		_ = unix.Close(curFD)
+		return -1, fmt.Errorf("invalid relative path %q", relDir)
+	}
+	for _, part := range strings.Split(clean, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		nextFD, oerr := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		_ = unix.Close(curFD)
+		if oerr != nil {
+			return -1, oerr
+		}
+		curFD = nextFD
+	}
+	return curFD, nil
+}
+
+func sha256RegularAt(dirFD int, leaf string) (string, bool, error) {
+	fd, err := unix.Openat(dirFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	f := os.NewFile(uintptr(fd), leaf)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return "", false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return "", true, fmt.Errorf("path %s is not a regular file", leaf)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", true, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
+// convergeExistingRegularAt opens leaf once under dirFD (O_NOFOLLOW|O_NONBLOCK),
+// verifies standalone regular-file + trusted ownership + content digest on that
+// single descriptor, and applies Fchmod/Fchown strictly to that same fd.
+// Returns (true, nil) when converged in place, (false, nil) when absent or needing
+// atomic replacement (digest mismatch, hardlink, or unexpected owner).
+func convergeExistingRegularAt(dirFD int, leaf, wantSHA256 string, mode os.FileMode, uid, gid int, chown bool) (bool, error) {
+	fd, err := unix.Openat(dirFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return false, nil
+		}
+		return false, err
+	}
+	f := os.NewFile(uintptr(fd), leaf)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return false, fmt.Errorf("path %s is not a regular file", leaf)
+	}
+	// Detach hardlinks or unexpected third-party owners via atomic replacement
+	// instead of mutating metadata on an untrusted inode.
+	if st.Nlink != 1 {
+		return false, nil
+	}
+	if chown && os.Geteuid() == 0 && st.Uid != 0 && int(st.Uid) != uid {
+		return false, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != wantSHA256 {
+		return false, nil
+	}
+	if err := unix.Fchmod(fd, uint32(mode)); err != nil {
+		return false, err
+	}
+	if chown && os.Geteuid() == 0 {
+		if err := unix.Fchown(fd, uid, gid); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func unlinkConfinedAt(rootFD int, relPath string) error {
+	clean := filepath.ToSlash(filepath.Clean(relPath))
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("invalid relative path %q", relPath)
+	}
+	parts := strings.Split(clean, "/")
+	leaf := parts[len(parts)-1]
+	dirParts := parts[:len(parts)-1]
+
+	type fdStep struct {
+		fd   int
+		name string
+	}
+	curFD, err := unix.Dup(rootFD)
+	if err != nil {
+		return err
+	}
+	unix.CloseOnExec(curFD)
+	stack := []fdStep{{fd: curFD}}
+	defer func() {
+		for _, s := range stack {
+			_ = unix.Close(s.fd)
+		}
+	}()
+	for _, part := range dirParts {
+		nextFD, oerr := unix.Openat(curFD, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if oerr != nil {
+			if errors.Is(oerr, os.ErrNotExist) || errors.Is(oerr, syscall.ENOENT) {
+				return nil
+			}
+			return oerr
+		}
+		curFD = nextFD
+		stack = append(stack, fdStep{fd: curFD, name: part})
+	}
+	if err := unix.Unlinkat(curFD, leaf, 0); err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Prune empty intermediate dirs strictly inside rootFD via Unlinkat(AT_REMOVEDIR).
+	for i := len(stack) - 1; i >= 1; i-- {
+		parentFD := stack[i-1].fd
+		if err := unix.Unlinkat(parentFD, stack[i].name, unix.AT_REMOVEDIR); err != nil {
+			break
+		}
+	}
+	return nil
+}
+
 func sha256RegularNoFollow(path string) (string, bool, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err := checkNoSymlinkAncestors(path); err != nil {
+		return "", false, err
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", false, nil
@@ -1108,77 +1348,30 @@ func sha256RegularNoFollow(path string) (string, bool, error) {
 }
 
 func atomicWriteSeatFile(path string, data []byte, mode os.FileMode, uid, gid int, chown bool) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	clean := filepath.Clean(path)
+	dir := filepath.Dir(clean)
+	if err := checkNoSymlinkAncestors(dir); err != nil {
+		return err
+	}
+	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if chown && os.Geteuid() == 0 {
-		if err := tmp.Chown(uid, gid); err != nil {
-			return err
-		}
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	cleanup = false
-	return nil
+	defer unix.Close(dirFD)
+	return atomicWriteFileAt(dirFD, filepath.Base(clean), data, mode, uid, gid, chown)
 }
 
 func ensureSeatSubdir(seatHome, relDir string, mode os.FileMode, uid, gid int, asRoot bool) error {
-	cur := filepath.Clean(seatHome)
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(relDir)), "/")
-	for _, part := range parts {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		if info, err := os.Lstat(cur); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return newSeatError(ErrCodeUnmanagedDestConflict, ErrorKindUsage,
-					fmt.Sprintf("managed path component %s is not a real directory", cur), nil)
-			}
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := os.Mkdir(cur, mode); err != nil {
-			return err
-		}
-		if err := os.Chmod(cur, mode); err != nil {
-			return err
-		}
-		if asRoot && os.Geteuid() == 0 {
-			if err := os.Chown(cur, uid, gid); err != nil {
-				return err
-			}
-		}
+	homeFD, err := openPinnedSeatHomeFD(filepath.Clean(seatHome))
+	if err != nil {
+		return err
 	}
-	return nil
+	defer unix.Close(homeFD)
+	subFD, err := openOrCreateSeatSubdirAt(homeFD, relDir, mode, uid, gid, asRoot)
+	if err != nil {
+		return err
+	}
+	return unix.Close(subFD)
 }
 
 // ApplyToolingPlan materializes managed skills and AGENTS.md into seatHome with
@@ -1452,30 +1645,28 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 		return ToolingApplyResult{}, err
 	}
 
-	// Phase 3: Materialize all planned files.
+	// Phase 3: Materialize all planned files strictly via pinned dirfds under homeFD.
 	var res ToolingApplyResult
 	for _, f := range plan.Files {
 		parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(f.RelPath)))
-		if parentRel != "." && parentRel != "" {
-			if err := ensureSeatSubdir(home, parentRel, 0o755, seatUID, seatGID, asRoot); err != nil {
-				return res, err
-			}
+		leaf := filepath.Base(filepath.FromSlash(f.RelPath))
+		parentFD, derr := openOrCreateSeatSubdirAt(homeFD, parentRel, 0o755, seatUID, seatGID, asRoot)
+		if derr != nil {
+			return res, derr
 		}
-		full := filepath.Join(home, filepath.FromSlash(f.RelPath))
-		diskHash, exists, err := sha256RegularNoFollow(full)
-		if err != nil {
-			return res, err
+		converged, cerr := convergeExistingRegularAt(parentFD, leaf, f.SHA256, f.Mode, seatUID, seatGID, asRoot)
+		if cerr != nil {
+			_ = unix.Close(parentFD)
+			return res, cerr
 		}
-		if exists && diskHash == f.SHA256 {
-			// Ensure ownership/mode are converged even when content matches.
-			_ = os.Chmod(full, f.Mode)
-			if asRoot && os.Geteuid() == 0 {
-				_ = os.Chown(full, seatUID, seatGID)
-			}
+		if converged {
+			_ = unix.Close(parentFD)
 			continue
 		}
-		if err := atomicWriteSeatFile(full, f.Content, f.Mode, seatUID, seatGID, asRoot); err != nil {
-			return res, err
+		werr := atomicWriteFileAt(parentFD, leaf, f.Content, f.Mode, seatUID, seatGID, asRoot)
+		_ = unix.Close(parentFD)
+		if werr != nil {
+			return res, werr
 		}
 		res.Written = append(res.Written, f.RelPath)
 	}
@@ -1527,22 +1718,44 @@ func ApplyToolingPlan(seatHome string, seatUID, seatGID int, plan ToolingMateria
 }
 
 // VerifyManagedInventory performs a read-only on-disk verification of every file
-// recorded in plan against inventory.json and actual file SHA-256 digests (R1:29).
+// recorded in plan against inventory.json and actual file SHA-256 digests (R1:29),
+// using pinned O_NOFOLLOW descriptors and trusted inventory custody checks.
 func VerifyManagedInventory(seatHome string, plan ToolingMaterializationPlan) error {
 	home := filepath.Clean(seatHome)
 	invDir := filepath.Join(home, managedInventoryRelDir)
 	invPath := filepath.Join(invDir, managedInventoryFile)
 	pendingPath := filepath.Join(invDir, managedInventoryPendingFile)
+	asRoot := os.Geteuid() == 0
 
-	if _, err := os.Lstat(pendingPath); err == nil {
-		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
-			fmt.Sprintf("interrupted managed inventory pending file present at %s", pendingPath), nil)
-	}
-	var inv ManagedInventory
-	invExists, err := readJSONFileNoFollow(invPath, 1<<20, &inv)
+	homeFD, err := openPinnedSeatHomeFD(home)
 	if err != nil {
 		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
-			fmt.Sprintf("reading managed inventory %s: %v", invPath, err), err)
+			fmt.Sprintf("opening seat home %s: %v", home, err), err)
+	}
+	defer unix.Close(homeFD)
+
+	invFD, _, invDirExists, err := openExistingTrustedInventoryDirFD(homeFD, home, managedInventoryRelDir, asRoot)
+	if err != nil {
+		return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+			fmt.Sprintf("verifying managed inventory directory %s: %v", invDir, err), err)
+	}
+	if invDirExists {
+		defer unix.Close(invFD)
+	}
+
+	var inv ManagedInventory
+	var invExists bool
+	if invDirExists {
+		var pst unix.Stat_t
+		if perr := unix.Fstatat(invFD, managedInventoryPendingFile, &pst, unix.AT_SYMLINK_NOFOLLOW); perr == nil {
+			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("interrupted managed inventory pending file present at %s", pendingPath), nil)
+		}
+		invExists, err = readTrustedInventoryJSONAt(invFD, invPath, managedInventoryFile, 1<<20, asRoot, &inv)
+		if err != nil {
+			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("reading managed inventory %s: %v", invPath, err), err)
+		}
 	}
 	if len(plan.Files) == 0 {
 		if !invExists || len(inv.Files) == 0 {
@@ -1564,11 +1777,18 @@ func VerifyManagedInventory(seatHome string, plan ToolingMaterializationPlan) er
 			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
 				fmt.Sprintf("managed inventory hash mismatch for %s", f.RelPath), nil)
 		}
-		full := filepath.Join(home, filepath.FromSlash(f.RelPath))
-		diskHash, exists, err := sha256RegularNoFollow(full)
-		if err != nil || !exists || diskHash != f.SHA256 {
+		parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(f.RelPath)))
+		leaf := filepath.Base(filepath.FromSlash(f.RelPath))
+		parentFD, derr := openExistingSubdirAt(homeFD, parentRel)
+		if derr != nil {
 			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
-				fmt.Sprintf("managed file %s missing or modified on disk", full), err)
+				fmt.Sprintf("managed file %s missing or modified on disk", f.RelPath), derr)
+		}
+		diskHash, exists, serr := sha256RegularAt(parentFD, leaf)
+		_ = unix.Close(parentFD)
+		if serr != nil || !exists || diskHash != f.SHA256 {
+			return newSeatError(ErrCodeManagedFileModified, ErrorKindRuntime,
+				fmt.Sprintf("managed file %s missing or modified on disk", f.RelPath), serr)
 		}
 	}
 	return nil
@@ -1648,11 +1868,17 @@ func collectRelFilesNoFollow(root string) ([]string, error) {
 // <seatHome>/.curator-proxy/, verifying every file against expectedArtifacts and
 // retiring stale files (and empty subdirs) when mounts disappear (P0-1, R1:22).
 func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatGID int, expectedArtifacts map[string]string, caBundleSHA256 string, asRoot bool) error {
+	return SyncSeatProxyArtifactsWithRunDir(seatHome, sourceEnvDir, "", opUID, seatUID, seatGID, expectedArtifacts, caBundleSHA256, asRoot)
+}
+
+// SyncSeatProxyArtifactsWithRunDir performs SyncSeatProxyArtifacts while permitting
+// the exact configured root-owned sticky+setgid (3770) shared IPC run root ancestor.
+func SyncSeatProxyArtifactsWithRunDir(seatHome, sourceEnvDir, allowedRunDir string, opUID, seatUID, seatGID int, expectedArtifacts map[string]string, caBundleSHA256 string, asRoot bool) error {
 	if len(expectedArtifacts) > maxProxyArtifactFiles {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("proxy artifacts count %d exceeds cap %d", len(expectedArtifacts), maxProxyArtifactFiles), nil)
 	}
-	srcDirFD, err := openValidatedDirFD(sourceEnvDir, opUID, seatUID)
+	srcDirFD, err := openValidatedDirFDWithIPC(sourceEnvDir, opUID, seatUID, allowedRunDir)
 	if err != nil {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("proxy env dir %s failed custody validation: %v", sourceEnvDir, err), err)
@@ -1773,7 +1999,13 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 		return err
 	}
 
-	// Step 2: Copy validated proxy artifacts into <seatHome>/.curator-proxy/.
+	// Step 2: Copy validated proxy artifacts into <seatHome>/.curator-proxy/ strictly via pinned dirfds.
+	destRootFD, derr := openOrCreateSeatSubdirAt(homeFD, seatProxyArtifactsRelDir, 0o755, seatUID, seatGID, asRoot)
+	if derr != nil {
+		return derr
+	}
+	defer unix.Close(destRootFD)
+
 	for _, rel := range names {
 		wantDigest := expectedArtifacts[rel]
 		data, hexHash, rerr := readValidatedSourceFileFD(int(srcDirFD.Fd()), sourceEnvDir, filepath.FromSlash(rel), opUID, seatUID, maxProxyArtifactFileBytes)
@@ -1786,20 +2018,21 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 				fmt.Sprintf("proxy artifact %s digest mismatch: got %s want %s", rel, gotDigest, wantDigest), nil)
 		}
-		if parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel))); parentRel != "." && parentRel != "" {
-			if err := ensureSeatSubdir(destDir, parentRel, 0o755, seatUID, seatGID, asRoot); err != nil {
-				return err
-			}
+		parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))
+		leaf := filepath.Base(filepath.FromSlash(rel))
+		parentFD, perr := openOrCreateSeatSubdirAt(destRootFD, parentRel, 0o755, seatUID, seatGID, asRoot)
+		if perr != nil {
+			return perr
 		}
-		dstPath := filepath.Join(destDir, filepath.FromSlash(rel))
-		if err := atomicWriteSeatFile(dstPath, data, 0o644, seatUID, seatGID, asRoot); err != nil {
-			return err
+		werr := atomicWriteFileAt(parentFD, leaf, data, 0o644, seatUID, seatGID, asRoot)
+		_ = unix.Close(parentFD)
+		if werr != nil {
+			return werr
 		}
 	}
 
-	// Step 3: Retire ONLY verified managed proxy artifacts absent from expectedArtifacts.
-	// Pending-only entries were already filtered against their verified on-disk hash
-	// above so unmatched unrelated content is strictly preserved (NEW-01, R4-01).
+	// Step 3: Retire ONLY verified managed proxy artifacts absent from expectedArtifacts
+	// strictly via confined O_NOFOLLOW descriptors under destRootFD.
 	prevKeys := make([]string, 0, len(journalPrev))
 	for rel := range journalPrev {
 		prevKeys = append(prevKeys, rel)
@@ -1813,16 +2046,8 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 		if verr != nil {
 			return verr
 		}
-		full := filepath.Join(destDir, filepath.FromSlash(cleanRel))
-		if rerr := os.Remove(full); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		if rerr := unlinkConfinedAt(destRootFD, cleanRel); rerr != nil {
 			return rerr
-		}
-		// Remove empty parent dirs ONLY if removing the managed file left them empty
-		// (non-empty dirs holding harness config/sessions remain untouched).
-		for cur := filepath.Dir(full); cur != destDir && isUnderDir(cur, destDir); cur = filepath.Dir(cur) {
-			if os.Remove(cur) != nil {
-				break
-			}
 		}
 	}
 
@@ -1853,20 +2078,41 @@ func SyncSeatProxyArtifacts(seatHome, sourceEnvDir string, opUID, seatUID, seatG
 // with exact SHA-256, and the managed proxy-artifacts inventory matches expectedArtifacts,
 // while preserving unrelated harness-created runtime files (NEW-01, R3-01).
 func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]string, caBundleSHA256 string) error {
-	destDir := filepath.Join(filepath.Clean(seatHome), seatProxyArtifactsRelDir)
+	home := filepath.Clean(seatHome)
+	asRoot := os.Geteuid() == 0
 	for name := range expectedArtifacts {
 		if _, err := validateRelArtifactPath(name); err != nil {
 			return err
 		}
 	}
-	artPendPath := filepath.Join(filepath.Clean(seatHome), managedInventoryRelDir, managedProxyPendingFile)
-	if _, err := os.Lstat(artPendPath); err == nil {
+	homeFD, err := openPinnedSeatHomeFD(home)
+	if err != nil {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("opening seat home %s: %v", home, err), err)
+	}
+	defer unix.Close(homeFD)
+
+	invDir := filepath.Join(home, managedInventoryRelDir)
+	invFD, _, invDirExists, err := openExistingTrustedInventoryDirFD(homeFD, home, managedInventoryRelDir, asRoot)
+	if err != nil {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("verifying managed proxy inventory directory %s: %v", invDir, err), err)
+	}
+	if !invDirExists {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("managed proxy artifacts inventory missing at %s", filepath.Join(invDir, managedProxyArtifactsFile)), nil)
+	}
+	defer unix.Close(invFD)
+
+	artPendPath := filepath.Join(invDir, managedProxyPendingFile)
+	var pst unix.Stat_t
+	if perr := unix.Fstatat(invFD, managedProxyPendingFile, &pst, unix.AT_SYMLINK_NOFOLLOW); perr == nil {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("interrupted proxy artifacts pending journal present at %s", artPendPath), nil)
 	}
-	artInvPath := filepath.Join(filepath.Clean(seatHome), managedInventoryRelDir, managedProxyArtifactsFile)
+	artInvPath := filepath.Join(invDir, managedProxyArtifactsFile)
 	var inv ManagedInventory
-	invExists, ierr := readJSONFileNoFollow(artInvPath, 1<<20, &inv)
+	invExists, ierr := readTrustedInventoryJSONAt(invFD, artInvPath, managedProxyArtifactsFile, 1<<20, asRoot, &inv)
 	if ierr != nil {
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("reading managed proxy artifacts inventory %s: %v", artInvPath, ierr), ierr)
@@ -1879,12 +2125,28 @@ func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]stri
 		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("managed proxy artifacts count mismatch: inventory=%d want=%d", len(inv.Files), len(expectedArtifacts)), nil)
 	}
+	destRootFD, derr := openExistingSubdirAt(homeFD, seatProxyArtifactsRelDir)
+	if derr != nil && len(expectedArtifacts) > 0 {
+		return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+			fmt.Sprintf("seat proxy artifacts dir missing or invalid: %v", derr), derr)
+	}
+	if derr == nil {
+		defer unix.Close(destRootFD)
+	}
 	for rel, wantDigest := range expectedArtifacts {
 		if inv.Files[rel] != wantDigest {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 				fmt.Sprintf("managed proxy artifacts inventory digest mismatch for %s", rel), nil)
 		}
-		diskHex, exists, serr := sha256RegularNoFollow(filepath.Join(destDir, filepath.FromSlash(rel)))
+		parentRel := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))
+		leaf := filepath.Base(filepath.FromSlash(rel))
+		parentFD, perr := openExistingSubdirAt(destRootFD, parentRel)
+		if perr != nil {
+			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
+				fmt.Sprintf("seat proxy artifact %s missing or invalid", rel), perr)
+		}
+		diskHex, exists, serr := sha256RegularAt(parentFD, leaf)
+		_ = unix.Close(parentFD)
 		if serr != nil || !exists {
 			return newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 				fmt.Sprintf("seat proxy artifact %s missing or invalid", rel), serr)
@@ -1902,19 +2164,32 @@ func VerifySeatProxyArtifacts(seatHome string, expectedArtifacts map[string]stri
 }
 
 // ValidateExistingSessionPlan validates that an existing canonical plan.json exists,
-// is a regular non-symlink file, has no trailing JSON tokens, and matches the required
-// Sanctuary session-plan structure (P1-03 / R1:18).
+// is a standalone regular non-symlink file, has no trailing JSON tokens, and matches
+// the required Sanctuary session-plan structure (single-fd O_NOFOLLOW|O_NONBLOCK read+hash).
 func ValidateExistingSessionPlan(planPath string) (string, error) {
 	clean := filepath.Clean(planPath)
-	hexHash, exists, err := sha256RegularNoFollow(clean)
-	if err != nil {
+	if err := checkNoSymlinkAncestors(clean); err != nil {
 		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, err.Error(), err)
 	}
-	if !exists {
-		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
-			fmt.Sprintf("no runtime.command set and session plan %s does not exist", clean), nil)
+	fd, err := unix.Open(clean, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+				fmt.Sprintf("no runtime.command set and session plan %s does not exist", clean), nil)
+		}
+		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, err.Error(), err)
 	}
-	raw, rerr := os.ReadFile(clean)
+	f := os.NewFile(uintptr(fd), clean)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, err.Error(), err)
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
+			fmt.Sprintf("existing session plan %s must be a standalone regular file", clean), nil)
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	if rerr != nil {
 		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage, rerr.Error(), rerr)
 	}
@@ -1922,6 +2197,8 @@ func ValidateExistingSessionPlan(planPath string) (string, error) {
 		return "", newSeatError(ErrCodeMissingSessionPlan, ErrorKindUsage,
 			fmt.Sprintf("existing session plan %s exceeds 1 MiB limit", clean), nil)
 	}
+	sum := sha256.Sum256(raw)
+	hexHash := hex.EncodeToString(sum[:])
 	var doc struct {
 		Binary    string            `json:"binary"`
 		Args      []string          `json:"args"`
@@ -1970,23 +2247,33 @@ type generatedSessionPlan struct {
 
 // EnsureSeatWorkspaceAndPlan materializes runtime.workspace (0700 seatUID:seatGID)
 // and publishes deterministic plan.json when runtime.command is set (or verifies
-// existing plan.json when omitted). Returns "sha256:<hex>" of effective plan.json.
+// existing plan.json when omitted), confining all seat-home dir creation and writes
+// to pinned O_NOFOLLOW|O_DIRECTORY descriptors.
 func EnsureSeatWorkspaceAndPlan(pol ResolvedSeatPolicy, seatUID, seatGID int, env map[string]string, asRoot bool) (string, error) {
+	seatHome := filepath.Clean(pol.Config.Home)
 	ws := filepath.Clean(pol.Runtime.Workspace)
-	if err := checkNoSymlinkAncestors(ws); err != nil {
-		return "", newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
+	homeFD, herr := openPinnedSeatHomeFD(seatHome)
+	if herr != nil {
+		return "", newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, herr.Error(), herr)
 	}
-	if err := os.MkdirAll(ws, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(ws, 0o700); err != nil {
-		return "", err
-	}
-	if asRoot && os.Geteuid() == 0 {
-		if err := os.Chown(ws, seatUID, seatGID); err != nil {
-			return "", err
+	defer unix.Close(homeFD)
+
+	ensureSeatPathDir := func(target string) (int, error) {
+		target = filepath.Clean(target)
+		if rel, rerr := filepath.Rel(seatHome, target); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return openOrCreateSeatSubdirAt(homeFD, rel, 0o700, seatUID, seatGID, asRoot)
 		}
+		if err := ensureOwnedDirNoFollow(target, 0o700, seatUID, seatGID); err != nil {
+			return -1, err
+		}
+		return openPinnedSeatHomeFD(target)
 	}
+
+	wsFD, werr := ensureSeatPathDir(ws)
+	if werr != nil {
+		return "", werr
+	}
+	_ = unix.Close(wsFD)
 
 	planPath := filepath.Clean(pol.ResolvedPlanFile)
 	if len(pol.Runtime.Command) == 0 {
@@ -1994,26 +2281,25 @@ func EnsureSeatWorkspaceAndPlan(pol ResolvedSeatPolicy, seatUID, seatGID int, en
 	}
 
 	// Materialize SanctuaryHome/sessions/Execution directories as 0700 seatUID:seatGID.
+	var planDirFD int = -1
 	for _, d := range []string{
 		pol.ResolvedSanctuaryHome,
 		filepath.Join(pol.ResolvedSanctuaryHome, "sessions"),
 		filepath.Dir(planPath),
 	} {
-		if err := checkNoSymlinkAncestors(d); err != nil {
-			return "", newSeatError(ErrCodeCustodyViolation, ErrorKindUsage, err.Error(), err)
-		}
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return "", err
-		}
-		if err := os.Chmod(d, 0o700); err != nil {
-			return "", err
-		}
-		if asRoot && os.Geteuid() == 0 {
-			if err := os.Chown(d, seatUID, seatGID); err != nil {
-				return "", err
+		fd, derr := ensureSeatPathDir(d)
+		if derr != nil {
+			if planDirFD >= 0 {
+				_ = unix.Close(planDirFD)
 			}
+			return "", derr
 		}
+		if planDirFD >= 0 {
+			_ = unix.Close(planDirFD)
+		}
+		planDirFD = fd
 	}
+	defer unix.Close(planDirFD)
 
 	planDoc := generatedSessionPlan{
 		Binary: pol.Runtime.Command[0],
@@ -2026,7 +2312,7 @@ func EnsureSeatWorkspaceAndPlan(pol ResolvedSeatPolicy, seatUID, seatGID int, en
 		return "", err
 	}
 	raw = append(raw, '\n')
-	if err := atomicWriteSeatFile(planPath, raw, 0o600, seatUID, seatGID, asRoot); err != nil {
+	if err := atomicWriteFileAt(planDirFD, filepath.Base(planPath), raw, 0o600, seatUID, seatGID, asRoot); err != nil {
 		return "", err
 	}
 	return seatproxy.BytesSHA256(raw), nil

@@ -248,7 +248,7 @@ func readProxyReadyReceipt(path string, allowedOperatorUID, seatUID int) (*Proxy
 	if err := checkNoSymlinkAncestors(path); err != nil {
 		return nil, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime, err.Error(), err)
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -261,6 +261,10 @@ func readProxyReadyReceipt(path string, allowedOperatorUID, seatUID int) (*Proxy
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
 		return nil, newSeatError(ErrCodeProxyNotConverged, ErrorKindRuntime,
 			fmt.Sprintf("proxy-ready file %s is not a standalone regular file", path), nil)
+	}
+	if st.Mode&0o022 != 0 {
+		return nil, newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("proxy-ready file %s has unsafe writable mode %04o", path, st.Mode&0o7777), nil)
 	}
 	owner := int(effectiveOwnerUID(path, st))
 	if (owner != 0 && owner != allowedOperatorUID) || (seatUID > 0 && owner == seatUID) {
@@ -985,7 +989,11 @@ func ProxyRemove(ctx context.Context, opts ProxyRemoveOptions) (ProxyRemoveRepor
 	}
 
 	claimAllowedPorts := map[uint16]bool{}
-	if claim, exists, cerr := readPendingClaim(dirs.ClaimsDir, opts.Seat); cerr == nil && exists {
+	claim, exists, cerr := readPendingClaim(dirs.ClaimsDir, opts.Seat)
+	if cerr != nil {
+		return ProxyRemoveReport{OK: false, Status: "error", Seat: opts.Seat, Operator: opID, Error: cerr.Error()}, cerr
+	}
+	if exists {
 		if claim.OperatorUID > 0 && claim.OperatorUID != opID.UID {
 			err := newSeatError(ErrCodeCustodyViolation, ErrorKindUsage,
 				fmt.Sprintf("seat %q retirement is bound to operator uid %d, invoking uid is %d", opts.Seat, claim.OperatorUID, opID.UID), nil)
@@ -1210,7 +1218,7 @@ func readProxyRetiredReceipt(path string, expectedOpID, seat string, allowedOper
 	if err := checkNoSymlinkAncestors(path); err != nil {
 		return nil, err
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1223,6 +1231,10 @@ func readProxyRetiredReceipt(path string, expectedOpID, seat string, allowedOper
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
 		return nil, fmt.Errorf("retired receipt %s is not a standalone regular file", path)
 	}
+	if st.Mode&0o022 != 0 {
+		return nil, newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
+			fmt.Sprintf("retired receipt %s has unsafe writable mode %04o", path, st.Mode&0o7777), nil)
+	}
 	owner := int(effectiveOwnerUID(path, st))
 	if owner != 0 && owner != allowedOperatorUID {
 		return nil, newSeatError(ErrCodeCustodyViolation, ErrorKindRuntime,
@@ -1231,6 +1243,9 @@ func readProxyRetiredReceipt(path string, expectedOpID, seat string, allowedOper
 	raw, err := io.ReadAll(io.LimitReader(f, maxProxyRetiredFileBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxProxyRetiredFileBytes {
+		return nil, fmt.Errorf("retired receipt %s exceeds %d bytes", path, maxProxyRetiredFileBytes)
 	}
 	var rec ProxyRetiredReceipt
 	dec := json.NewDecoder(bytes.NewReader(raw))

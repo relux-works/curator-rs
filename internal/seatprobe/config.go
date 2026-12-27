@@ -436,6 +436,11 @@ func ValidateSeatHome(home, operatorHome string) error {
 	}
 	clean := filepath.Clean(trimmed)
 	low := strings.ToLower(clean)
+	for _, firmlinkRoot := range []string{"/system/volumes/data", "/private/opt"} {
+		if low == firmlinkRoot || strings.HasPrefix(low, firmlinkRoot+"/") {
+			return fmt.Errorf("seatprobe: refusing APFS/system alias home path %q", clean)
+		}
+	}
 	if unsafeHomePaths[low] {
 		return fmt.Errorf("seatprobe: refusing unsafe home path %q", clean)
 	}

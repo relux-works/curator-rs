@@ -14,13 +14,28 @@ import (
 	"github.com/relux-works/curator-rs/internal/launchspec"
 )
 
+func validEnvSanctuaryHome(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || !filepath.IsAbs(v) {
+		return "", false
+	}
+	if strings.ContainsAny(v, "\x00\r\n") {
+		return "", false
+	}
+	clean := filepath.Clean(v)
+	if clean == "/" || clean == "/tmp" || clean == "/private/tmp" {
+		return "", false
+	}
+	return clean, true
+}
+
 // ResolveSanctuaryHome locates the active session-host root directory in the
 // same migration order as Rust SeatStore::discover_from (~/.curator/host >
 // ~/.curator/session-host > ~/.curator/sanctuary > ~/.haligward/sanctuary >
 // ~/.archon/sanctuary).
 func ResolveSanctuaryHome(curatorHome string) string {
 	for _, key := range []string{"CURATOR_HOST_HOME", "CURATOR_SESSION_HOST_HOME", "HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if v, ok := validEnvSanctuaryHome(os.Getenv(key)); ok {
 			return v
 		}
 	}
@@ -67,7 +82,7 @@ func ResolveSanctuaryHome(curatorHome string) string {
 	if cleanHome != "" && cleanHome != "." {
 		return filepath.Join(cleanHome, "host")
 	}
-	return filepath.Join(os.TempDir(), "curator-host")
+	return ""
 }
 
 // ResolveWriteSanctuaryHome resolves the primary destination root for writes
@@ -76,7 +91,7 @@ func ResolveSanctuaryHome(curatorHome string) string {
 // ~/.archon/sanctuary directories unless explicitly overridden by environment.
 func ResolveWriteSanctuaryHome(curatorHome string) string {
 	for _, key := range []string{"CURATOR_HOST_HOME", "CURATOR_SESSION_HOST_HOME", "HALIGWARD_SANCTUARY_HOME", "ARCHON_SANCTUARY_HOME"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if v, ok := validEnvSanctuaryHome(os.Getenv(key)); ok {
 			return v
 		}
 	}
@@ -100,7 +115,7 @@ func ResolveWriteSanctuaryHome(curatorHome string) string {
 	if cleanHome != "" && cleanHome != "." {
 		return filepath.Join(cleanHome, "host")
 	}
-	return filepath.Join(os.TempDir(), "curator-host")
+	return ""
 }
 
 // WriteSeatDir returns the primary write directory for seat
@@ -109,7 +124,11 @@ func WriteSeatDir(curatorHome, seat string) (string, error) {
 	if err := launchspec.ValidateSeatName(seat); err != nil {
 		return "", err
 	}
-	return filepath.Join(ResolveWriteSanctuaryHome(curatorHome), "sessions", strings.TrimSpace(seat)), nil
+	root := ResolveWriteSanctuaryHome(curatorHome)
+	if root == "" {
+		return "", errors.New("seatstore: unable to resolve private sanctuary home directory")
+	}
+	return filepath.Join(root, "sessions", strings.TrimSpace(seat)), nil
 }
 
 // WriteSpecPath returns the primary write path <writeSeatDir>/launch.json.
@@ -135,7 +154,11 @@ func SeatDir(haligwardHome, seat string) (string, error) {
 	if err := launchspec.ValidateSeatName(seat); err != nil {
 		return "", err
 	}
-	return filepath.Join(ResolveSanctuaryHome(haligwardHome), "sessions", strings.TrimSpace(seat)), nil
+	root := ResolveSanctuaryHome(haligwardHome)
+	if root == "" {
+		return "", errors.New("seatstore: unable to resolve private sanctuary home directory")
+	}
+	return filepath.Join(root, "sessions", strings.TrimSpace(seat)), nil
 }
 
 // SpecPath returns <seatDir>/launch.json.
@@ -204,7 +227,11 @@ func SaveRuntime(haligwardHome string, rt launchspec.RuntimeSnapshot) error {
 // ListSpecs enumerates all declarative seats with a valid launch.json under
 // the active Sanctuary home directory.
 func ListSpecs(haligwardHome string) ([]launchspec.LaunchSpec, error) {
-	root := filepath.Join(ResolveSanctuaryHome(haligwardHome), "sessions")
+	base := ResolveSanctuaryHome(haligwardHome)
+	if base == "" {
+		return nil, errors.New("seatstore: unable to resolve private sanctuary home directory")
+	}
+	root := filepath.Join(base, "sessions")
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {

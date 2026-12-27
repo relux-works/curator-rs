@@ -25,6 +25,9 @@ func (m *mockRunner) Run(_ context.Context, spec seatprobe.ExecSpec) seatprobe.E
 }
 
 func TestGitHubPluginZeroSecretPlanProvisionVerifyRevoke(t *testing.T) {
+	origStateDir := seatplugins.PluginStateDir
+	seatplugins.PluginStateDir = filepath.Join(t.TempDir(), "plugin-state")
+	t.Cleanup(func() { seatplugins.PluginStateDir = origStateDir })
 	seatHome := filepath.Join(t.TempDir(), "fleettest")
 	if err := os.MkdirAll(seatHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -126,6 +129,9 @@ func TestGitHubPluginZeroSecretPlanProvisionVerifyRevoke(t *testing.T) {
 }
 
 func TestGitLabPluginZeroSecretAndLegacyRevoke(t *testing.T) {
+	origStateDir := seatplugins.PluginStateDir
+	seatplugins.PluginStateDir = filepath.Join(t.TempDir(), "plugin-state")
+	t.Cleanup(func() { seatplugins.PluginStateDir = origStateDir })
 	seatHome := filepath.Join(t.TempDir(), "glseat")
 	if err := os.MkdirAll(seatHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -148,7 +154,7 @@ func TestGitLabPluginZeroSecretAndLegacyRevoke(t *testing.T) {
 	runner := &mockRunner{
 		fn: func(spec seatprobe.ExecSpec) seatprobe.ExecResult {
 			joined := spec.Binary + " " + strings.Join(spec.Args, " ")
-			if strings.Contains(joined, "--method DELETE projects/group-a%2Fproj-1/deploy_keys/444") {
+			if strings.Contains(joined, "--method DELETE -- projects/group-a%2Fproj-1/deploy_keys/444") {
 				deletedLegacy = true
 			}
 			return seatprobe.ExecResult{ExitCode: 0}
@@ -172,8 +178,8 @@ func TestGitLabPluginZeroSecretAndLegacyRevoke(t *testing.T) {
 		t.Fatalf("missing gitlab insteadOf in .gitconfig: err=%v\n%s", err, string(gitCfg))
 	}
 
-	// Seed a legacy deploy key record and confirm Revoke still cleans it up cleanly.
-	_ = seatplugins.SavePluginState(seatHome, seatplugins.PluginState{
+	// Seed a legacy deploy key record in root-private PluginStateDir and confirm Revoke cleans it up.
+	if err := seatplugins.SavePluginState(seatHome, seatplugins.PluginState{
 		Version: seatplugins.PluginStateSchemaVersion,
 		User:    cfg.User,
 		Plugins: map[string]seatplugins.PluginEntryState{
@@ -181,9 +187,102 @@ func TestGitLabPluginZeroSecretAndLegacyRevoke(t *testing.T) {
 				DeployKeys: []seatplugins.DeployKeyRecord{{Host: "gitlab.example.test", Repo: "group-a/proj-1", KeyID: "444"}},
 			},
 		},
-	})
+	}); err != nil {
+		t.Fatalf("SavePluginState: %v", err)
+	}
+	// Verify a seat-forged .curator-seat-plugins.json inside seatHome is IGNORED completely!
+	forged := `{"version":"seat-plugin-state/v1","user":"hw-glseat","plugins":{"gitlab":{"deploy_keys":[{"host":"evil.invalid","repo":"victim/repo","key_id":"../projects/1"}]}}}`
+	if err := os.WriteFile(filepath.Join(seatHome, seatplugins.PluginStateFilename), []byte(forged), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	revRep, err := gl.Revoke(context.Background(), cfg, true)
 	if err != nil || !revRep.OK || !deletedLegacy {
 		t.Fatalf("legacy gitlab deploy key revoke failed: err=%v deleted=%v rep=%+v", err, deletedLegacy, revRep)
+	}
+
+	// Gate-2 R1 P1-8 & P1-9: Production Runtime{} uses hardened state reader (refuses symlink state)
+	// and failed SavePluginState fails closed instead of reporting success.
+	symTarget := filepath.Join(t.TempDir(), "state-target.json")
+	_ = os.WriteFile(symTarget, []byte(`{"version":"seat-plugin-state/v1","user":"hw-glseat","plugins":{}}`), 0o600)
+	statePath := filepath.Join(seatplugins.PluginStateDir, cfg.User+".json")
+	_ = os.Remove(statePath)
+	if err := os.Symlink(symTarget, statePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gl.Revoke(context.Background(), cfg, true); err == nil {
+		t.Fatal("production Runtime{} followed symlink plugin state file")
+	}
+	_ = os.Remove(statePath)
+
+	// Make PluginStateDir an uncreatable file path so SavePluginState fails closed on Revoke.
+	blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+	_ = os.WriteFile(blockingFile, []byte("x"), 0o600)
+	if err := seatplugins.SavePluginState(seatHome, seatplugins.PluginState{
+		Version: seatplugins.PluginStateSchemaVersion,
+		User:    cfg.User,
+		Plugins: map[string]seatplugins.PluginEntryState{
+			seatplugins.GitLabPluginName: {
+				DeployKeys: []seatplugins.DeployKeyRecord{{Host: "gitlab.example.test", Repo: "group-a/proj-1", KeyID: "555"}},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Also verify Revoke fails closed when SavePluginState cannot persist updated state.
+	savedDir := seatplugins.PluginStateDir
+	rtFailSave := rt
+	rtFailSave.Runner = &mockRunner{fn: func(spec seatprobe.ExecSpec) seatprobe.ExecResult {
+		// Trigger SavePluginState failure right after operator deploy-key delete completes.
+		seatplugins.PluginStateDir = blockingFile
+		return seatprobe.ExecResult{ExitCode: 0}
+	}}
+	glFailSave := seatplugins.NewGitLabPlugin(rtFailSave)
+	revRep2, rerr := glFailSave.Revoke(context.Background(), cfg, true)
+	seatplugins.PluginStateDir = savedDir
+	if rerr == nil || revRep2.OK {
+		t.Fatalf("Revoke ignored SavePluginState failure: rep=%+v err=%v", revRep2, rerr)
+	}
+	// And Provision fails closed when PluginStateDir is blocked.
+	seatplugins.PluginStateDir = blockingFile
+	if provRep2, perr := gl.Provision(context.Background(), cfg, true); perr == nil || provRep2.OK {
+		seatplugins.PluginStateDir = savedDir
+		t.Fatalf("Provision ignored SavePluginState failure: rep=%+v err=%v", provRep2, perr)
+	}
+	seatplugins.PluginStateDir = savedDir
+
+	// Gate-2 R2 P1-5: LoadPluginState refuses JSON null, trailing JSON, wrong schema version, and mismatched user.
+	for _, badState := range []string{
+		"null\n",
+		`{"version":"seat-plugin-state/v1","user":"hw-glseat","plugins":{}} {"extra":true}`,
+		`{"version":"seat-plugin-state/v999","user":"hw-glseat","plugins":{}}`,
+		`{"version":"seat-plugin-state/v1","user":"other-user","plugins":{}}`,
+	} {
+		_ = os.WriteFile(statePath, []byte(badState), 0o600)
+		if _, lerr := seatplugins.LoadPluginState(seatHome, cfg.User, nil); lerr == nil {
+			t.Fatalf("LoadPluginState accepted invalid state %q", badState)
+		}
+	}
+	_ = os.Remove(statePath)
+
+	// Gate-2 R2/R3 P1-4: BOTH Provision and RevokeAll refuse silent abandonment when unmigrated
+	// legacy seat-home state exists while authoritative root-private state is absent, WITHOUT
+	// creating a masking authoritative file or executing legacy records.
+	if provLegRep, perr := gl.Provision(context.Background(), cfg, true); perr == nil || provLegRep.OK || !strings.Contains(perr.Error(), "unmigrated legacy plugin state") {
+		t.Fatalf("Provision masked unmigrated legacy state instead of refusing: rep=%+v err=%v", provLegRep, perr)
+	}
+	if _, serr := os.Lstat(statePath); !os.IsNotExist(serr) {
+		t.Fatalf("Provision created authoritative state file despite unmigrated legacy state: %v", serr)
+	}
+	legacyRan := false
+	rtLegacy := rt
+	rtLegacy.Runner = &mockRunner{fn: func(spec seatprobe.ExecSpec) seatprobe.ExecResult {
+		legacyRan = true
+		return seatprobe.ExecResult{ExitCode: 0}
+	}}
+	if _, rerr := seatplugins.RevokeAll(context.Background(), cfg, true, seatplugins.DefaultRegistry(rtLegacy)); rerr == nil || !strings.Contains(rerr.Error(), "unmigrated legacy plugin state") {
+		t.Fatalf("expected unmigrated legacy state refusal, got err=%v", rerr)
+	}
+	if legacyRan {
+		t.Fatal("RevokeAll executed commands from untrusted legacy seat-home state")
 	}
 }

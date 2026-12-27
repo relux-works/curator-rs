@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -55,7 +56,22 @@ func (b *Broker) matchRefreshBinding(host, reqPath string) (*SecretBinding, bool
 
 func (b *Broker) handleConnect(w http.ResponseWriter, r *http.Request) {
 	host, port := splitHostPortDefault(r.Host, "443")
-	if host == "" {
+	if host == "" || strings.ContainsAny(host, "@/?#\\ \t\r\n") {
+		http.Error(w, "curator_proxy_bad_authority", http.StatusBadRequest)
+		return
+	}
+	portNum, validPort := parsePassthroughPort(port)
+	if !validPort {
+		b.recordAudit(AuditEvent{
+			Mode:     "mode_b",
+			Action:   "connect_bad_authority",
+			Method:   http.MethodConnect,
+			Host:     host,
+			Injected: false,
+			Decision: string(DecisionDeny),
+			Status:   http.StatusBadRequest,
+			Error:    "port_invalid:" + port,
+		})
 		http.Error(w, "curator_proxy_bad_authority", http.StatusBadRequest)
 		return
 	}
@@ -76,13 +92,50 @@ func (b *Broker) handleConnect(w http.ResponseWriter, r *http.Request) {
 		b.handleConnectPassthrough(w, r, host, port)
 		return
 	}
+	if _, allowed := b.passthroughPortSet()[portNum]; !allowed {
+		b.recordAudit(AuditEvent{
+			Mode:     "mode_b",
+			Action:   "connect_port_denied",
+			Method:   http.MethodConnect,
+			Host:     host,
+			Injected: false,
+			Decision: string(DecisionDeny),
+			Status:   http.StatusForbidden,
+			Error:    "port_denied:" + port,
+		})
+		http.Error(w, "curator_proxy_port_denied", http.StatusForbidden)
+		return
+	}
 	b.handleConnectMITM(w, r, host, port)
+}
+
+func (b *Broker) acquireTunnelSlot() bool {
+	if b.tunnelSem == nil {
+		return true
+	}
+	select {
+	case b.tunnelSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Broker) releaseTunnelSlot() {
+	if b.tunnelSem != nil {
+		<-b.tunnelSem
+	}
 }
 
 // handleConnectPassthrough relays raw TCP bytes directly to non-allowlisted
 // hosts with ZERO TLS interception, ZERO cert minting, and ZERO secret
 // substitution.
 func (b *Broker) handleConnectPassthrough(w http.ResponseWriter, r *http.Request, host, port string) {
+	if !b.acquireTunnelSlot() {
+		http.Error(w, "curator_proxy_too_many_tunnels", http.StatusServiceUnavailable)
+		return
+	}
+	defer b.releaseTunnelSlot()
 	addrs, denyReason, dialErr := resolveAndValidatePassthrough(r.Context(), host, port, b.passthroughPortSet(), b.lookupIPAddrFn())
 	if denyReason != "" {
 		b.recordAudit(AuditEvent{
@@ -171,6 +224,11 @@ func (b *Broker) handleConnectPassthrough(w http.ResponseWriter, r *http.Request
 // provider hosts and OAuth refresh hosts, supporting HTTP/2, HTTP/1.1, SSE,
 // and WebSocket upgrades.
 func (b *Broker) handleConnectMITM(w http.ResponseWriter, r *http.Request, host, port string) {
+	if !b.acquireTunnelSlot() {
+		http.Error(w, "curator_proxy_too_many_tunnels", http.StatusServiceUnavailable)
+		return
+	}
+	defer b.releaseTunnelSlot()
 	leaf, err := b.ca.LeafCert(host)
 	if err != nil {
 		http.Error(w, "curator_proxy_cert_error", http.StatusInternalServerError)
@@ -207,19 +265,57 @@ func (b *Broker) handleConnectMITM(w http.ResponseWriter, r *http.Request, host,
 	protos.SetHTTP2(true)
 
 	srv := &http.Server{
-		Handler:           http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) { b.handleMITMRequest(rw, req, host, authority) }),
+		Handler:           http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) { b.handleMITMRequest(rw, req, host, port, authority) }),
 		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       defaultHTTPIdleTimeout,
 		Protocols:         &protos,
 		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{*leaf},
-			NextProtos:   []string{"h2", "http/1.1"},
-			MinVersion:   tls.VersionTLS12,
+			GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if hello != nil && hello.ServerName != "" {
+					sni := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hello.ServerName), "."))
+					if sni != strings.ToLower(strings.TrimSuffix(host, ".")) {
+						return nil, errors.New("seatproxy: TLS SNI mismatch with CONNECT authority")
+					}
+				}
+				return leaf, nil
+			},
+			NextProtos: []string{"h2", "http/1.1"},
+			MinVersion: tls.VersionTLS12,
 		},
 	}
 	_ = srv.ServeTLS(ln, "", "")
 }
 
-func (b *Broker) handleMITMRequest(w http.ResponseWriter, r *http.Request, host, authority string) {
+func innerHostMatchesAuthority(reqHost, connectHost, connectPort string) bool {
+	if strings.TrimSpace(reqHost) == "" {
+		return true
+	}
+	h, p := splitHostPortDefault(reqHost, "443")
+	wantPort := connectPort
+	if wantPort == "" {
+		wantPort = "443"
+	}
+	return strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(connectHost, ".")) && p == wantPort
+}
+
+func (b *Broker) handleMITMRequest(w http.ResponseWriter, r *http.Request, host, port, authority string) {
+	if r.URL.Opaque != "" || r.URL.User != nil || !strings.HasPrefix(r.URL.Path, "/") ||
+		!innerHostMatchesAuthority(r.Host, host, port) ||
+		(r.URL.Host != "" && !innerHostMatchesAuthority(r.URL.Host, host, port)) {
+		b.recordAudit(AuditEvent{
+			Mode:     "mode_b",
+			Action:   "bad_request_target",
+			Method:   r.Method,
+			Host:     host,
+			Path:     r.URL.Path,
+			Injected: false,
+			Decision: string(DecisionDenyPolicy),
+			Status:   http.StatusBadRequest,
+			Error:    "bad_request_target",
+		})
+		http.Error(w, "curator_proxy_bad_request_target", http.StatusBadRequest)
+		return
+	}
 	// 0. L7 Capability Policy for non-LLM capability hosts (GitHub, GitLab,
 	// Axiloom, generic HTTPS tools). Strictly enforces exact (host, path, method)
 	// allowlists and explicit deny rules before touching upstream.
@@ -260,11 +356,11 @@ func (b *Broker) handleMITMRequest(w http.ResponseWriter, r *http.Request, host,
 	bind, allowed := b.matchAllowBinding(host, r.URL.Path)
 	injected := false
 	sentAccess := ""
+	var preSubHdrs http.Header
 	transport := b.selectTransport(r)
 	if allowed && bind != nil {
 		bodyBuf, replayable := bufferReplayableBody(r)
 		b.maybeReloadBinding(r.Context(), bind, "mode_b", host, r.URL.Path, false)
-		preSubHdrs := r.Header.Clone()
 		preSubPath := r.URL.Path
 		preSubRawQuery := r.URL.RawQuery
 		transport = &retryOn401RoundTripper{
@@ -291,25 +387,27 @@ func (b *Broker) handleMITMRequest(w http.ResponseWriter, r *http.Request, host,
 	rp := &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1, // Streaming SSE + H2 safe
-		Director: func(req *http.Request) {
-			req.URL.Scheme = "https"
-			req.URL.Host = authority
-			req.Host = authority
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = "https"
+			pr.Out.URL.Host = authority
+			pr.Out.Host = authority
 			if allowed && bind != nil {
-				if !isWebSocketRequest(req) && !isGRPCRequest(req) {
-					// Let Go's http.Transport negotiate gzip on the wire and transparently
-					// decompress before ModifyResponse so secret scrubbing and account-ID
-					// aliasing always operate on plaintext streams.
-					req.Header.Del("Accept-Encoding")
+				if !isWebSocketRequest(pr.In) && !isGRPCRequest(pr.In) {
+					pr.Out.Header.Del("Accept-Encoding")
 				}
-				if ok, usedAccess := substituteRequestWithToken(req, bind); ok {
+				// Capture ReverseProxy-sanitized headers before substitution so 401
+				// retries never restore stripped hop-by-hop or Connection-nominated keys.
+				preSubHdrs = pr.Out.Header.Clone()
+				if ok, usedAccess := substituteRequestWithToken(pr.Out, bind); ok {
 					injected = true
 					sentAccess = usedAccess
 				}
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			b.scrubResponse(resp)
+			if err := b.scrubResponseStrict(resp); err != nil {
+				return err
+			}
 			action := "mitm_forward"
 			harnessName := ""
 			if allowed && bind != nil {
@@ -367,6 +465,7 @@ func (b *Broker) handleCapabilityMITMRequest(w http.ResponseWriter, r *http.Requ
 	bodyBuf, replayable := bufferReplayableBody(r)
 	b.maybeReloadCapabilitySource(r.Context(), capRule, "mode_b", host, r.URL.Path, false)
 	preSubHdrs := r.Header.Clone()
+	stripConnectionNominatedHeaders(preSubHdrs, isWebSocketRequest(r))
 	clonedHdrs := preSubHdrs.Clone()
 	injected, sentToken, err := injectCapabilityHeaderWithToken(r.Context(), clonedHdrs, capRule)
 	if err != nil {
@@ -390,12 +489,12 @@ func (b *Broker) handleCapabilityMITMRequest(w http.ResponseWriter, r *http.Requ
 		decision = DecisionAllowInject
 	}
 
+	hdrName := capRule.InjectHeader
+	if hdrName == "" {
+		hdrName = "Authorization"
+	}
 	transport := b.selectTransport(r)
 	if injected {
-		hdrName := capRule.InjectHeader
-		if hdrName == "" {
-			hdrName = "Authorization"
-		}
 		reqPath := r.URL.Path
 		transport = &retryOn401RoundTripper{
 			base:        transport,
@@ -418,17 +517,23 @@ func (b *Broker) handleCapabilityMITMRequest(w http.ResponseWriter, r *http.Requ
 	rp := &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1,
-		Director: func(req *http.Request) {
-			req.URL.Scheme = "https"
-			req.URL.Host = authority
-			req.Host = authority
-			req.Header = clonedHdrs
-			if !isWebSocketRequest(req) && !isGRPCRequest(req) {
-				req.Header.Del("Accept-Encoding")
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = "https"
+			pr.Out.URL.Host = authority
+			pr.Out.Host = authority
+			// Preserve ReverseProxy's hop-by-hop + Connection header stripping on
+			// pr.Out.Header and apply ONLY the injected credential header delta.
+			if injected {
+				restoreHeaderKeys(pr.Out.Header, clonedHdrs, hdrName, "Authorization")
+			}
+			if !isWebSocketRequest(pr.In) && !isGRPCRequest(pr.In) {
+				pr.Out.Header.Del("Accept-Encoding")
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			b.scrubResponse(resp)
+			if err := b.scrubResponseStrict(resp); err != nil {
+				return err
+			}
 			b.recordAudit(AuditEvent{
 				Mode:     "mode_b",
 				Action:   "capability_forward",
@@ -484,18 +589,41 @@ func (b *Broker) handleRefreshIntercept(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	if !injected {
+		b.recordAudit(AuditEvent{
+			Mode:     "mode_b",
+			Action:   "oauth_refresh_denied",
+			Harness:  bind.Profile.Name,
+			Method:   r.Method,
+			Host:     host,
+			Path:     r.URL.Path,
+			Injected: false,
+			Decision: string(DecisionDenyPolicy),
+			Status:   http.StatusForbidden,
+			Error:    "refresh request missing valid proxy refresh macro",
+		})
+		http.Error(w, "curator_proxy_refresh_denied", http.StatusForbidden)
+		return
+	}
+
 	targetURL := &url.URL{
 		Scheme:   "https",
 		Host:     authority,
 		Path:     r.URL.Path,
+		RawPath:  r.URL.RawPath,
 		RawQuery: r.URL.RawQuery,
 	}
-	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), bytes.NewReader(outBody))
+	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, "https://localhost/", bytes.NewReader(outBody))
 	if err != nil {
 		http.Error(w, "curator_proxy_request_error", http.StatusInternalServerError)
 		return
 	}
+	outReq.URL = targetURL
 	outReq.Header = r.Header.Clone()
+	stripConnectionNominatedHeaders(outReq.Header, false)
+	for _, h := range []string{"Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		outReq.Header.Del(h)
+	}
 	outReq.Header.Del("Accept-Encoding")
 	outReq.Header.Del("Content-Length")
 	outReq.ContentLength = int64(len(outBody))
@@ -519,37 +647,124 @@ func (b *Broker) handleRefreshIntercept(w http.ResponseWriter, r *http.Request, 
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRefreshRespBytes))
+	if serr := decompressOrRejectResponseEncoding(resp); serr != nil {
+		b.recordAudit(AuditEvent{
+			Mode:     "mode_b",
+			Action:   "oauth_refresh_error",
+			Harness:  bind.Profile.Name,
+			Method:   r.Method,
+			Host:     host,
+			Path:     r.URL.Path,
+			Injected: injected,
+			Status:   http.StatusBadGateway,
+			Error:    "unsupported response encoding",
+		})
+		http.Error(w, "curator_proxy_upstream_error", http.StatusBadGateway)
+		return
+	}
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxRefreshRespBytes+1))
 	if err != nil {
 		http.Error(w, "curator_proxy_upstream_read_error", http.StatusBadGateway)
 		return
 	}
+	if len(respBody) > maxRefreshRespBytes {
+		b.recordAudit(AuditEvent{
+			Mode:     "mode_b",
+			Action:   "oauth_refresh_error",
+			Harness:  bind.Profile.Name,
+			Method:   r.Method,
+			Host:     host,
+			Path:     r.URL.Path,
+			Injected: injected,
+			Status:   http.StatusBadGateway,
+			Error:    "refresh response exceeds size limit",
+		})
+		http.Error(w, "curator_proxy_upstream_error", http.StatusBadGateway)
+		return
+	}
 
-	if injected && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		failRefresh := func(reason string) {
+			b.recordAudit(AuditEvent{
+				Mode:     "mode_b",
+				Action:   "oauth_refresh_error",
+				Harness:  bind.Profile.Name,
+				Method:   r.Method,
+				Host:     host,
+				Path:     r.URL.Path,
+				Injected: injected,
+				Status:   http.StatusBadGateway,
+				Error:    reason,
+			})
+			http.Error(w, "curator_proxy_upstream_error", http.StatusBadGateway)
+		}
+		trimmed := bytes.TrimSpace(respBody)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			failRefresh("invalid refresh JSON response")
+			return
+		}
 		var payload map[string]any
-		if jerr := json.Unmarshal(respBody, &payload); jerr == nil {
-			newAccess, _ := payload["access_token"].(string)
-			newRefresh, _ := payload["refresh_token"].(string)
-			if newAccess != "" || newRefresh != "" {
-				bind.UpdateReal(newAccess, newRefresh, "")
-				if newAccess != "" {
-					payload["access_token"] = bind.AccessMacro
-				}
-				if newRefresh != "" {
-					payload["refresh_token"] = bind.RefreshMacro
-				}
-				if _, hasID := payload["id_token"]; hasID {
-					payload["id_token"] = bind.AccessMacro
-				}
-				if rewritten, merr := json.Marshal(payload); merr == nil {
-					respBody = rewritten
-				}
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		if jerr := dec.Decode(&payload); jerr != nil || payload == nil {
+			failRefresh("invalid refresh JSON response")
+			return
+		}
+		if terr := dec.Decode(&struct{}{}); !errors.Is(terr, io.EOF) {
+			failRefresh("trailing data in refresh JSON response")
+			return
+		}
+		var newAccess, newRefresh string
+		if rawAccess, hasAccess := payload["access_token"]; hasAccess {
+			s, ok := rawAccess.(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				failRefresh("invalid access_token field in refresh JSON response")
+				return
+			}
+			newAccess = s
+		}
+		if rawRefresh, hasRefresh := payload["refresh_token"]; hasRefresh {
+			s, ok := rawRefresh.(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				failRefresh("invalid refresh_token field in refresh JSON response")
+				return
+			}
+			newRefresh = s
+		}
+		if rawID, hasID := payload["id_token"]; hasID {
+			if _, ok := rawID.(string); !ok {
+				failRefresh("invalid id_token field in refresh JSON response")
+				return
 			}
 		}
+		if newAccess == "" && newRefresh == "" {
+			failRefresh("refresh JSON response missing rotated token fields")
+			return
+		}
+		bind.UpdateReal(newAccess, newRefresh, "")
+		if newAccess != "" {
+			payload["access_token"] = bind.AccessMacro
+		}
+		if newRefresh != "" {
+			payload["refresh_token"] = bind.RefreshMacro
+		}
+		if _, hasID := payload["id_token"]; hasID {
+			payload["id_token"] = bind.AccessMacro
+		}
+		rewritten, merr := json.Marshal(payload)
+		if merr != nil {
+			failRefresh("failed to re-encode refresh JSON response")
+			return
+		}
+		respBody = rewritten
 	}
 
 	pairs := b.responseReplacePairs()
 	respHeaders := resp.Header.Clone()
+	stripConnectionNominatedHeaders(respHeaders, false)
+	for _, h := range []string{"Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		respHeaders.Del(h)
+	}
 	rewriteHeaders(respHeaders, pairs)
 	respBody, _ = rewriteBytes(respBody, pairs)
 	respHeaders.Del("Content-Length")

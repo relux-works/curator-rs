@@ -86,24 +86,47 @@ var forbiddenUnixSocketSubtrees = []string{
 	"/private/var/db",
 	"/system/volumes/data",
 	"/dev",
+	"/etc",
+	"/private/etc",
+	"/users/shared",
+	"/opt/curator/etc",
+	"/opt/curator/bin",
+	"/opt/haligward/etc",
+	"/opt/haligward/bin",
 }
 
-// allowedMachServices is the closed minimal read-only Mach service allowlist
-// required by macOS libc/dyld/user lookups and Go crypto/x509 SecTrust
-// evaluation under default-deny (deny mach-lookup).
-var allowedMachServices = []string{
+// allowedMachServicesBase is the minimal read-only Mach service allowlist
+// required by macOS libc/dyld/user lookups under default-deny (deny mach-lookup).
+var allowedMachServicesBase = []string{
 	"com.apple.system.logger",
 	"com.apple.system.notification_center",
 	"com.apple.system.opendirectoryd.libinfo",
 	"com.apple.system.opendirectoryd.membership",
 	"com.apple.bsd.dirhelper",
+}
+
+// allowedMachServicesTLS adds macOS Security.framework trustd services ONLY
+// for proxy-mode seats (never emitted or accepted for UnixSocketOnly seats,
+// where trustd AIA/OCSP fetches would violate zero-network isolation).
+var allowedMachServicesTLS = []string{
 	"com.apple.trustd",
 	"com.apple.trustd.agent",
 }
 
+var allowedMachServiceBaseSet = func() map[string]bool {
+	m := make(map[string]bool, len(allowedMachServicesBase))
+	for _, svc := range allowedMachServicesBase {
+		m[svc] = true
+	}
+	return m
+}()
+
 var allowedMachServiceSet = func() map[string]bool {
-	m := make(map[string]bool, len(allowedMachServices))
-	for _, svc := range allowedMachServices {
+	m := make(map[string]bool, len(allowedMachServicesBase)+len(allowedMachServicesTLS))
+	for _, svc := range allowedMachServicesBase {
+		m[svc] = true
+	}
+	for _, svc := range allowedMachServicesTLS {
 		m[svc] = true
 	}
 	return m
@@ -362,7 +385,7 @@ type socketPolicy struct {
 func ValidateProtectedRootOwnership(field, rawPath, seatName, execution string) error {
 	seatLow := strings.ToLower(strings.TrimSpace(seatName))
 	execLow := strings.ToLower(strings.TrimSpace(execution))
-	if execLow != "" && seatLow != "" && execLow != seatLow && execLow != seatLow+"-lead" && !strings.HasPrefix(execLow, seatLow+"-") {
+	if execLow != "" && seatLow != "" && execLow != seatLow && execLow != seatLow+"-lead" {
 		return fmt.Errorf("seatfirewall: execution %q does not belong to seat %q", execution, seatName)
 	}
 	clean := filepath.Clean(strings.TrimSpace(rawPath))
@@ -370,6 +393,11 @@ func ValidateProtectedRootOwnership(field, rawPath, seatName, execution string) 
 		return nil
 	}
 	low := strings.ToLower(clean)
+	for _, firmlinkRoot := range []string{"/system/volumes/data", "/private/opt"} {
+		if low == firmlinkRoot || strings.HasPrefix(low, firmlinkRoot+"/") {
+			return fmt.Errorf("seatfirewall: %s %q cannot use APFS/system alias prefix %s", field, clean, firmlinkRoot)
+		}
+	}
 	for _, installRoot := range []string{"/", "/opt", "/opt/curator", "/opt/haligward"} {
 		if low == installRoot {
 			return fmt.Errorf("seatfirewall: %s %q cannot target shared installation root %s", field, clean, installRoot)
@@ -420,7 +448,7 @@ func resolveSocketPolicy(p Policy) (*socketPolicy, error) {
 	seen := make(map[string]bool, len(p.UnixSocketDirs))
 	seatLow := strings.ToLower(p.SeatName)
 	execLow := strings.ToLower(strings.TrimSpace(p.Execution))
-	if execLow != "" && execLow != seatLow && execLow != seatLow+"-lead" && !strings.HasPrefix(execLow, seatLow+"-") {
+	if execLow != "" && execLow != seatLow && execLow != seatLow+"-lead" {
 		return nil, fmt.Errorf("seatfirewall: execution %q does not belong to seat %q", p.Execution, p.SeatName)
 	}
 	for _, raw := range p.UnixSocketDirs {
@@ -508,8 +536,13 @@ func (b *MacOSSeatbeltBackend) Plan(p Policy) (Plan, error) {
 	sb.WriteString("(deny appleevent-send)\n")
 	sb.WriteString("(deny mach-lookup)\n")
 	sb.WriteString("(allow mach-lookup\n")
-	for _, svc := range allowedMachServices {
+	for _, svc := range allowedMachServicesBase {
 		fmt.Fprintf(&sb, "  (global-name %q)\n", svc)
+	}
+	if !p.UnixSocketOnly {
+		for _, svc := range allowedMachServicesTLS {
+			fmt.Fprintf(&sb, "  (global-name %q)\n", svc)
+		}
 	}
 	sb.WriteString(")\n")
 	for _, root := range sockets.deniedParents {
@@ -781,19 +814,19 @@ func parseSBPL(src string) ([]sbExpr, error) {
 
 func isAtom(e sbExpr, want string) bool { return e.kind == sbAtom && e.val == want }
 
-func validateLocalhostPort(raw string, checkPort bool, wantPort uint16) error {
+func parseLocalhostPort(raw string, checkPort bool, wantPort uint16) (uint16, error) {
 	portStr, ok := strings.CutPrefix(raw, "localhost:")
 	if !ok || portStr == "" || strings.TrimLeft(portStr, "0123456789") != "" {
-		return fmt.Errorf("seatfirewall: remote tcp target %q must be exact \"localhost:<port>\"", raw)
+		return 0, fmt.Errorf("seatfirewall: remote tcp target %q must be exact \"localhost:<port>\"", raw)
 	}
 	n, err := strconv.ParseUint(portStr, 10, 16)
 	if err != nil || n == 0 {
-		return fmt.Errorf("seatfirewall: invalid TCP port in %q", raw)
+		return 0, fmt.Errorf("seatfirewall: invalid TCP port in %q", raw)
 	}
 	if checkPort && uint16(n) != wantPort {
-		return fmt.Errorf("seatfirewall: SBPL remote tcp port %d does not match expected proxy port %d", n, wantPort)
+		return 0, fmt.Errorf("seatfirewall: SBPL remote tcp port %d does not match expected proxy port %d", n, wantPort)
 	}
-	return nil
+	return uint16(n), nil
 }
 
 // Match each operation separately so dropping one of a directory's grants
@@ -845,8 +878,11 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 		seenAnyFileAllow   bool
 		seenTCP4           bool
 		seenTCP6           bool
+		tcp4Port           uint16
+		tcp6Port           uint16
 		seenTCP4Bind       bool
 		seenTCP4Inbound    bool
+		seenTLSMachService bool
 	)
 	deniedParents := protectedSeatParentDirs
 	var remaining map[socketGrant]bool
@@ -903,9 +939,16 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 			if !seenDenyMachLookup {
 				return errors.New("seatfirewall: (allow mach-lookup ...) must appear after (deny mach-lookup)")
 			}
+			machAllow := allowedMachServiceSet
+			if checkPort && proxyPort == 0 {
+				machAllow = allowedMachServiceBaseSet
+			}
 			for _, child := range items[2:] {
-				if child.kind != sbLParen || len(child.list) != 2 || !isAtom(child.list[0], "global-name") || child.list[1].kind != sbString || !allowedMachServiceSet[child.list[1].val] {
+				if child.kind != sbLParen || len(child.list) != 2 || !isAtom(child.list[0], "global-name") || child.list[1].kind != sbString || !machAllow[child.list[1].val] {
 					return fmt.Errorf("seatfirewall: unapproved (allow mach-lookup ...) entry")
+				}
+				if !allowedMachServiceBaseSet[child.list[1].val] {
+					seenTLSMachService = true
 				}
 			}
 			seenAnyMachAllow = true
@@ -958,6 +1001,10 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 				return errors.New("seatfirewall: unix-socket-only profile forbids remote tcp allow rules")
 			}
 			proto := items[2].list[1].val
+			portVal, err := parseLocalhostPort(items[2].list[2].val, checkPort, proxyPort)
+			if err != nil {
+				return err
+			}
 			if proto == "tcp4" {
 				if checkPort && family == "ipv6" {
 					return errors.New("seatfirewall: unexpected remote tcp4 allow rule for IPv6-only loopback proxy")
@@ -966,6 +1013,7 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 					return errors.New("seatfirewall: duplicate remote tcp4 allow rule")
 				}
 				seenTCP4 = true
+				tcp4Port = portVal
 			} else {
 				if checkPort && family == "ipv4" {
 					return errors.New("seatfirewall: unexpected remote tcp6 allow rule when IPv6 loopback is disabled")
@@ -974,9 +1022,10 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 					return errors.New("seatfirewall: duplicate remote tcp6 allow rule")
 				}
 				seenTCP6 = true
+				tcp6Port = portVal
 			}
-			if err := validateLocalhostPort(items[2].list[2].val, checkPort, proxyPort); err != nil {
-				return err
+			if seenTCP4 && seenTCP6 && tcp4Port != tcp6Port {
+				return fmt.Errorf("seatfirewall: mismatched remote tcp4 (%d) and tcp6 (%d) proxy ports", tcp4Port, tcp6Port)
 			}
 			seenAnyNetAllow = true
 		case len(items) == 3 && isAtom(items[0], "allow") &&
@@ -1079,6 +1128,9 @@ func (b *MacOSSeatbeltBackend) validateSBPL(seatUID uint32, checkPort bool, prox
 		if !allowedUnixDirs[dir] {
 			return fmt.Errorf("seatfirewall: SBPL file allow subpath %q is not backed by an allowlisted unix-socket directory", dir)
 		}
+	}
+	if seenTLSMachService && !seenTCP4 && !seenTCP6 {
+		return errors.New("seatfirewall: unix-socket-only profile forbids TLS trustd mach-lookup grants")
 	}
 	if checkPort && proxyPort > 0 {
 		if (family == "ipv4" || family == "both") && !seenTCP4 {

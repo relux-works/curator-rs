@@ -422,7 +422,7 @@ func syncOneBinaryPlan(plan syncBinPlan, destDir string, sharedDirs []string, op
 				Detail:       fmt.Sprintf("stage verified pinned binary %s -> %s (0755, root:wheel)", realSrc, destPath),
 			}, nil
 		}
-		if err := atomicCopyExecutable(realSrc, destPath, asRoot); err != nil {
+		if err := atomicCopyExecutableVerified(realSrc, destPath, plan.expectedSHA256, asRoot); err != nil {
 			return SyncBinItem{Name: name, Status: "error", SourcePath: src, ResolvedPath: realSrc, DestPath: destPath, SHA256: srcHash, Detail: err.Error()},
 				newSeatError(ErrCodeBinaryDigestMismatch, ErrorKindRuntime, err.Error(), err)
 		}
@@ -569,28 +569,23 @@ func syncOneBinaryPlan(plan syncBinPlan, destDir string, sharedDirs []string, op
 }
 
 func ensureSharedBinDir(destDir string, asRoot bool) error {
-	parent := filepath.Dir(destDir)
+	clean := filepath.Clean(destDir)
+	if !asRoot {
+		if err := checkNoSymlinkAncestors(clean); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(clean, 0o755); err != nil {
+			return err
+		}
+		return os.Chmod(clean, 0o755)
+	}
+	parent := filepath.Dir(clean)
 	if parent == "/opt/curator" {
-		if err := os.MkdirAll(parent, 0o755); err != nil {
+		if err := ensureOwnedDirNoFollow(parent, 0o755, 0, 0); err != nil {
 			return err
 		}
-		if err := os.Chmod(parent, 0o755); err != nil {
-			return err
-		}
-		if asRoot {
-			_ = os.Chown(parent, 0, 0)
-		}
 	}
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.Chmod(destDir, 0o755); err != nil {
-		return err
-	}
-	if asRoot {
-		_ = os.Chown(destDir, 0, 0)
-	}
-	return nil
+	return ensureOwnedDirNoFollow(clean, 0o755, 0, 0)
 }
 
 func sha256File(path string) (string, int64, error) {
@@ -608,6 +603,10 @@ func sha256File(path string) (string, int64, error) {
 }
 
 func atomicCopyExecutable(src, dst string, asRoot bool) error {
+	return atomicCopyExecutableVerified(src, dst, "", asRoot)
+}
+
+func atomicCopyExecutableVerified(src, dst, expectedSHA256 string, asRoot bool) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -627,13 +626,20 @@ func atomicCopyExecutable(src, dst string, asRoot bool) error {
 		}
 	}()
 
-	if _, err := io.Copy(tmp, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(tmp, io.TeeReader(in, h)); err != nil {
 		return err
+	}
+	if expectedSHA256 != "" {
+		gotHash := hex.EncodeToString(h.Sum(nil))
+		if gotHash != expectedSHA256 {
+			return fmt.Errorf("source changed during copy: got sha256 %s want %s", gotHash, expectedSHA256)
+		}
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		return err
 	}
-	if os.Geteuid() == 0 {
+	if asRoot && os.Geteuid() == 0 {
 		if err := tmp.Chown(0, 0); err != nil {
 			return err
 		}
@@ -734,8 +740,8 @@ func StageGitCowIfInstalled(destDir, operatorHome string, opLookPath func(string
 	canWrite := asRoot
 	if !canWrite {
 		if err := os.MkdirAll(dest, 0o755); err == nil {
-			probeTmp := filepath.Join(dest, ".curator-write-probe")
-			if f, ferr := os.OpenFile(probeTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); ferr == nil {
+			if f, ferr := os.CreateTemp(dest, ".curator-write-probe-*"); ferr == nil {
+				probeTmp := f.Name()
 				_ = f.Close()
 				_ = os.Remove(probeTmp)
 				canWrite = true

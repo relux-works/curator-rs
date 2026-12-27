@@ -173,6 +173,7 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 
 	var sandboxProfile string
 	var proxyEnv []string
+	var adm *SeatSandboxAdmission
 	if runtime.GOOS == "darwin" {
 		if opts.DryRun {
 			p, perr := seatfirewall.SandboxProfilePath(fallback(opts.SandboxDir, DefaultSandboxDir), normSeat)
@@ -188,7 +189,8 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 			sandboxProfile = p
 			proxyEnv = penv
 		} else {
-			adm, perr := AcquireSeatSandboxLaunch(normSeat, uint32(acct.UID), opts.SandboxDir, opts.RegistryDir)
+			var perr error
+			adm, perr = AcquireSeatSandboxLaunch(normSeat, uint32(acct.UID), opts.SandboxDir, opts.RegistryDir)
 			if perr != nil {
 				return SanctuaryStartResult{}, perr
 			}
@@ -421,12 +423,57 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 	}
 
 	prog.printf("starting seat daemon (user=%s execution=%s socket=%s)...", normUser, execID, socketPath)
+	if adm != nil {
+		spec.OnStart = func(pid int) (func(), error) {
+			return adm.RegisterPID(ctx, pid)
+		}
+	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	execRes := runner.Run(cctx, spec)
 	cancel()
+	rollbackDetached := func(cleanupReg func()) error {
+		if cleanupReg != nil {
+			cleanupReg()
+		}
+		// Use a bounded cancellation-independent context so rollback still runs
+		// when the launch context timed out or was cancelled.
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer rcancel()
+		execBin, execArgs := sanctuaryBin, []string{"stop", "--socket", socketPath}
+		if sandboxProfile != "" {
+			wrapped := make([]string, 0, len(execArgs)+3)
+			wrapped = append(wrapped, "-f", sandboxProfile, sanctuaryBin)
+			wrapped = append(wrapped, execArgs...)
+			execBin = sandboxExecBinary
+			execArgs = wrapped
+		}
+		mergedStopEnv := append(append([]string(nil), extraEnv...), proxyEnv...)
+		var stopErr error
+		if stopSpec, serr := BuildUserExecSpec(ExecModeSudo, normUser, "", normHome, mergedStopEnv, execBin, execArgs, childInteractiveSudo); serr != nil {
+			stopErr = serr
+		} else if stopRes := runner.Run(rctx, stopSpec); stopRes.ExitCode != 0 {
+			stopErr = fmt.Errorf("stop exited %d: %s", stopRes.ExitCode, TruncateExcerpt(stopRes.Stderr+stopRes.Stdout, 160))
+		}
+		// Only terminate a process after authenticating its socket peer PID and seat UID.
+		if adm != nil && adm.euid == 0 && adm.seatUID != 0 {
+			if peerPID, perr := socketPeerIdentity(rctx, socketPath, adm.seatUID); perr == nil && peerPID > 0 {
+				if id, ierr := queryProcessIdentity(peerPID); ierr == nil && pidMatchesUID(id, adm.seatUID) {
+					adm.KillSeatDescendants(peerPID)
+				}
+				if stillPID, stillErr := socketPeerIdentity(rctx, socketPath, adm.seatUID); stillErr == nil && stillPID > 0 {
+					return fmt.Errorf("rollback failed: daemon pid %d still listening on %s", stillPID, socketPath)
+				}
+			}
+		}
+		return stopErr
+	}
 	if execRes.ExitCode != 0 {
+		rbErr := rollbackDetached(nil)
 		res.OK = false
 		res.Error = fmt.Sprintf("sanctuary start failed (exit=%d): %s", execRes.ExitCode, TruncateExcerpt(execRes.Stderr+execRes.Stdout, 300))
+		if rbErr != nil {
+			res.Error += fmt.Sprintf(" (rollback: %v)", rbErr)
+		}
 		prog.printf("start -> failed (%s)", res.Error)
 		return res, errors.New(res.Error)
 	}
@@ -434,8 +481,46 @@ func SanctuaryStart(ctx context.Context, opts SanctuaryStartOptions) (SanctuaryS
 		Code    string `json:"code"`
 		HostPID int    `json:"host_pid"`
 	}
-	if jerr := json.Unmarshal([]byte(strings.TrimSpace(execRes.Stdout)), &parsed); jerr == nil {
-		res.HostPID = parsed.HostPID
+	if jerr := json.Unmarshal([]byte(strings.TrimSpace(execRes.Stdout)), &parsed); jerr != nil {
+		rbErr := rollbackDetached(nil)
+		res.OK = false
+		res.Error = fmt.Sprintf("decoding sanctuary start output: %v", jerr)
+		if rbErr != nil {
+			res.Error += fmt.Sprintf(" (rollback: %v)", rbErr)
+		}
+		return res, errors.New(res.Error)
+	}
+	if parsed.HostPID <= 0 {
+		rbErr := rollbackDetached(nil)
+		res.OK = false
+		res.Error = fmt.Sprintf("sanctuary start output missing positive host_pid (got %d)", parsed.HostPID)
+		if rbErr != nil {
+			res.Error += fmt.Sprintf(" (rollback: %v)", rbErr)
+		}
+		return res, errors.New(res.Error)
+	}
+	res.HostPID = parsed.HostPID
+	if adm != nil {
+		verifiedID, werr := adm.WaitUntilLiveSandboxed(ctx, socketPath, parsed.HostPID, 5*time.Second)
+		if werr != nil {
+			rbErr := rollbackDetached(nil)
+			res.OK = false
+			res.Error = fmt.Sprintf("sanctuary daemon pid %d failed Seatbelt confinement verification: %v", parsed.HostPID, werr)
+			if rbErr != nil {
+				res.Error += fmt.Sprintf(" (rollback: %v)", rbErr)
+			}
+			return res, errors.New(res.Error)
+		}
+		cleanupReg, rerr := adm.RegisterDetachedPID(ctx, parsed.HostPID, verifiedID)
+		if rerr != nil {
+			rbErr := rollbackDetached(cleanupReg)
+			res.OK = false
+			res.Error = fmt.Sprintf("registering sanctuary daemon pid %d: %v", parsed.HostPID, rerr)
+			if rbErr != nil {
+				res.Error += fmt.Sprintf(" (rollback: %v)", rbErr)
+			}
+			return res, errors.New(res.Error)
+		}
 	}
 	res.Detail = fmt.Sprintf("running detached under %s (host_pid=%d)", normUser, res.HostPID)
 	prog.printf("start -> ok (host_pid=%d, socket=%s)", res.HostPID, socketPath)

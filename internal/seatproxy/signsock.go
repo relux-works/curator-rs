@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -76,19 +75,9 @@ func LoadEd25519PrivateKeyFile(path string) (*Ed25519Signer, error) {
 	if p == "" {
 		return nil, errors.New("seatproxy: signing key file path required")
 	}
-	info, err := os.Lstat(p)
+	raw, _, err := readBoundedFile(p, true)
 	if err != nil {
-		return nil, fmt.Errorf("seatproxy: stat signing key %s: %w", p, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("seatproxy: refusing non-regular or symlink signing key %s", p)
-	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("seatproxy: refusing overly permissive signing key %s (mode %04o; want 0600)", p, perm)
-	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("seatproxy: reading signing key %s: %w", p, err)
 	}
 	return ParseEd25519PrivateKeyPEM(raw)
 }
@@ -154,7 +143,9 @@ type SSHSIGPreimage struct {
 }
 
 // ParseSSHSIGPreimage strictly validates an OpenSSH PROTOCOL.sshsig preimage:
-//   byte[6] "SSHSIG" || string namespace || string "" || string hash_alg || string H(message)
+//
+//	byte[6] "SSHSIG" || string namespace || string "" || string hash_alg || string H(message)
+//
 // Rejects raw SSH login handshakes, arbitrary blobs, non-empty reserved fields,
 // unsupported hash algorithms, wrong digest lengths, and trailing bytes.
 func ParseSSHSIGPreimage(data []byte) (SSHSIGPreimage, error) {
@@ -243,11 +234,14 @@ type SignAgentServer struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	ln        net.Listener
+	sockDev   uint64
+	sockIno   uint64
+	connSem   chan struct{}
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 
 	mu     sync.Mutex
-	events []AuditEvent
+	events auditRing
 }
 
 // StartSignAgent starts listening on cfg.SocketPath.
@@ -279,17 +273,30 @@ func StartSignAgent(cfg SignAgentConfig) (*SignAgentServer, error) {
 		peerFn = peerUID
 	}
 
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o770); err != nil {
-		return nil, fmt.Errorf("seatproxy: mkdir for sign.sock: %w", err)
+	if err := ensureSafeSocketParentDir(sockPath); err != nil {
+		return nil, fmt.Errorf("seatproxy: sign.sock parent dir: %w", err)
 	}
-	_ = os.Remove(sockPath)
+	unlock, err := acquireSocketPathLock(sockPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := prepareSocketPath(sockPath); err != nil {
+		unlock()
+		return nil, fmt.Errorf("seatproxy: prepare sign.sock %s: %w", sockPath, err)
+	}
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
+		unlock()
 		return nil, fmt.Errorf("seatproxy: listen sign.sock %s: %w", sockPath, err)
 	}
-	if err := os.Chmod(sockPath, mode); err != nil {
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	sockDev, sockIno, err := chmodVerifiedSocket(sockPath, mode)
+	unlock()
+	if err != nil {
 		_ = ln.Close()
-		_ = os.Remove(sockPath)
+		removeVerifiedSocket(sockPath, sockDev, sockIno)
 		return nil, fmt.Errorf("seatproxy: chmod sign.sock %s: %w", sockPath, err)
 	}
 
@@ -301,6 +308,9 @@ func StartSignAgent(cfg SignAgentConfig) (*SignAgentServer, error) {
 		ctx:        ctx,
 		cancel:     cancel,
 		ln:         ln,
+		sockDev:    sockDev,
+		sockIno:    sockIno,
+		connSem:    make(chan struct{}, 128),
 	}
 	s.wg.Add(1)
 	go s.acceptLoop()
@@ -314,7 +324,9 @@ func (s *SignAgentServer) Close() error {
 		s.cancel()
 		err = s.ln.Close()
 		s.wg.Wait()
-		_ = os.Remove(s.cfg.SocketPath)
+		if cerr := removeVerifiedSocket(s.cfg.SocketPath, s.sockDev, s.sockIno); cerr != nil && err == nil {
+			err = cerr
+		}
 	})
 	return err
 }
@@ -323,9 +335,7 @@ func (s *SignAgentServer) Close() error {
 func (s *SignAgentServer) AuditEvents() []AuditEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]AuditEvent, len(s.events))
-	copy(out, s.events)
-	return out
+	return s.events.snapshot()
 }
 
 func (s *SignAgentServer) recordAudit(ev AuditEvent) {
@@ -333,8 +343,12 @@ func (s *SignAgentServer) recordAudit(ev AuditEvent) {
 	ev.Mode = "sign_sock"
 	ev.SeatID = s.cfg.SeatID
 	ev.Provider = "sign_sock"
+	ev.Method = truncateAuditField(ev.Method)
+	ev.Host = truncateAuditField(ev.Host)
+	ev.Path = truncateAuditField(ev.Path)
+	ev.Error = truncateAuditField(ev.Error)
 	s.mu.Lock()
-	s.events = append(s.events, ev)
+	s.events.push(ev)
 	sink := s.cfg.AuditSink
 	s.mu.Unlock()
 	if sink != nil {
@@ -365,8 +379,15 @@ func (s *SignAgentServer) acceptLoop() {
 			_ = uc.Close()
 			continue
 		}
+		select {
+		case s.connSem <- struct{}{}:
+		default:
+			_ = uc.Close()
+			continue
+		}
 		s.wg.Add(1)
 		go func(c *net.UnixConn) {
+			defer func() { <-s.connSem }()
 			defer s.wg.Done()
 			defer c.Close()
 			s.handleConn(c)
@@ -395,6 +416,7 @@ func (s *SignAgentServer) handleConn(conn *net.UnixConn) {
 		resp := s.handleMessage(payload)
 		var outLen [4]byte
 		binary.BigEndian.PutUint32(outLen[:], uint32(len(resp)))
+		_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		if _, err := conn.Write(outLen[:]); err != nil {
 			return
 		}

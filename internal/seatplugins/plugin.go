@@ -11,16 +11,23 @@ package seatplugins
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/relux-works/curator-rs/internal/seatfirewall"
 	"github.com/relux-works/curator-rs/internal/seatprobe"
@@ -29,7 +36,32 @@ import (
 const (
 	PluginStateSchemaVersion = "seat-plugin-state/v1"
 	PluginStateFilename      = ".curator-seat-plugins.json"
+	DefaultPluginStateDir    = "/opt/curator/etc/seat-plugins"
+	maxPluginStateBytes      = 256 * 1024
 )
+
+// PluginStateDir holds root-owned per-seat plugin state outside seat-writable
+// home directories (overridable in non-root unit tests).
+var PluginStateDir = DefaultPluginStateDir
+
+var (
+	validDeployHostRe  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	validDeployRepoRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+$`)
+	validDeployKeyIDRe = regexp.MustCompile(`^[0-9]{1,20}$`)
+)
+
+func validateDeployKeyRecord(rec DeployKeyRecord) error {
+	if !validDeployHostRe.MatchString(rec.Host) || strings.Contains(rec.Host, "..") {
+		return fmt.Errorf("seatplugins: invalid deploy key host %q", rec.Host)
+	}
+	if !validDeployRepoRe.MatchString(rec.Repo) || strings.Contains(rec.Repo, "..") {
+		return fmt.Errorf("seatplugins: invalid deploy key repo %q", rec.Repo)
+	}
+	if !validDeployKeyIDRe.MatchString(rec.KeyID) {
+		return fmt.Errorf("seatplugins: invalid deploy key id %q (must be numeric)", rec.KeyID)
+	}
+	return nil
+}
 
 // SeatPlugin defines the lifecycle contract for a pluggable seat integration.
 type SeatPlugin interface {
@@ -69,14 +101,6 @@ func (r Runtime) normalized() Runtime {
 	}
 	if r.SudoUser == "" {
 		r.SudoUser = strings.TrimSpace(os.Getenv("SUDO_USER"))
-	}
-	if r.ReadFile == nil {
-		r.ReadFile = os.ReadFile
-	}
-	if r.WriteFile == nil {
-		r.WriteFile = func(path string, data []byte, perm os.FileMode) error {
-			return os.WriteFile(path, data, perm)
-		}
 	}
 	if r.TempPubFile == nil {
 		r.TempPubFile = defaultTempPubFile
@@ -229,63 +253,230 @@ type PluginState struct {
 	Plugins map[string]PluginEntryState `json:"plugins"`
 }
 
-// PluginStatePath returns <seatHome>/.curator-seat-plugins.json.
-func PluginStatePath(seatHome string) string {
-	return filepath.Join(filepath.Clean(seatHome), PluginStateFilename)
+func pluginStateFileName(seatHome, seatUser string) string {
+	id := strings.TrimSpace(seatUser)
+	if id == "" {
+		id = filepath.Base(filepath.Clean(seatHome))
+	}
+	var b strings.Builder
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	safe := strings.Trim(b.String(), ".")
+	if safe == "" {
+		safe = "seat"
+	}
+	return safe + ".json"
 }
 
-// LoadPluginState reads .curator-seat-plugins.json, returning an initialized
-// empty state when absent.
-func LoadPluginState(seatHome, seatUser string, readFn func(string) ([]byte, error)) (PluginState, error) {
-	if readFn == nil {
-		readFn = os.ReadFile
+// PluginStatePath returns the root-private plugin state file path under
+// PluginStateDir (never inside seat-writable <seatHome>).
+func PluginStatePath(seatHome string) string {
+	return filepath.Join(filepath.Clean(PluginStateDir), pluginStateFileName(seatHome, ""))
+}
+
+func pluginStatePathFor(seatHome, seatUser string) string {
+	return filepath.Join(filepath.Clean(PluginStateDir), pluginStateFileName(seatHome, seatUser))
+}
+
+func readRegularNoFollowBounded(path string, maxBytes int64, requireRoot bool) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
 	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return nil, fmt.Errorf("seatplugins: refusing non-regular or hardlinked file %s", path)
+	}
+	if st.Mode&0o022 != 0 {
+		return nil, fmt.Errorf("seatplugins: refusing group/world-writable file %s (mode %04o)", path, st.Mode&0o7777)
+	}
+	if requireRoot && st.Uid != 0 {
+		return nil, fmt.Errorf("seatplugins: refusing non-root plugin state %s (uid=%d)", path, st.Uid)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("seatplugins: file %s exceeds %d bytes", path, maxBytes)
+	}
+	return raw, nil
+}
+
+func atomicWriteAtDirFD(dirFD int, leaf string, data []byte, mode os.FileMode, chownRoot bool) error {
+	var rb [12]byte
+	if _, err := rand.Read(rb[:]); err != nil {
+		return err
+	}
+	tmpName := fmt.Sprintf(".%s.tmp-%s", leaf, hex.EncodeToString(rb[:]))
+	fd, err := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), tmpName)
+	closed := false
+	cleanup := true
+	defer func() {
+		if cleanup {
+			if !closed {
+				_ = f.Close()
+			}
+			_ = unix.Unlinkat(dirFD, tmpName, 0)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if chownRoot && os.Geteuid() == 0 {
+		if err := unix.Fchown(fd, 0, 0); err != nil {
+			return err
+		}
+	}
+	if err := unix.Fchmod(fd, uint32(mode)); err != nil {
+		return err
+	}
+	if err := unix.Fsync(fd); err != nil {
+		return err
+	}
+	closed = true
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := unix.Renameat(dirFD, tmpName, dirFD, leaf); err != nil {
+		return err
+	}
+	_ = unix.Fsync(dirFD)
+	cleanup = false
+	return nil
+}
+
+// LoadPluginState reads root-private plugin state from PluginStateDir (never
+// trusting seat-writable <seatHome>), returning an initialized empty state when absent.
+func LoadPluginState(seatHome, seatUser string, readFn func(string) ([]byte, error)) (PluginState, error) {
 	st := PluginState{
 		Version: PluginStateSchemaVersion,
 		User:    seatUser,
 		Plugins: map[string]PluginEntryState{},
 	}
-	raw, err := readFn(PluginStatePath(seatHome))
+	p := pluginStatePathFor(seatHome, seatUser)
+	var (
+		raw []byte
+		err error
+	)
+	if readFn != nil {
+		raw, err = readFn(p)
+	} else {
+		raw, err = readRegularNoFollowBounded(p, maxPluginStateBytes, os.Geteuid() == 0)
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
 			return st, nil
 		}
 		return st, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return PluginState{}, fmt.Errorf("seatplugins: plugin state %s must be a JSON object", p)
+	}
+	var decoded PluginState
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&st); err != nil {
-		return st, fmt.Errorf("seatplugins: decoding plugin state: %w", err)
+	if err := dec.Decode(&decoded); err != nil {
+		return PluginState{}, fmt.Errorf("seatplugins: decoding plugin state: %w", err)
 	}
-	if st.Plugins == nil {
-		st.Plugins = map[string]PluginEntryState{}
+	if terr := dec.Decode(&struct{}{}); !errors.Is(terr, io.EOF) {
+		return PluginState{}, fmt.Errorf("seatplugins: plugin state %s contains trailing data", p)
 	}
-	return st, nil
+	if decoded.Version != PluginStateSchemaVersion {
+		return PluginState{}, fmt.Errorf("seatplugins: unsupported plugin state schema version %q (want %q)", decoded.Version, PluginStateSchemaVersion)
+	}
+	if strings.TrimSpace(seatUser) != "" && decoded.User != strings.TrimSpace(seatUser) {
+		return PluginState{}, fmt.Errorf("seatplugins: plugin state user %q does not match seat user %q", decoded.User, seatUser)
+	}
+	if decoded.Plugins == nil {
+		decoded.Plugins = map[string]PluginEntryState{}
+	}
+	for pname, entry := range decoded.Plugins {
+		for _, rec := range entry.DeployKeys {
+			if verr := validateDeployKeyRecord(rec); verr != nil {
+				return PluginState{}, fmt.Errorf("seatplugins: plugin %s: %w", pname, verr)
+			}
+		}
+	}
+	return decoded, nil
 }
 
-// SavePluginState writes .curator-seat-plugins.json atomically (0644,
-// root:wheel when euid==0 so the unprivileged seat cannot tamper with key IDs).
+// SavePluginState writes per-seat plugin state atomically inside root-private
+// PluginStateDir (0700 dir, 0600 file, O_CREAT|O_EXCL|O_NOFOLLOW random temp + Renameat).
 func SavePluginState(seatHome string, st PluginState) error {
+	return SavePluginStateFor(seatHome, st.User, st)
+}
+
+// SavePluginStateFor writes per-seat plugin state deriving the destination filename
+// strictly from the validated caller seat identity (expectedUser).
+func SavePluginStateFor(seatHome, expectedUser string, st PluginState) error {
 	if st.Version == "" {
 		st.Version = PluginStateSchemaVersion
 	}
+	if st.Version != PluginStateSchemaVersion {
+		return fmt.Errorf("seatplugins: unsupported plugin state schema version %q", st.Version)
+	}
+	exp := strings.TrimSpace(expectedUser)
+	if exp != "" {
+		if st.User != "" && st.User != exp {
+			return fmt.Errorf("seatplugins: refusing state save for mismatched user %q (want %q)", st.User, exp)
+		}
+		st.User = exp
+	}
 	if st.Plugins == nil {
 		st.Plugins = map[string]PluginEntryState{}
+	}
+	for pname, entry := range st.Plugins {
+		for _, rec := range entry.DeployKeys {
+			if verr := validateDeployKeyRecord(rec); verr != nil {
+				return fmt.Errorf("seatplugins: plugin %s: %w", pname, verr)
+			}
+		}
 	}
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	p := PluginStatePath(seatHome)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if len(raw) > maxPluginStateBytes {
+		return fmt.Errorf("seatplugins: serialized plugin state exceeds %d byte limit", maxPluginStateBytes)
+	}
+	dir := filepath.Clean(PluginStateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if os.Geteuid() == 0 {
-		_ = os.Chown(tmp, 0, 0)
+	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
 	}
-	return os.Rename(tmp, p)
+	defer unix.Close(dirFD)
+	var dst syscall.Stat_t
+	if err := syscall.Fstat(dirFD, &dst); err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 && dst.Uid != 0 {
+		return fmt.Errorf("seatplugins: refusing non-root plugin state dir %s (uid=%d)", dir, dst.Uid)
+	}
+	if err := unix.Fchmod(dirFD, 0o700); err != nil {
+		return err
+	}
+	return atomicWriteAtDirFD(dirFD, pluginStateFileName(seatHome, exp), raw, 0o600, true)
 }
 
 func sshKeyPath(seatHome, pluginName string) string {
@@ -301,13 +492,28 @@ func deployKeyTitle(seatUser, pluginName string) string {
 }
 
 // UpsertSeatSSHConfig idempotently inserts or updates a dedicated host stanza
-// (IdentitiesOnly yes, IdentityFile <keyPath>) inside <seatHome>/.ssh/config.
+// (IdentitiesOnly yes, IdentityFile <keyPath>) inside <seatHome>/.ssh/config
+// using pinned O_DIRECTORY|O_NOFOLLOW descriptors and unpredictable O_EXCL temp writes.
 func UpsertSeatSSHConfig(seatHome, pluginName, host, keyPath string) (string, error) {
-	sshDir := filepath.Join(filepath.Clean(seatHome), ".ssh")
-	if err := os.MkdirAll(sshDir, 0o700); err != nil {
-		return "", err
+	if !validDeployHostRe.MatchString(host) || strings.Contains(host, "..") {
+		return "", fmt.Errorf("seatplugins: invalid ssh config host %q", host)
 	}
-	cfgPath := sshConfigPath(seatHome)
+	cleanHome := filepath.Clean(seatHome)
+	cfgPath := sshConfigPath(cleanHome)
+	homeFD, err := unix.Open(cleanHome, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return cfgPath, err
+	}
+	defer unix.Close(homeFD)
+	if merr := unix.Mkdirat(homeFD, ".ssh", 0o700); merr != nil && !errors.Is(merr, syscall.EEXIST) {
+		return cfgPath, merr
+	}
+	sshFD, err := unix.Openat(homeFD, ".ssh", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return cfgPath, err
+	}
+	defer unix.Close(sshFD)
+
 	beginMarker := fmt.Sprintf("# >>> curator-seat plugin:%s >>>", pluginName)
 	endMarker := fmt.Sprintf("# <<< curator-seat plugin:%s <<<", pluginName)
 	block := strings.Join([]string{
@@ -323,7 +529,21 @@ func UpsertSeatSSHConfig(seatHome, pluginName, host, keyPath string) (string, er
 	}, "\n")
 
 	var content string
-	if raw, err := os.ReadFile(cfgPath); err == nil {
+	if cfd, oerr := unix.Openat(sshFD, "config", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); oerr == nil {
+		cf := os.NewFile(uintptr(cfd), cfgPath)
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(cfd, &st); ferr != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+			_ = cf.Close()
+			return cfgPath, fmt.Errorf("seatplugins: refusing non-regular ssh config %s", cfgPath)
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(cf, maxPluginStateBytes+1))
+		_ = cf.Close()
+		if rerr != nil {
+			return cfgPath, rerr
+		}
+		if int64(len(raw)) > maxPluginStateBytes {
+			return cfgPath, fmt.Errorf("seatplugins: ssh config %s exceeds %d bytes", cfgPath, maxPluginStateBytes)
+		}
 		existing := string(raw)
 		startIdx := strings.Index(existing, beginMarker)
 		endIdx := strings.Index(existing, endMarker)
@@ -339,18 +559,13 @@ func UpsertSeatSSHConfig(seatHome, pluginName, host, keyPath string) (string, er
 			}
 			content = existing + block
 		}
-	} else if errors.Is(err, os.ErrNotExist) {
+	} else if errors.Is(oerr, os.ErrNotExist) || errors.Is(oerr, syscall.ENOENT) {
 		content = block
 	} else {
-		return cfgPath, err
+		return cfgPath, oerr
 	}
 
-	tmp := cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-		return cfgPath, err
-	}
-	if err := os.Rename(tmp, cfgPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := atomicWriteAtDirFD(sshFD, "config", []byte(content), 0o600, false); err != nil {
 		return cfgPath, err
 	}
 	return cfgPath, nil
@@ -398,10 +613,59 @@ func VerifyAll(ctx context.Context, cfg seatprobe.SeatConfig, plugins []SeatPlug
 	return reports, allOK
 }
 
+type stateAwareRevoker interface {
+	revokeWithState(ctx context.Context, cfg seatprobe.SeatConfig, apply bool, state *PluginState) (PluginReport, error)
+}
+
+// checkLegacyUnmigratedPluginState refuses silent abandonment of a pre-migration
+// root-created <seatHome>/.curator-seat-plugins.json when authoritative state in
+// PluginStateDir is absent, WITHOUT ever consuming seat-home records into CLI calls.
+func checkLegacyUnmigratedPluginState(seatHome, seatUser string) error {
+	authPath := pluginStatePathFor(seatHome, seatUser)
+	if _, err := os.Lstat(authPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if strings.TrimSpace(seatHome) == "" {
+		return nil
+	}
+	legacyPath := filepath.Join(filepath.Clean(seatHome), PluginStateFilename)
+	info, err := os.Lstat(legacyPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("seatplugins: inspecting legacy plugin state %s: %w", legacyPath, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		euid := uint32(os.Geteuid())
+		if euid == 0 && st.Uid != 0 {
+			// Seat-owned file inside seatHome cannot be an authentic root-created legacy state.
+			return nil
+		}
+		if euid != 0 && st.Uid != euid && st.Uid != 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("seatplugins: unmigrated legacy plugin state %s exists while authoritative root-private state %s is absent; inspect/reconcile deploy keys or remove legacy file explicitly before teardown", legacyPath, authPath)
+}
+
 // RevokeAll runs Revoke across every enabled plugin (or any plugin present in
-// persisted .curator-seat-plugins.json state) before seat teardown.
+// root-private persisted plugin state) before seat teardown using one validated
+// state snapshot.
 func RevokeAll(ctx context.Context, cfg seatprobe.SeatConfig, apply bool, plugins []SeatPlugin) ([]PluginReport, error) {
-	state, _ := LoadPluginState(cfg.Home, cfg.User, nil)
+	cfg = cfg.WithDefaults()
+	if err := checkLegacyUnmigratedPluginState(cfg.Home, cfg.User); err != nil {
+		return nil, err
+	}
+	state, serr := LoadPluginState(cfg.Home, cfg.User, nil)
+	if serr != nil {
+		return nil, serr
+	}
 	var reports []PluginReport
 	var firstErr error
 	for _, p := range plugins {
@@ -409,7 +673,15 @@ func RevokeAll(ctx context.Context, cfg seatprobe.SeatConfig, apply bool, plugin
 		if !p.Enabled(cfg) && !hasState {
 			continue
 		}
-		rep, err := p.Revoke(ctx, cfg, apply)
+		var (
+			rep PluginReport
+			err error
+		)
+		if sr, ok := p.(stateAwareRevoker); ok {
+			rep, err = sr.revokeWithState(ctx, cfg, apply, &state)
+		} else {
+			rep, err = p.Revoke(ctx, cfg, apply)
+		}
 		reports = append(reports, rep)
 		if err != nil && firstErr == nil {
 			firstErr = err

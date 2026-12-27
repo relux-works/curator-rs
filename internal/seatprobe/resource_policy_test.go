@@ -151,37 +151,40 @@ func TestWrapWithResourcePolicyArgvAndDryRunRender(t *testing.T) {
 		Env:    []string{"HOME=/opt/curator/seats/seat-a"},
 	}
 
-	// 1. Default utility mode: sh -> taskpolicy -c utility -> nice -n 15 -> sandbox-exec.
+	// 1. Default utility mode: sh (minimal env) -> taskpolicy -c utility -> nice -n 15 -> sandbox-exec -> env -i <seatEnv> -> target.
 	wrappedDef := wrapWithResourcePolicy(base, DefaultResourcePolicy())
 	wantDef := []string{
 		"-c", rlimitExecScript, "curator-seat-rlimit", "128", "2048", "512",
 		taskpolicyBinary, "-c", "utility",
 		niceBinary, "-n", "15",
-		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start",
+		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", envBinary, "-i", "HOME=/opt/curator/seats/seat-a", "/opt/curator/bin/curator-host", "start",
 	}
 	if wrappedDef.Binary != rlimitShellBinary || !slices.Equal(wrappedDef.Args, wantDef) {
 		t.Fatalf("utility wrapper mismatch:\ngot:  %s %v\nwant: %s %v", wrappedDef.Binary, wrappedDef.Args, rlimitShellBinary, wantDef)
 	}
+	if !slices.Equal(wrappedDef.Env, []string{"PATH=/usr/bin:/bin"}) {
+		t.Fatalf("outer shell env must be minimal PATH=/usr/bin:/bin, got %v", wrappedDef.Env)
+	}
 
-	// 2. Background mode: sh -> taskpolicy -b -> nice -n 18 -> sandbox-exec.
+	// 2. Background mode: sh -> taskpolicy -b -> nice -n 18 -> sandbox-exec -> env -i.
 	bgPol := ResolvedResourcePolicy{QoS: ResourceQoSBackground, Nice: 18, MaxProcs: 64, MaxOpenFiles: 1024, MaxFileSizeMB: 256}
 	wrappedBG := wrapWithResourcePolicy(base, bgPol)
 	wantBG := []string{
 		"-c", rlimitExecScript, "curator-seat-rlimit", "64", "1024", "256",
 		taskpolicyBinary, "-b",
 		niceBinary, "-n", "18",
-		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start",
+		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", envBinary, "-i", "HOME=/opt/curator/seats/seat-a", "/opt/curator/bin/curator-host", "start",
 	}
 	if !slices.Equal(wrappedBG.Args, wantBG) {
 		t.Fatalf("background wrapper mismatch:\ngot:  %v\nwant: %v", wrappedBG.Args, wantBG)
 	}
 
-	// 3. Default QoS opt-out + nice=0: omits both taskpolicy and nice, keeps rlimits + sandbox-exec.
+	// 3. Default QoS opt-out + nice=0: omits both taskpolicy and nice, keeps rlimits + sandbox-exec -> env -i.
 	optOut := ResolvedResourcePolicy{QoS: ResourceQoSDefault, Nice: 0, MaxProcs: 256, MaxOpenFiles: 4096, MaxFileSizeMB: 1024}
 	wrappedOpt := wrapWithResourcePolicy(base, optOut)
 	wantOpt := []string{
 		"-c", rlimitExecScript, "curator-seat-rlimit", "256", "4096", "1024",
-		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", "/opt/curator/bin/curator-host", "start",
+		sandboxExecBinary, "-f", "/opt/curator/etc/sandbox/seat-a.sb", envBinary, "-i", "HOME=/opt/curator/seats/seat-a", "/opt/curator/bin/curator-host", "start",
 	}
 	if !slices.Equal(wrappedOpt.Args, wantOpt) {
 		t.Fatalf("opt-out wrapper mismatch:\ngot:  %v\nwant: %v", wrappedOpt.Args, wantOpt)

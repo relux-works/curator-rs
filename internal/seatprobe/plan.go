@@ -84,7 +84,7 @@ func BuildPlan(opts PlanOptions) (PlanResult, error) {
 	createCmds := []string{
 		fmt.Sprintf("sudo dseditgroup -o create %s 2>/dev/null || true", group),
 		fmt.Sprintf("sudo mkdir -p %s && sudo chmod 0755 %s", seatsParent, seatsParent),
-		fmt.Sprintf("sudo mkdir -p %s && sudo chown root:%s %s && sudo chmod 2770 %s", DefaultRunDir, group, DefaultRunDir, DefaultRunDir),
+		fmt.Sprintf("sudo mkdir -p %s && sudo chown root:%s %s && sudo chmod 3770 %s", DefaultRunDir, group, DefaultRunDir, DefaultRunDir),
 		fmt.Sprintf("sudo sysadminctl -addUser %s -fullName %q -home %s -shell /bin/zsh -password -", user, "Curator Seat "+user, home),
 		fmt.Sprintf("sudo dscl . -create /Users/%s IsHidden 1", user),
 		fmt.Sprintf("sudo mkdir -p %s", home),

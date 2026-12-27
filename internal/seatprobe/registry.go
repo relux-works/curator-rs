@@ -139,11 +139,36 @@ func openPathDir(path string, create bool, mode uint32) (*os.File, error) {
 // For paths used by privileged commands, check each ancestor before opening
 // or creating its child. A root-owned sticky temp directory protects entries
 // owned by root or the operator even though other users can create siblings.
-func openDirChain(path string, create bool, mode uint32, trusted func(uint32) bool) (*os.File, error) {
-	return openDirChainMode(path, create, mode, trusted, false)
+func isSystemStickyTempDir(path string) bool {
+	clean := filepath.Clean(path)
+	return clean == "/tmp" || clean == "/private/tmp" || clean == "/var/tmp" || clean == "/private/var/tmp"
 }
 
-func openDirChainMode(path string, create bool, mode uint32, trusted func(uint32) bool, allowRootSetgidIPC bool) (*os.File, error) {
+func statDirIdentity(path string) (dev uint64, ino uint64, ok bool) {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return 0, 0, false
+	}
+	abs, err := filepath.Abs(clean)
+	if err != nil {
+		return 0, 0, false
+	}
+	info, err := os.Lstat(canonicalizeDarwinPrefix(abs))
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return 0, 0, false
+	}
+	st, sok := info.Sys().(*syscall.Stat_t)
+	if !sok {
+		return 0, 0, false
+	}
+	return uint64(st.Dev), st.Ino, true
+}
+
+func openDirChain(path string, create bool, mode uint32, trusted func(uint32) bool) (*os.File, error) {
+	return openDirChainMode(path, create, mode, trusted, "")
+}
+
+func openDirChainMode(path string, create bool, mode uint32, trusted func(uint32) bool, allowedIPCRoot string) (*os.File, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -154,6 +179,7 @@ func openDirChainMode(path string, create bool, mode uint32, trusted func(uint32
 			abs = "/private" + abs
 		}
 	}
+	ipcDev, ipcIno, ipcOK := statDirIdentity(allowedIPCRoot)
 	fd, err := syscall.Open("/", dirFlags, 0)
 	if err != nil {
 		return nil, err
@@ -167,8 +193,9 @@ func openDirChainMode(path string, create bool, mode uint32, trusted func(uint32
 				return nil, err
 			}
 			uid := effectiveOwnerUID(curPath, st)
-			stickyTemp := uid == 0 && st.Mode&syscall.S_ISVTX != 0
-			rootSetgidIPC := allowRootSetgidIPC && uid == 0 && st.Mode&syscall.S_ISGID != 0 && st.Mode&0002 == 0
+			stickyTemp := uid == 0 && st.Mode&syscall.S_ISVTX != 0 && isSystemStickyTempDir(curPath)
+			rootSetgidIPC := ipcOK && uint64(st.Dev) == ipcDev && st.Ino == ipcIno &&
+				uid == 0 && st.Mode&syscall.S_ISGID != 0 && st.Mode&syscall.S_ISVTX != 0 && st.Mode&0002 == 0
 			if !trusted(uid) || (st.Mode&0022 != 0 && !stickyTemp && !rootSetgidIPC) {
 				syscall.Close(fd)
 				return nil, fmt.Errorf("untrusted ancestor %s of %s (uid=%d mode=%04o)", curPath, path, uid, st.Mode&07777)
@@ -361,7 +388,7 @@ func resolveTargetManifests(seat string, all bool, config, registry, bin string,
 			return nil, err
 		}
 		dirUID := effectiveOwnerUID(filepath.Dir(config), dst)
-		stickyTemp := dirUID == 0 && dst.Mode&syscall.S_ISVTX != 0
+		stickyTemp := dirUID == 0 && dst.Mode&syscall.S_ISVTX != 0 && isSystemStickyTempDir(filepath.Dir(config))
 		if !a.trusts(dirUID) || (dst.Mode&0022 != 0 && !stickyTemp) {
 			return nil, fmt.Errorf("untrusted config directory %s", filepath.Dir(config))
 		}
@@ -583,20 +610,20 @@ func readyAddress(data []byte, expectedSeat string) (string, uint16, error) {
 	return doc.ListenAddr, uint16(n), nil
 }
 
-func proxyMetadata(path string, a manifestAccess, seatUID int) ([]byte, error) {
-	return proxyMetadataForOperator(path, a, seatUID, -1)
+func proxyMetadata(path string, a manifestAccess, seatUID int, allowedRunDir string) ([]byte, error) {
+	return proxyMetadataForOperator(path, a, seatUID, -1, allowedRunDir)
 }
 
-func proxyMetadataForOperator(path string, a manifestAccess, seatUID, allowedOperatorUID int) ([]byte, error) {
+func proxyMetadataForOperator(path string, a manifestAccess, seatUID, allowedOperatorUID int, allowedRunDir string) ([]byte, error) {
 	trustNonSeat := func(uid uint32) bool {
 		trusted := a.trusts(uid) || (allowedOperatorUID >= MinSeatUID && int(uid) == allowedOperatorUID)
 		return trusted && (seatUID <= 0 || int(uid) != seatUID)
 	}
 	parentPath := filepath.Dir(path)
-	// Shared IPC run root (e.g. /opt/curator/run created by curator-seat create)
-	// may be root-owned setgid 2770/3770 (never world-writable); parentPath and the
-	// readiness file itself remain strictly non-group/world-writable and non-seat-owned.
-	dir, err := openDirChainMode(parentPath, false, 0, trustNonSeat, true)
+	// Shared IPC run root (e.g. /opt/curator/run) MUST be independently authorized
+	// by the caller rather than inferred from path; parentPath and the readiness
+	// file itself remain strictly non-group/world-writable and non-seat-owned.
+	dir, err := openDirChainMode(parentPath, false, 0, trustNonSeat, allowedRunDir)
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +633,7 @@ func proxyMetadataForOperator(path string, a manifestAccess, seatUID, allowedOpe
 		return nil, err
 	}
 	dirUID := effectiveOwnerUID(parentPath, dst)
-	stickyTemp := dirUID == 0 && dst.Mode&syscall.S_ISVTX != 0
+	stickyTemp := dirUID == 0 && dst.Mode&syscall.S_ISVTX != 0 && isSystemStickyTempDir(parentPath)
 	if !trustNonSeat(dirUID) || (dst.Mode&0022 != 0 && !stickyTemp) {
 		return nil, fmt.Errorf("unsafe proxy readiness directory %s", parentPath)
 	}
@@ -655,7 +682,7 @@ func discoverManifest(seat, home string, opts RegisterOptions, a manifestAccess)
 	if acct.Exists {
 		uid = acct.UID
 	}
-	raw, err = proxyMetadata(rt.ProxyReadyFile, a, uid)
+	raw, err = proxyMetadata(rt.ProxyReadyFile, a, uid, runDir)
 	if err != nil {
 		return cfg, err
 	}
