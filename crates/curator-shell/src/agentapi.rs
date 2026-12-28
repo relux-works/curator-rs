@@ -5,7 +5,7 @@ use crate::{
 };
 use curator_core::{Harness, VerdictKind, homes_txn::harness_from_index};
 use curator_wire::{
-    PresetEntry, PresetName, WireError,
+    HarnessRef, PluginBindingEntry, PluginId, PresetEntry, PresetName, VendorRef, WireError,
     agentquery::{self, OutputFormat, Query, Statement},
     ident::{AttachmentSlot, HarnessExt, SeatName, ServiceName, SourceId, provider_role},
     knob::{KnobAddress, ProfileSel, parse_knob_path, parse_knob_string, parse_knob_value},
@@ -64,6 +64,18 @@ const OPS: &[OpSpec] = &[
     op("unset_service", &["name"], true, true, false),
     op("bind_service", &["seat", "service", "args", "stop_on_down"], true, false, false),
     op("unbind_service", &["seat", "service"], true, true, false),
+    op("plugins", &[], false, false, false),
+    op("vendor_plugins", &[], false, false, false),
+    op("vendor_plugin", &["id"], false, false, false),
+    op("harness_plugins", &[], false, false, false),
+    op("harness_plugin", &["id"], false, false, false),
+    op("plugin_bindings", &[], false, false, false),
+    op("set_vendor_plugin", &["id", "entry", "binary", "sha256", "enabled", "timeout_seconds", "allowed_harnesses", "allowed_auth_env", "allow_usage_env", "config"], true, false, false),
+    op("unset_vendor_plugin", &["id"], true, true, false),
+    op("set_harness_plugin", &["id", "entry", "binary", "sha256", "enabled", "timeout_seconds", "allowed_vendors", "allowed_credential_targets", "config"], true, false, false),
+    op("unset_harness_plugin", &["id"], true, true, false),
+    op("bind_plugin", &["harness", "default_vendor", "model_vendors"], true, false, false),
+    op("unbind_plugin", &["harness"], true, true, false),
     op("set_env", &["knob", "value", "path"], true, false, false),
     op("unset_env", &["knob", "path"], true, true, false),
     op("set_source_signers", &["source", "signers"], true, false, false),
@@ -188,6 +200,75 @@ pub fn service_query(action: &str, tail: &[String], options: &mut ApiOptions, se
             if let Some(v) = map.remove("stop_on_down") { add("stop_on_down", v); }
         }
         ("unbind", [seat, rest @ ..]) if rest.len() <= 1 => { add("seat", json!(SeatName::parse(seat)?)); if let Some(s) = rest.first() { add("service", json!(ServiceName::parse(s)?)); } }
+        _ => return Err(WireError::InvalidKnobValue.into()),
+    }
+    Ok((Query { statements: vec![Statement { operation: op.into(), args, fields: vec![] }] }, is_mutation_op(op)?))
+}
+pub const PLUGIN_HELP: &str = "Usage:\n  curator plugin <list|vendor <list|get ID|set ID --binary PATH --sha256 HEX [--allowed-harness H...] [--allowed-auth-env E...] [--timeout N] [--enabled BOOL]|unset ID --confirm>|harness <list|get ID|set ID --binary PATH --sha256 HEX [--allowed-vendor V...] [--allowed-credential-target E...] [--timeout N] [--enabled BOOL]|unset ID --confirm>|bind HARNESS [--default-vendor V] [--model-vendor M=V...]|unbind HARNESS --confirm> [--dry-run] [--json]\nManage registered external vendor and harness plugins (`SPEC-031`).";
+pub fn is_plugin_help(args: &[String]) -> bool {
+    let Some(("plugin", tail)) = args.split_first().map(|(h, t)| (h.as_str(), t)) else { return false; };
+    tail.first().is_some_and(|s| matches!(s.as_str(), "--help" | "-h" | "help"))
+        || tail.iter().take_while(|t| *t != "--").any(|t| matches!(t.as_str(), "--help" | "-h"))
+}
+pub fn plugin_query(tail: &[String], options: &mut ApiOptions, seen: &mut std::collections::BTreeSet<String>) -> Result<(Query, bool)> {
+    let parse_b = |s: &str| match s { "true" => Ok(true), "false" => Ok(false), _ => Err(WireError::InvalidKnobValue) };
+    let parse_i = |s: &str| s.parse::<i64>().map_err(|_| WireError::InvalidKnobValue);
+    let meta_err = |field: &str, allowed: &[&str], hint: &str| ShellError::from(WireError::InvalidKnobValue).with_meta(crate::ErrorMeta {
+        field: Some(field.into()), allowed_values: allowed.iter().map(|s| (*s).into()).collect(), hint: Some(hint.into()), ..Default::default()
+    });
+    let Some((head, rest)) = tail.split_first() else {
+        return Ok((Query { statements: vec![Statement { operation: "plugins".into(), args: vec![], fields: vec![] }] }, false));
+    };
+    let (op, sub_tail) = match head.as_str() {
+        "list" => ("plugins", rest),
+        "vendor" => match rest.split_first().map(|(a, b)| (a.as_str(), b)) {
+            Some(("list", t)) => ("vendor_plugins", t), Some(("get", t)) => ("vendor_plugin", t),
+            Some(("set", t)) => ("set_vendor_plugin", t), Some(("unset", t)) => ("unset_vendor_plugin", t),
+            _ => return Err(meta_err("action", &["list", "get", "set", "unset"], "use 'curator plugin vendor <list|get|set|unset>'")),
+        },
+        "harness" => match rest.split_first().map(|(a, b)| (a.as_str(), b)) {
+            Some(("list", t)) => ("harness_plugins", t), Some(("get", t)) => ("harness_plugin", t),
+            Some(("set", t)) => ("set_harness_plugin", t), Some(("unset", t)) => ("unset_harness_plugin", t),
+            _ => return Err(meta_err("action", &["list", "get", "set", "unset"], "use 'curator plugin harness <list|get|set|unset>'")),
+        },
+        "bind" => ("bind_plugin", rest), "unbind" => ("unbind_plugin", rest), "bindings" => ("plugin_bindings", rest),
+        _ => return Err(meta_err("subcommand", &["list", "vendor", "harness", "bind", "unbind", "bindings"], "run 'curator plugin --help'")),
+    };
+    let (mut it, mut pos, mut map, mut lists, mut mv) = (sub_tail.iter().map(String::as_str), Vec::new(), BTreeMap::<&str, Value>::new(), BTreeMap::<&str, Vec<String>>::new(), BTreeMap::<String, Value>::new());
+    while let Some(arg) = it.next() {
+        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(f, v)| (f, Some(v)));
+        let key = if flag == "--json" { "--format" } else { flag };
+        let rep = matches!(flag, "--allowed-harness" | "--allowed-auth-env" | "--allowed-vendor" | "--allowed-credential-target" | "--model-vendor");
+        if key.starts_with("--") && !rep && !seen.insert(key.into()) { return Err(WireError::DuplicateArgument.into()); }
+        if take_common_flag(flag, inline, &mut it, options)? { continue; }
+        let mut val = || inline.or_else(|| it.next()).ok_or(WireError::InvalidKnobValue);
+        match flag {
+            "--binary" if matches!(op, "set_vendor_plugin" | "set_harness_plugin") => { map.insert("binary", json!(val()?)); }
+            "--sha256" if matches!(op, "set_vendor_plugin" | "set_harness_plugin") => { map.insert("sha256", json!(val()?)); }
+            "--enabled" if matches!(op, "set_vendor_plugin" | "set_harness_plugin") => { map.insert("enabled", json!(parse_b(val()?)?)); }
+            "--timeout" if matches!(op, "set_vendor_plugin" | "set_harness_plugin") => { map.insert("timeout_seconds", json!(parse_i(val()?)?)); }
+            "--allowed-harness" if op == "set_vendor_plugin" => lists.entry("allowed_harnesses").or_default().push(val()?.to_owned()),
+            "--allowed-auth-env" if op == "set_vendor_plugin" => lists.entry("allowed_auth_env").or_default().push(val()?.to_owned()),
+            "--allow-usage-env" if op == "set_vendor_plugin" => { map.insert("allow_usage_env", json!(parse_b(val()?)?)); }
+            "--allowed-vendor" if op == "set_harness_plugin" => lists.entry("allowed_vendors").or_default().push(val()?.to_owned()),
+            "--allowed-credential-target" if op == "set_harness_plugin" => lists.entry("allowed_credential_targets").or_default().push(val()?.to_owned()),
+            "--default-vendor" if op == "bind_plugin" => { map.insert("default_vendor", json!(VendorRef::parse(val()?)?.as_str())); }
+            "--model-vendor" if op == "bind_plugin" => { let (m, v) = val()?.split_once('=').ok_or(WireError::InvalidKnobValue)?; mv.insert(m.to_owned(), json!(VendorRef::parse(v)?.as_str())); }
+            _ if arg.starts_with("--") => return Err(WireError::UnknownField.into()),
+            _ => pos.push(arg.to_owned()),
+        }
+    }
+    let mut args = Vec::new();
+    let mut add = |k: &str, v: Value| args.push(agentquery::Argument { key: Some(k.into()), value: v });
+    match (op, pos.as_slice()) {
+        ("plugins" | "vendor_plugins" | "harness_plugins" | "plugin_bindings", []) => {}
+        ("vendor_plugin" | "unset_vendor_plugin" | "set_vendor_plugin" | "harness_plugin" | "unset_harness_plugin" | "set_harness_plugin", [id]) => {
+            add("id", json!(PluginId::parse(id)?)); for (k, v) in map { add(k, v); } for (k, v) in lists { add(k, json!(v)); }
+        }
+        ("bind_plugin" | "unbind_plugin", [h]) => {
+            add("harness", json!(HarnessRef::parse(h)?.canonical())); for (k, v) in map { add(k, v); }
+            if !mv.is_empty() { add("model_vendors", Value::Object(mv.into_iter().collect())); }
+        }
         _ => return Err(WireError::InvalidKnobValue.into()),
     }
     Ok((Query { statements: vec![Statement { operation: op.into(), args, fields: vec![] }] }, is_mutation_op(op)?))
@@ -351,6 +432,29 @@ fn mutation(name: &str, args: &Arguments) -> Result<ConfigOp> {
             ConfigOp::BindService { seat, binding: SeatServiceBinding { name: svc, args: extra, stop_on_down: optional_bool(args, "stop_on_down")?.unwrap_or(true) } }
         }
         "unbind_service" => ConfigOp::UnbindService { seat: SeatName::parse(string(args, "seat")?)?, service: optional_string(args, "service")?.map(|s| ServiceName::parse(&s)).transpose()? },
+        "set_vendor_plugin" | "set_harness_plugin" => {
+            let id = PluginId::parse(string(args, "id")?)?;
+            let (patch, replace) = if let Some(entry) = args.get("entry") {
+                if args.keys().any(|k| !["id", "entry", "confirm", "dry_run"].contains(&k.as_str())) { return Err(WireError::DuplicateArgument.into()); }
+                (entry.clone(), true)
+            } else {
+                let fields: serde_json::Map<String, Value> = args.iter().filter(|(k, _)| !["id", "confirm", "dry_run"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+                if fields.is_empty() { return Err(WireError::InvalidKnobValue.into()); }
+                (Value::Object(fields), false)
+            };
+            if name == "set_vendor_plugin" { ConfigOp::SetVendorPlugin { id, patch, replace } } else { ConfigOp::SetHarnessPlugin { id, patch, replace } }
+        }
+        "unset_vendor_plugin" => ConfigOp::UnsetVendorPlugin(PluginId::parse(string(args, "id")?)?),
+        "unset_harness_plugin" => ConfigOp::UnsetHarnessPlugin(PluginId::parse(string(args, "id")?)?),
+        "bind_plugin" => {
+            let harness = HarnessRef::parse(string(args, "harness")?)?;
+            let default_vendor = optional_string(args, "default_vendor")?.map(|v| VendorRef::parse(&v)).transpose()?;
+            let model_vendors: BTreeMap<String, VendorRef> = args.get("model_vendors").cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
+            let binding = PluginBindingEntry { default_vendor, model_vendors };
+            binding.validate()?;
+            ConfigOp::BindPlugin { harness, binding }
+        }
+        "unbind_plugin" => ConfigOp::UnbindPlugin(HarnessRef::parse(string(args, "harness")?)?),
         "set_top" => ConfigOp::SetTop(string(args, "key")?.into(), required(args, "value")?.clone()),
         "unset_top" => ConfigOp::UnsetTop(string(args, "key")?.into()),
         "set_startup_verification" => ConfigOp::SetStartupVerification(
@@ -400,10 +504,23 @@ impl AgentApi {
             if !mutations { reads.push(project(self.read(op.name, &args)?, &stmt.fields)?); continue; }
             let dry = options.dry_run || optional_bool(&args, "dry_run")?.unwrap_or(false);
             let confirm = options.confirm || optional_bool(&args, "confirm")?.unwrap_or(false);
-            if op.destructive && !confirm { return Err(ShellError::ConfirmationRequired); }
+            let op_val = mutation(op.name, &args)?;
+            if op.destructive && !confirm && !matches!(
+                op_val,
+                ConfigOp::UnsetVendorPlugin(_)
+                    | ConfigOp::UnsetHarnessPlugin(_)
+                    | ConfigOp::UnbindPlugin(_)
+                    | ConfigOp::UnsetEnv(
+                        KnobAddress::PluginVendor { .. }
+                            | KnobAddress::PluginHarness { .. }
+                            | KnobAddress::PluginBinding { .. }
+                    )
+            ) {
+                return Err(ShellError::ConfirmationRequired);
+            }
             if stmt.fields.iter().any(|f| !matches!(f.as_str(), "ok" | "dry_run" | "config" | "path")
                 && !(op.catalog_mutation && dry && f == "catalog_toml")) { return Err(WireError::UnknownField.into()); }
-            edits.push((mutation(op.name, &args)?, dry, confirm));
+            edits.push((op_val, dry, confirm));
         }
         let finish = |mut results: Vec<Value>| -> Result<_> {
             let value = if results.len() == 1 { results.pop().ok_or(WireError::QuerySyntax)? } else { Value::Array(results) };
@@ -457,6 +574,12 @@ impl AgentApi {
             "services" => self.store.show_services(),
             "get_service" => self.store.show_service(&ServiceName::parse(string(args, "name")?)?),
             "seat_services" | "get_seat_services" => self.store.show_seat_services(optional_string(args, "seat")?.map(|s| SeatName::parse(&s)).transpose()?.as_ref()),
+            "plugins" => self.store.show_plugins(),
+            "vendor_plugins" => self.store.show_plugin_section("vendors", None),
+            "vendor_plugin" => self.store.show_plugin_section("vendors", Some(PluginId::parse(string(args, "id")?)?.as_str())),
+            "harness_plugins" => self.store.show_plugin_section("harnesses", None),
+            "harness_plugin" => self.store.show_plugin_section("harnesses", Some(PluginId::parse(string(args, "id")?)?.as_str())),
+            "plugin_bindings" => self.store.show_plugin_section("bindings", None),
             "config" => Ok(redact(self.store.load_effective()?.effective().raw().clone())),
             _ => Err(WireError::UnknownKnob.into()),
         }
@@ -487,5 +610,57 @@ pub fn error_value(error: &ShellError) -> Value {
     if let Some(detail) = error.detail() {
         err.insert("detail".into(), json!(detail));
     }
+    if let Some(meta) = error.meta() {
+        if let Some(f) = &meta.field { err.insert("field".into(), json!(f)); }
+        if !meta.allowed_values.is_empty() { err.insert("allowed_values".into(), json!(meta.allowed_values)); }
+        if let Some(h) = &meta.hint { err.insert("hint".into(), json!(h)); }
+        if let Some(p) = &meta.provider_code { err.insert("provider_code".into(), json!(p)); }
+    }
     json!({"ok":false,"error":Value::Object(err)})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config_store::{ConfigPaths, tests::with_test_system_policy};
+    use curator_core::CoreError;
+    #[test]
+    fn generic_plugin_unsets_enforce_lock_before_confirm_across_modes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let curator = dir.path().join(".curator");
+        std::fs::create_dir(&curator)?;
+        let user_raw = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{}});
+        std::fs::write(curator.join("config.json"), curator_wire::json_ccj::canonical(&user_raw)?)?;
+        let sys_path = dir.path().join("sys.json");
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        let sys_raw = json!({
+            "schema_version": 12,
+            "plugins": {
+                "vendors": {"sys-vendor": {"binary": "/opt/sys/v", "sha256": sha_a}},
+                "harnesses": {"sys-harness": {"binary": "/opt/sys/h", "sha256": sha_b}},
+                "bindings": {"codex_cli": {"default_vendor": "sys-vendor"}}
+            },
+            "locked": ["plugins.vendors.sys-vendor", "plugins.harnesses.sys-harness", "plugins.bindings.codex_cli"]
+        });
+        let mut paths = ConfigPaths::new(dir.path(), None);
+        paths.system_config_path = sys_path.clone();
+        let api = AgentApi::new(ConfigStore::new(paths));
+        // Without --confirm, generic unset_env on locked vendors, harnesses, and bindings MUST
+        // return LockedBySystem (NOT ConfirmationRequired) across live, --dry-run, and batch!
+        with_test_system_policy(&sys_path, sys_raw, || {
+            for knob in ["plugins.vendors.sys-vendor", "plugins.harnesses.sys-harness", "plugins.bindings.codex_cli"] {
+                let single = format!("unset_env(knob=\"{knob}\")");
+                let batch = format!("set_env(knob=\"overlays_allowed\", value=true); {single}");
+                for (dsl, dry) in [(&single, false), (&single, true), (&batch, false)] {
+                    let err = api.execute(dsl, true, ApiOptions { dry_run: dry, confirm: false, format: OutputFormat::Json });
+                    assert!(matches!(err, Err(ShellError::Core(CoreError::LockedBySystem))), "knob={knob} dry={dry} err={err:?}");
+                }
+            }
+            // Control: non-plugin unset_env still triggers early ConfirmationRequired before store load.
+            let ctrl = api.execute("unset_env(knob=\"overlays_allowed\")", true, ApiOptions { dry_run: true, confirm: false, format: OutputFormat::Json });
+            assert!(matches!(ctrl, Err(ShellError::ConfirmationRequired)), "ctrl={ctrl:?}");
+        });
+        Ok(())
+    }
 }

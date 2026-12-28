@@ -13,11 +13,12 @@ use curator_wire::{
     WireError,
     ident::{HarnessExt, provider_name},
     json_ccj,
+    plugins::{PluginsConfig, RuntimeGuideReport, RuntimeGuideRequest},
     providers_wire::{
         DriftReport, HomePlanRequest, HomePlanResult, LaunchCompileRequest, LaunchCompileResult,
         ProviderEntry, RUNTIME_PROVIDER_PROTOCOL, SKILL_RUNTIME_PROTOCOL,
         SkillRuntimeCapabilities, SkillRuntimeErrorBody,
-        SkillMode, SkillRuntimeExecRequest, SkillRuntimeExecResponse,
+        SkillMode, SkillRuntimeExecRequest, SkillRuntimeExecResponse, sanitize_display,
     },
 };
 use nix::{
@@ -28,6 +29,7 @@ use nix::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::{fs::PermissionsExt, process::CommandExt}},
@@ -162,6 +164,12 @@ impl ProviderRunner {
     pub fn runtime_launch_compile_entry(&self, entry: &ProviderEntry, req: &LaunchCompileRequest)
         -> std::result::Result<LaunchCompileResult, ProviderCallError> {
         if let Some(s) = &req.spec { s.validate().map_err(ShellError::from)?; }
+        if req.curator_home.as_deref().is_none_or(str::is_empty)
+            || req.expected_plugins_sha256.as_deref().is_none_or(|s| curator_wire::plugins::validate_sha256_pin(s).is_err())
+            || req.effective_permissions.as_ref().is_none_or(|p| !matches!(p.mode.as_str(), "native" | "yolo"))
+        {
+            return Err(ShellError::from(CoreError::EvidenceUnavailable).into());
+        }
         let bytes = serde_json::to_vec(req).map_err(ShellError::from)?;
         let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false, None, false)?;
         if !status.success() {
@@ -230,15 +238,37 @@ impl ProviderRunner {
         Ok(result)
     }
     pub fn runtime_launch_compile(&self, request: &LaunchCompileRequest) -> Result<LaunchCompileResult> {
+        let loaded = self.store.load_effective().map_err(|_| CoreError::ConfigUnavailable)?;
+        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
+        self.runtime_launch_compile_with_plugins(request, &plugins, &loaded)
+    }
+    pub fn runtime_launch_compile_with_plugins(
+        &self,
+        request: &LaunchCompileRequest,
+        plugins: &PluginsConfig,
+        loaded: &LoadedConfig,
+    ) -> Result<LaunchCompileResult> {
+        self.store.verify_preimages(loaded)?;
         if let Some(spec) = &request.spec {
-            spec.validate()?;
+            spec.validate_with_plugins(plugins)?;
         }
-        let value = self.invoke_role(
-            ProviderRole::RuntimeProvider,
-            &["launch-compile".into()],
-            &serde_json::to_vec(request)?,
-        )?;
-        Ok(LaunchCompileResult::parse(&json_ccj::canonical(&value)?)?)
+        let mut req = request.clone();
+        populate_compile_authority(&mut req, &self.store, loaded, plugins)?;
+        let entry = self.resolve_loaded(ProviderRole::RuntimeProvider, None, loaded)?;
+        let (status, out, err) = execute_status(&entry, &["launch-compile".into()], &serde_json::to_vec(&req)?, false, None, false)?;
+        if !status.success() {
+            return Err(decode_runtime_provider_error(status, &out, &err));
+        }
+        Ok(LaunchCompileResult::parse_with_plugins(&out, plugins)?)
+    }
+    pub fn runtime_guide(&self, request: &RuntimeGuideRequest, loaded: &LoadedConfig) -> Result<RuntimeGuideReport> {
+        self.store.verify_preimages(loaded)?;
+        let entry = self.resolve_loaded(ProviderRole::RuntimeProvider, None, loaded)?;
+        let (status, out, err) = execute_status(&entry, &["guide".into(), "--input".into(), "-".into()], &serde_json::to_vec(request)?, false, None, false)?;
+        if !status.success() {
+            return Err(decode_runtime_provider_error(status, &out, &err));
+        }
+        Ok(RuntimeGuideReport::parse(&out)?)
     }
     /// `false` when `providers.skill_runtime` is absent or disabled (inert skills only).
     pub fn is_skill_runtime_configured(&self) -> Result<bool> {
@@ -391,19 +421,56 @@ pub const HOST_PGID_OWNED: &str = "CURATOR_HOST_PGID_OWNED";
 struct Running(Child, bool, bool, bool);
 impl Drop for Running {
     fn drop(&mut self) {
-        // On early return always killpg; for skill runtimes (`self.3`) killpg after clean exit too
-        // so detached grandchildren cannot outlive the call, while preserving detached daemons on
-        // other provider roles (e.g. session_host).
+        // Send SIGTERM + bounded 2.5s grace before SIGKILL on abnormal exit so child runtime
+        // providers finish reaping nested plugin groups & unlinking staged binaries (P1-13).
         if self.2
             && (!self.1 || self.3)
             && let Ok(id) = i32::try_from(self.0.id()) {
-            let _ = killpg(Pid::from_raw(id), Signal::SIGKILL);
+            let pgid = Pid::from_raw(id);
+            if !self.1 {
+                let _ = killpg(pgid, Signal::SIGTERM);
+                let deadline = Instant::now() + Duration::from_millis(2500);
+                while Instant::now() < deadline {
+                    if self.0.try_wait().ok().flatten().is_some() {
+                        self.1 = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let _ = killpg(pgid, Signal::SIGKILL);
         }
         if !self.1 {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
+}
+pub fn map_runtime_provider_code(code: &str, msg: &str) -> ShellError {
+    let base: ShellError = match code {
+        "plugin_hash_mismatch" | "plugin_path_untrusted" | "plugin_symlink_rejected" | "plugin_permissions_untrusted"
+        | "plugin_hardlink_rejected" | "plugin_binary_too_large" | "launch_binary_untrusted" | "policy_path_untrusted" => CoreError::PolicyPathUntrusted.into(),
+        "config_preimage_changed" => CoreError::ConfigPreimageChanged.into(),
+        "permission_locked" => CoreError::LockedBySystem.into(),
+        "plugin_disabled" => CoreError::ProviderDisabled.into(),
+        "plugin_timeout" => ShellError::ProviderTimeout,
+        "plugin_invalid_response" | "plugin_request_too_large" | "plugin_response_too_large" | "plugin_stderr_too_large" | "plugin_protocol_mismatch" => WireError::ProviderInvalidResponse.into(),
+        "unknown_harness" | "unknown_system" | "incompatible_harness" | "incompatible_vendor" | "unsupported_mode" | "permission_escalation_refused" => WireError::UnsupportedHarness.into(),
+        "missing_auth_env" | "unauthorized_auth_env" | "ambiguous_vendor_model" | "unbound_vendor" | "unknown_model" | "effort_invalid" | "usage_unsupported" | "effort_not_transportable" | "effort_missing" | "effort_not_in_vocabulary" => CoreError::EvidenceUnavailable.into(),
+        _ => ShellError::ProviderExecFailed,
+    };
+    let clean_msg = sanitize_display(msg).chars().take(256).collect::<String>();
+    let detail = if clean_msg.is_empty() { code.to_owned() } else { format!("{code}: {clean_msg}") };
+    base.with_detail(detail).with_meta(crate::ErrorMeta { provider_code: Some(code.to_owned()), ..Default::default() })
+}
+fn decode_runtime_provider_error(status: ExitStatus, out: &[u8], err: &[u8]) -> ShellError {
+    let body = if out.is_empty() { err } else { out };
+    if status.code() == Some(1) && body.len() <= 65_536 && let Ok(v) = json_ccj::parse(body)
+        && v.get("protocol").and_then(Value::as_str) == Some(RUNTIME_PROVIDER_PROTOCOL)
+        && let Some(e) = v.get("error") && let Some(code) = e.get("code").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        return map_runtime_provider_code(code, e.get("message").and_then(Value::as_str).unwrap_or(""));
+    }
+    ShellError::ProviderExecFailed
 }
 fn drain(pipe: &mut impl Read, output: &mut Vec<u8>, total: &mut u64, cap: u64) -> Result<bool> {
     let mut buffer = [0u8; 8192];
@@ -629,11 +696,35 @@ impl From<ProviderCallError> for ShellError {
 pub(crate) struct ProviderFingerprint {
     pub entry: ProviderEntry, pub(crate) digest: String, pub(crate) posture: curator_core::Posture,
 }
+pub fn presence_map(plugins: &PluginsConfig) -> BTreeMap<String, bool> {
+    plugins.vendor_allowed_auth_env_keys().into_iter().map(|k| (k.clone(), std::env::var_os(&k).is_some_and(|v| !v.is_empty()))).collect()
+}
+pub fn effective_permissions_policy(loaded: &LoadedConfig, profile: Option<&str>) -> curator_wire::EffectivePermissions {
+    let raw = loaded.effective().raw();
+    let mode = profile.and_then(|p| raw.pointer(&format!("/environments/permissions/{p}")).and_then(Value::as_str))
+        .or_else(|| raw.pointer("/environments/permissions/*").and_then(Value::as_str)).unwrap_or("native").to_owned();
+    let locked = loaded.system_locks().iter().any(|l| matches!(l.as_str(), "environments" | "environments.permissions" | "environments.permissions.*") || profile.is_some_and(|p| l == &format!("environments.permissions.{p}")));
+    curator_wire::EffectivePermissions { mode, locked }
+}
+fn populate_compile_authority(req: &mut LaunchCompileRequest, store: &ConfigStore, loaded: &LoadedConfig, plugins: &PluginsConfig) -> Result<()> {
+    req.curator_home = Some(crate::config_store::path_text(&store.paths.home_dir.join(".curator"))?.to_owned());
+    req.expected_plugins_sha256 = Some(plugins.canonical_sha256()?);
+    let mut pol = effective_permissions_policy(loaded, req.spec.as_ref().and_then(|s| s.environment.as_deref()).filter(|s| !s.is_empty()));
+    if let Some(p) = &req.effective_permissions {
+        if !matches!(p.mode.as_str(), "native" | "yolo") { return Err(CoreError::EvidenceUnavailable.into()); }
+        if !pol.locked && p.mode == "native" && (p.locked || pol.mode != "native") { pol = p.clone(); }
+    }
+    if !matches!(pol.mode.as_str(), "native" | "yolo") { return Err(CoreError::EvidenceUnavailable.into()); }
+    req.effective_permissions = Some(pol);
+    if req.auth_env_present.is_none() { let p = presence_map(plugins); if !p.is_empty() { req.auth_env_present = Some(p); } }
+    Ok(())
+}
 pub(crate) struct TempCatalogOracle<'a> {
-    runner: &'a ProviderRunner, entry: ProviderEntry, root: tempfile::TempDir,
+    runner: &'a ProviderRunner, entry: ProviderEntry, root: tempfile::TempDir, plugins_sha256: String,
 }
 impl<'a> TempCatalogOracle<'a> {
     pub fn new(runner: &'a ProviderRunner, entry: &ProviderEntry, catalog: Option<&str>) -> Result<Self> {
+        let plugins_sha256 = runner.store.load_effective()?.system_plugins_sha256()?;
         let home = runner.store.paths.home_dir.canonicalize()?;
         let roots = [".curator", ".haligward", ".archon"].map(|p| home.join(p));
         let base = [std::env::temp_dir(), "/tmp".into()].into_iter().filter_map(|p| p.canonicalize().ok())
@@ -652,7 +743,7 @@ impl<'a> TempCatalogOracle<'a> {
         for key in ["HOME", "TMPDIR"] {
             entry.env.get_or_insert_default().insert(key.into(), crate::config_store::path_text(dir)?.into());
         }
-        Ok(Self { runner, entry, root })
+        Ok(Self { runner, entry, root, plugins_sha256 })
     }
     pub fn capabilities(&self) -> Result<Value> { self.runner.runtime_capabilities_entry(&self.entry) }
     pub fn probe(&self, h: Harness, model: &str, effort: Option<&str>)
@@ -661,7 +752,9 @@ impl<'a> TempCatalogOracle<'a> {
         let effort = effort.filter(|e| *e != "none");
         let request = serde_json::from_value(json!({
             "env_id":h.canonical(),"home":format!("{dir}/agent-home"),"work_dir":dir,"permission_mode":"native",
-            "tool_release":"1.5.16","env":[format!("HOME={dir}"),format!("PATH={dir}/bin")],"model":model,"effort":effort
+            "tool_release":"1.5.16","env":[format!("HOME={dir}"),format!("PATH={dir}/bin")],"model":model,"effort":effort,
+            "curator_home":format!("{dir}/.curator"),"expected_plugins_sha256":&self.plugins_sha256,
+            "effective_permissions":{"mode":"native","locked":true}
         })).map_err(ShellError::from)?;
         let result = self.runner.runtime_launch_compile_entry(&self.entry, &request)?;
         if curator_wire::providers_wire::parse_provider_system(&result.system).ok() != Some(h) {
@@ -738,6 +831,77 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+    #[test]
+    fn dispatch_boundary_and_temp_catalog_oracle_enforce_compile_authority() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cap = temp.path().join("captured.json");
+        let exe = temp.path().join("mock-rt");
+        let body = format!("#!/bin/sh\ncat > \"{}\"\nprintf '{{\"protocol\":\"runtime-provider/v1\",\"system\":\"codex_cli\",\"binary\":\"/bin/echo\",\"argv\":[],\"env\":[]}}\\n'\n", cap.display());
+        fs::write(&exe, body)?;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+        let curator = temp.path().join(".curator");
+        fs::create_dir(&curator)?;
+        let cfg = json!({"schema_version":12,"skills_root":"/tmp/skills","projects":{},"providers":{"runtime_provider":{"executable":exe}}});
+        fs::write(curator.join("config.json"), json_ccj::canonical(&cfg)?)?;
+        let mut paths = ConfigPaths::new(temp.path(), None);
+        paths.system_config_path = temp.path().join("absent-system.json");
+        let runner = ProviderRunner::new(ConfigStore::new(paths));
+        let empty_sha = json_ccj::sha256_hex(b"{}");
+
+        // 1. Direct ProviderRunner::runtime_launch_compile on unpopulated request populates authority!
+        let bare: LaunchCompileRequest = serde_json::from_value(json!({}))?;
+        assert_eq!(runner.runtime_launch_compile(&bare)?.binary, "/bin/echo");
+        let got: Value = serde_json::from_slice(&fs::read(&cap)?)?;
+        assert_eq!(got["curator_home"], json!(curator.to_str().unwrap_or("")));
+        assert_eq!(got["expected_plugins_sha256"], json!(empty_sha));
+        assert_eq!(got["effective_permissions"], json!({"mode": "native", "locked": false}));
+
+        // 2. Low-level runtime_launch_compile_entry refuses missing authority without spawning provider!
+        fs::remove_file(&cap)?;
+        let entry: ProviderEntry = serde_json::from_value(json!({"executable": exe}))?;
+        assert!(runner.runtime_launch_compile_entry(&entry, &bare).is_err());
+        assert!(!cap.exists(), "unguarded entry must never spawn provider");
+
+        // 3. Conflicting caller-prepopulated permissions (no spec.environment):
+        //    (a) unlocked loaded native never loosens to caller yolo;
+        //    (b) unlocked loaded native preserves stricter explicit locked native;
+        //    (c) freshly loaded system-locked native unconditionally overrides caller unlocked yolo!
+        let conflicting: LaunchCompileRequest = serde_json::from_value(json!({
+            "effective_permissions": {"mode": "yolo", "locked": false}
+        }))?;
+        assert_eq!(runner.runtime_launch_compile(&conflicting)?.binary, "/bin/echo");
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&cap)?)?["effective_permissions"], json!({"mode": "native", "locked": false}));
+        let stricter: LaunchCompileRequest = serde_json::from_value(json!({
+            "effective_permissions": {"mode": "native", "locked": true}
+        }))?;
+        assert_eq!(runner.runtime_launch_compile(&stricter)?.binary, "/bin/echo");
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&cap)?)?["effective_permissions"], json!({"mode": "native", "locked": true}));
+        let sys_path = temp.path().join("sys-locked.json");
+        let sys_raw = json!({
+            "schema_version": 12,
+            "environments": {"permissions": {"starter": "native"}},
+            "locked": ["environments.permissions"]
+        });
+        fs::write(&sys_path, json_ccj::canonical(&sys_raw)?)?;
+        let mut locked_paths = ConfigPaths::new(temp.path(), None);
+        locked_paths.system_config_path = sys_path.clone();
+        let locked_runner = ProviderRunner::new(ConfigStore::new(locked_paths));
+        crate::config_store::tests::with_test_system_policy(&sys_path, sys_raw, || -> Result<()> {
+            assert_eq!(locked_runner.runtime_launch_compile(&conflicting)?.binary, "/bin/echo");
+            let got_locked: Value = serde_json::from_slice(&fs::read(&cap)?)?;
+            assert_eq!(got_locked["effective_permissions"], json!({"mode": "native", "locked": true}));
+            Ok(())
+        })?;
+
+        // 4. TempCatalogOracle::probe populates isolated curator_home, expected_plugins_sha256, and locked native!
+        let oracle = TempCatalogOracle::new(&runner, &entry, None)?;
+        assert_eq!(oracle.probe(Harness::CodexCli, "gpt-6-luna", Some("high")).map_err(ShellError::from)?.binary, "/bin/echo");
+        let probe_got: Value = serde_json::from_slice(&fs::read(&cap)?)?;
+        assert!(probe_got["curator_home"].as_str().is_some_and(|s| s.ends_with("/.curator")));
+        assert_eq!(probe_got["expected_plugins_sha256"], json!(empty_sha));
+        assert_eq!(probe_got["effective_permissions"], json!({"mode": "native", "locked": true}));
         Ok(())
     }
 }

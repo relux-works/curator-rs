@@ -169,6 +169,17 @@ pub fn validate_service_executable(exe: &str, posture: Posture) -> Result<()> {
     if !p.is_absolute() || exe.ends_with('/') || p.components().any(|c| c == Component::ParentDir) { return Err(WireError::InvalidProviderExecutable.into()); }
     check_trusted_file(p, false, false, true, matches!(posture, Posture::Hardened), true, None)
 }
+/// Validates an external harness plugin's `plan_launch.binary` with strict non-symlink custody
+/// (`nlink == 1`, root/euid ownership, non-group/world-writable, executable, clean absolute path).
+pub fn validate_external_launch_executable(exe: &str) -> Result<std::path::PathBuf> {
+    let p = Path::new(exe);
+    if !p.is_absolute() || exe.ends_with('/') || exe.contains("//")
+        || p.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return Err(WireError::InvalidProviderExecutable.into());
+    }
+    check_trusted_file(p, true, false, true, true, true, None)?;
+    Ok(p.to_path_buf())
+}
 fn check_lock_at(seat_fd: &OwnedFd, name: &str) -> SeatLiveness {
     let fd = match openat(seat_fd, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, RMode::empty()) {
         Ok(fd) => fd, Err(rustix::io::Errno::NOENT) => return SeatLiveness::Stopped, Err(_) => return SeatLiveness::Unknown,

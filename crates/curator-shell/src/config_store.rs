@@ -8,11 +8,12 @@ use curator_core::{
     SystemPolicyDecision, knob, policy,
 };
 use curator_wire::{
-    PresetEntry, PresetName, WireError,
+    HarnessRef, PluginBindingEntry, PluginId, PluginsConfig, PresetEntry, PresetName, WireError,
     config::{MachineConfig, SystemConfig},
     ident::{AttachmentSlot, HarnessExt, ProfileId, SeatName, ServiceName, SourceId},
     json_ccj,
     knob::{KnobAddress, KnobValue, ProfileSel, parse_knob_value, render_knob_path},
+    plugins::{decode_harness_plugin, decode_vendor_plugin},
     providers_wire::{
         AttachmentEntry, ProviderEntry, SeatServiceBinding, ServiceEntry,
         validate_seat_service_bindings,
@@ -149,6 +150,7 @@ impl LoadedConfig {
     pub fn system_config_path(&self) -> &Path { &self.system_config_path }
     pub const fn system_signers_waiver(&self) -> SystemSignersWaiver { self.system_signers_waiver }
     pub fn posture(&self) -> Posture { posture(self.effective.raw()) }
+    pub fn system_plugins_sha256(&self) -> Result<String> { Ok(PluginsConfig::from_config_value(&self.system_raw)?.canonical_sha256()?) }
 }
 #[derive(Debug, Clone)]
 pub struct EffectiveProfileConfig {
@@ -241,6 +243,12 @@ pub enum ConfigOp {
     UnsetService(ServiceName),
     BindService { seat: SeatName, binding: SeatServiceBinding },
     UnbindService { seat: SeatName, service: Option<ServiceName> },
+    SetVendorPlugin { id: PluginId, patch: Value, replace: bool },
+    UnsetVendorPlugin(PluginId),
+    SetHarnessPlugin { id: PluginId, patch: Value, replace: bool },
+    UnsetHarnessPlugin(PluginId),
+    BindPlugin { harness: HarnessRef, binding: PluginBindingEntry },
+    UnbindPlugin(HarnessRef),
     SetTop(String, Value),
     UnsetTop(String),
     SetStartupVerification(u8),
@@ -302,7 +310,23 @@ fn lock_path(key: &str) -> Vec<String> {
     if let Some(seat) = key.strip_prefix("seat_services.") {
         return vec!["seat_services".into(), seat.into()];
     }
+    if let Some(h) = key.strip_prefix("plugins.bindings.")
+        && let Ok(hr) = HarnessRef::parse(h)
+    {
+        return vec!["plugins".into(), "bindings".into(), hr.canonical().into()];
+    }
     key.split('.').map(str::to_owned).collect()
+}
+fn canon_plugin_bindings(doc: &mut Value) -> Result<()> {
+    let Some(b) = doc.get_mut("plugins").and_then(Value::as_object_mut)
+        .and_then(|p| p.get_mut("bindings")).and_then(Value::as_object_mut) else { return Ok(()); };
+    let mut out = serde_json::Map::new();
+    for (k, v) in std::mem::take(b) {
+        let key = HarnessRef::parse(&k)?.canonical().to_owned();
+        if out.insert(key, v).is_some() { return Err(WireError::InvalidKnobValue.into()); }
+    }
+    *b = out;
+    Ok(())
 }
 fn overlaps(a: &[String], b: &[String]) -> bool {
     a.starts_with(b) || b.starts_with(a)
@@ -355,22 +379,34 @@ pub(crate) fn merged_with_waiver(user: &Value, system: &Value, locks: &[String],
             policy::evaluate_require_signers(effective_posture, ss.is_some(), ss.and_then(Value::as_bool).unwrap_or(false), false)?;
         }
     }
-    let mut raw = system.clone();
+    let (mut sys_norm, mut user_norm) = (system.clone(), user.clone());
+    canon_plugin_bindings(&mut sys_norm)?;
+    canon_plugin_bindings(&mut user_norm)?;
+    let mut raw = sys_norm.clone();
     if let Some(obj) = raw.as_object_mut() {
         obj.remove("locked");
     }
-    merge(&mut raw, user);
-    // Presets, host services and per-seat service bindings replace whole entries atomically.
+    merge(&mut raw, &user_norm);
+    // Presets, host services, per-seat service bindings, and plugins replace whole entries atomically.
     for section in ["presets", "services", "seat_services"] {
-        if let Some(entries) = user.get(section).and_then(Value::as_object) {
+        if let Some(entries) = user_norm.get(section).and_then(Value::as_object) {
             for (name, entry) in entries {
                 put(&mut raw, &segments(&[section, name]), Some(entry.clone()))?;
             }
         }
     }
+    if let Some(plugins_obj) = user_norm.get("plugins").and_then(Value::as_object) {
+        for sub in ["vendors", "harnesses", "bindings"] {
+            if let Some(entries) = plugins_obj.get(sub).and_then(Value::as_object) {
+                for (name, entry) in entries {
+                    put(&mut raw, &segments(&["plugins", sub, name]), Some(entry.clone()))?;
+                }
+            }
+        }
+    }
     for key in locks {
         let path = lock_path(key);
-        put(&mut raw, &path, at(system, &path).cloned())?;
+        put(&mut raw, &path, at(&sys_norm, &path).cloned())?;
     }
     let version = schema(user)?.max(if present { schema(system)? } else { 1 });
     put(&mut raw, &segments(&["schema_version"]), Some(json!(version)))?;
@@ -401,6 +437,13 @@ pub(crate) fn merged_with_waiver(user: &Value, system: &Value, locks: &[String],
         }
     }
     check_seat_services_exclusivity(&raw)?;
+    PluginsConfig::from_config_value(&raw)?.validate_effective().map_err(|e| {
+        crate::ShellError::from(e).with_meta(crate::ErrorMeta {
+            field: Some("plugins".into()),
+            hint: Some("unbind or update plugins.bindings references before removing or editing plugins".into()),
+            ..Default::default()
+        })
+    })?;
     Ok(MachineConfig::parse(&json_ccj::canonical(&raw)?)?)
 }
 
@@ -419,7 +462,13 @@ fn system_locks_from(raw: &Value) -> Vec<String> {
         .collect()
 }
 
-fn read_trusted_system_file(path: &Path) -> Result<(Option<(Value, String)>, SystemPolicyDecision)> {
+type SystemFileRead = (Option<(Value, String)>, SystemPolicyDecision);
+#[cfg(not(test))]
+fn test_system_override(_: &Path) -> Result<Option<SystemFileRead>> { Ok(None) }
+fn read_trusted_system_file(path: &Path) -> Result<SystemFileRead> {
+    #[cfg(test)]
+    use tests::test_system_override;
+    if let Some(sys) = test_system_override(path)? { return Ok(sys); }
     path_text(path)?;
     match crate::services::open_root_policy_file(path) {
         Ok(None) => Ok((None, policy::system_policy_gate(ObservationKind::Absent, false, false)?)),
@@ -599,12 +648,29 @@ impl ConfigStore {
         let mut state = loaded.clone();
         let mut outcomes = Vec::new();
         for (op, _, confirm) in edits {
+            // Lock precedence: check plugin system locks BEFORE confirmation (`HW-PLUG-004`).
+            if let Some(path) = plugin_op_path(op)
+                && state.system_locks.iter().any(|k| overlaps(&path, &lock_path(k)))
+            {
+                return Err(CoreError::LockedBySystem.into());
+            }
             if !confirm && requires_confirmation(&state, op)? {
                 return Err(crate::ShellError::ConfirmationRequired);
             }
             let user_raw = candidate(&state, op.clone(), dry_run)?;
             MachineConfig::parse(&json_ccj::canonical(&user_raw)?)?;
             let effective = merged_with_waiver(&user_raw, &state.system_raw, &state.system_locks, state.system_signers_waiver)?;
+            if let Some((sec, key)) = plugin_unset_target(op)
+                && at(effective.raw(), &segments(&["plugins", sec, key])).is_some()
+            {
+                return Err(crate::ShellError::from(CoreError::EvidenceUnavailable)
+                    .with_detail(format!("system policy still supplies plugins.{sec}.{key}; remove from system config or override explicitly"))
+                    .with_meta(crate::ErrorMeta {
+                        field: Some(format!("plugins.{sec}.{key}")),
+                        hint: Some("remove the inherited entry from /etc/curator/config.json or override it explicitly".into()),
+                        ..Default::default()
+                    }));
+            }
             let unbind = match op {
                 ConfigOp::UnbindService { seat, service } => Some((seat, service.as_ref())),
                 ConfigOp::UnsetEnv(KnobAddress::SeatServices { seat }) => Some((seat, None)),
@@ -718,8 +784,9 @@ impl ConfigStore {
         self.commit_candidate_locked(loaded, outcome)
     }
     pub fn show_env_configured(&self, address: Option<&KnobAddress>) -> Result<Value> {
-        let loaded = self.load_effective()?;
-        Ok(show_env(&loaded.user_raw, address))
+        let mut raw = self.load_effective()?.user_raw;
+        canon_plugin_bindings(&mut raw)?;
+        Ok(show_env(&raw, address))
     }
     pub fn show_env_effective(&self, address: Option<&KnobAddress>) -> Result<Value> {
         let loaded = self.load_effective()?;
@@ -769,6 +836,15 @@ impl ConfigStore {
         let loaded = self.load_effective()?;
         let map = loaded.effective.raw().get("seat_services");
         Ok(seat.map_or_else(|| map.cloned().unwrap_or_else(|| json!({})), |s| map.and_then(|m| m.get(s.as_str())).cloned().unwrap_or_else(|| json!([]))))
+    }
+    pub fn show_plugins(&self) -> Result<Value> { Ok(self.load_effective()?.effective.raw().get("plugins").cloned().unwrap_or_else(|| json!({}))) }
+    pub fn show_plugin_section(&self, section: &str, id: Option<&str>) -> Result<Value> {
+        let loaded = self.load_effective()?;
+        let sec = loaded.effective.raw().pointer(&format!("/plugins/{section}"));
+        match id {
+            None => Ok(sec.cloned().unwrap_or_else(|| json!({}))),
+            Some(key) => sec.and_then(|m| m.get(key)).cloned().ok_or_else(|| CoreError::EvidenceUnavailable.into()),
+        }
     }
     pub fn show_status(&self) -> Result<Value> {
         let loaded = self.load_effective()?;
@@ -823,6 +899,34 @@ fn show_env(raw: &Value, address: Option<&KnobAddress>) -> Value {
         None => json!({"observation":"absent"}),
     }
 }
+fn plugin_op_path(op: &ConfigOp) -> Option<Vec<String>> {
+    match op {
+        ConfigOp::SetVendorPlugin { id, .. } | ConfigOp::UnsetVendorPlugin(id)
+        | ConfigOp::SetEnv(KnobAddress::PluginVendor { id }, _) | ConfigOp::UnsetEnv(KnobAddress::PluginVendor { id }) =>
+            Some(segments(&["plugins", "vendors", id.as_str()])),
+        ConfigOp::SetHarnessPlugin { id, .. } | ConfigOp::UnsetHarnessPlugin(id)
+        | ConfigOp::SetEnv(KnobAddress::PluginHarness { id }, _) | ConfigOp::UnsetEnv(KnobAddress::PluginHarness { id }) =>
+            Some(segments(&["plugins", "harnesses", id.as_str()])),
+        ConfigOp::BindPlugin { harness, .. } | ConfigOp::UnbindPlugin(harness)
+        | ConfigOp::SetEnv(KnobAddress::PluginBinding { harness }, _) | ConfigOp::UnsetEnv(KnobAddress::PluginBinding { harness }) =>
+            Some(segments(&["plugins", "bindings", harness.canonical()])),
+        _ => None,
+    }
+}
+fn plugin_unset_target(op: &ConfigOp) -> Option<(&'static str, &str)> {
+    match op {
+        ConfigOp::UnsetVendorPlugin(id) | ConfigOp::UnsetEnv(KnobAddress::PluginVendor { id }) => Some(("vendors", id.as_str())),
+        ConfigOp::UnsetHarnessPlugin(id) | ConfigOp::UnsetEnv(KnobAddress::PluginHarness { id }) => Some(("harnesses", id.as_str())),
+        ConfigOp::UnbindPlugin(h) | ConfigOp::UnsetEnv(KnobAddress::PluginBinding { harness: h }) => Some(("bindings", h.canonical())),
+        _ => None,
+    }
+}
+fn plugin_entry_needs_confirm(prev: Option<&Value>, next: &Value) -> bool {
+    let prev_off = prev.and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(false);
+    let next_off = next.get("enabled").and_then(Value::as_bool) == Some(false);
+    let binary_changed = prev.is_some_and(|p| p.get("binary") != next.get("binary") || p.get("sha256") != next.get("sha256"));
+    prev_off || next_off || binary_changed
+}
 fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
     let (address, value) = match op {
         ConfigOp::Model(ModelEdit { remove: true, .. })
@@ -835,7 +939,23 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
         | ConfigOp::UnsetAttachment(_)
         | ConfigOp::UnsetService(_)
         | ConfigOp::UnbindService { .. }
+        | ConfigOp::UnsetVendorPlugin(_)
+        | ConfigOp::UnsetHarnessPlugin(_)
+        | ConfigOp::UnbindPlugin(_)
         | ConfigOp::UnsetRuntime(_) => return Ok(true),
+        ConfigOp::BindPlugin { harness, .. } => {
+            return Ok(at(loaded.effective.raw(), &segments(&["plugins", "bindings", harness.canonical()])).is_some());
+        }
+        ConfigOp::SetVendorPlugin { id, patch, replace } => {
+            let addr = KnobAddress::PluginVendor { id: id.clone() };
+            let merged = merge_obj_patch(&loaded.user_raw, loaded, &addr, patch.clone(), *replace)?;
+            return Ok(plugin_entry_needs_confirm(at(loaded.effective.raw(), &address_path(&addr)), &merged));
+        }
+        ConfigOp::SetHarnessPlugin { id, patch, replace } => {
+            let addr = KnobAddress::PluginHarness { id: id.clone() };
+            let merged = merge_obj_patch(&loaded.user_raw, loaded, &addr, patch.clone(), *replace)?;
+            return Ok(plugin_entry_needs_confirm(at(loaded.effective.raw(), &address_path(&addr)), &merged));
+        }
         ConfigOp::SetEnv(a, v) => (a.clone(), knob_value(v.clone())?),
         ConfigOp::SetSourceSigners(source, v) => (
             KnobAddress::SourceSignersFor {
@@ -876,6 +996,12 @@ fn requires_confirmation(loaded: &LoadedConfig, op: &ConfigOp) -> Result<bool> {
                 old.iter().any(|o| !new.iter().any(|n| n.get("name") == o.get("name")))
             })
         }
+        KnobAddress::PluginVendor { .. } | KnobAddress::PluginHarness { .. } => {
+            plugin_entry_needs_confirm(at(loaded.effective.raw(), &address_path(&address)), &value)
+        }
+        KnobAddress::PluginBinding { .. } => {
+            at(loaded.effective.raw(), &address_path(&address)).is_some()
+        }
         _ => false,
     })
 }
@@ -891,6 +1017,9 @@ pub fn address_path(address: &KnobAddress) -> Vec<String> {
             | KnobAddress::Attachment { .. }
             | KnobAddress::Service { .. }
             | KnobAddress::SeatServices { .. }
+            | KnobAddress::PluginVendor { .. }
+            | KnobAddress::PluginHarness { .. }
+            | KnobAddress::PluginBinding { .. }
             | KnobAddress::Runtime { .. }
             | KnobAddress::StartupVerification
     ) {
@@ -910,6 +1039,9 @@ pub fn knob_value(value: KnobValue) -> Result<Value> {
         KnobValue::Attachment(v) => serde_json::to_value(v)?,
         KnobValue::Service(v) => serde_json::to_value(v)?,
         KnobValue::SeatServices(v) => serde_json::to_value(v)?,
+        KnobValue::PluginVendor(v) => serde_json::to_value(v)?,
+        KnobValue::PluginHarness(v) => serde_json::to_value(v)?,
+        KnobValue::PluginBinding(v) => serde_json::to_value(v)?,
         KnobValue::StartupVerification(v) => json!({"level":v}),
     })
 }
@@ -1036,6 +1168,23 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
             };
             (address, next)
         }
+        ConfigOp::SetVendorPlugin { id, patch, replace } => {
+            let address = KnobAddress::PluginVendor { id };
+            let entry = decode_vendor_plugin(&merge_obj_patch(&raw, loaded, &address, patch, replace)?)?;
+            (address, Some(serde_json::to_value(entry)?))
+        }
+        ConfigOp::UnsetVendorPlugin(id) => (KnobAddress::PluginVendor { id }, None),
+        ConfigOp::SetHarnessPlugin { id, patch, replace } => {
+            let address = KnobAddress::PluginHarness { id };
+            let entry = decode_harness_plugin(&merge_obj_patch(&raw, loaded, &address, patch, replace)?)?;
+            (address, Some(serde_json::to_value(entry)?))
+        }
+        ConfigOp::UnsetHarnessPlugin(id) => (KnobAddress::PluginHarness { id }, None),
+        ConfigOp::BindPlugin { harness, binding } => {
+            binding.validate()?;
+            (KnobAddress::PluginBinding { harness }, Some(serde_json::to_value(binding)?))
+        }
+        ConfigOp::UnbindPlugin(harness) => (KnobAddress::PluginBinding { harness }, None),
         ConfigOp::SetStartupVerification(level) => (
             KnobAddress::StartupVerification,
             Some(json!({"level":level})),
@@ -1092,6 +1241,9 @@ fn candidate(loaded: &LoadedConfig, op: ConfigOp, dry_run: bool) -> Result<Value
                 harness.canonical()
             )).cloned() {
         put(entry, &segments(&["credential_store"]), Some(authority))?;
+    }
+    if matches!(address, KnobAddress::PluginBinding { .. }) {
+        canon_plugin_bindings(&mut raw)?;
     }
     if value.is_some() && at(&raw, &path) != value.as_ref() {
         put(&mut raw, &segments(&["schema_version"]), Some(json!(promoted)))?;
@@ -1154,7 +1306,28 @@ fn edit_top(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::fs;
+    use std::{cell::RefCell, fs};
+    thread_local! {
+        static TEST_SYS_OVERRIDE: RefCell<Option<(PathBuf, Value)>> = const { RefCell::new(None) };
+    }
+    pub(crate) fn test_system_override(path: &Path) -> Result<Option<SystemFileRead>> {
+        TEST_SYS_OVERRIDE.with(|slot| {
+            let b = slot.borrow();
+            let Some((target, raw)) = b.as_ref().filter(|(p, _)| p == path) else { return Ok(None); };
+            let _ = target;
+            let bytes = json_ccj::canonical(raw)?;
+            let parsed = SystemConfig::parse(&bytes)?.raw().clone();
+            knob::validate_system_schema(schema(&parsed)?)?;
+            Ok(Some((Some((parsed, json_ccj::sha256_hex(&bytes))), SystemPolicyDecision::Trusted)))
+        })
+    }
+    pub(crate) fn with_test_system_policy<R>(path: &Path, raw: Value, f: impl FnOnce() -> R) -> R {
+        struct Guard;
+        impl Drop for Guard { fn drop(&mut self) { TEST_SYS_OVERRIDE.with(|s| *s.borrow_mut() = None); } }
+        TEST_SYS_OVERRIDE.with(|s| *s.borrow_mut() = Some((path.to_path_buf(), raw)));
+        let _g = Guard;
+        f()
+    }
     fn fixture(raw: Value, legacy: &str) -> Result<(tempfile::TempDir, ConfigStore)> {
         let temp = tempfile::tempdir()?;
         let parent = temp.path().join(legacy);
@@ -1919,6 +2092,93 @@ pub(crate) mod tests {
         };
         let out_u = ConfigStore::evaluate_chain(&loaded_u, Path::new("/tmp/u.json"), &[(ConfigOp::SetSourceSigners(SourceId::parse("example.com/org/REPO")?, json!([{"type":"ssh","key":k1}])), true, true)], true)?;
         assert!(out_u[0].user_raw.pointer("/environments/source_signers/example.com~1org~1repo").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_locks_precedence_and_inherited_unbind() -> Result<()> {
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        let user_raw = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{}});
+        let sys_raw = json!({
+            "schema_version": 12,
+            "plugins": {
+                "vendors": {"sys-vendor": {"binary": "/opt/sys/v", "sha256": sha_a}},
+                "bindings": {"codex_cli": {"default_vendor": "sys-vendor"}}
+            },
+            "locked": ["plugins.vendors.sys-vendor"]
+        });
+        let locks = vec!["plugins.vendors.sys-vendor".into()];
+        let loaded = LoadedConfig {
+            user_raw: user_raw.clone(), effective: merged(&user_raw, &sys_raw, &locks)?,
+            system_locks: locks, preimage_sha256: BTreeMap::new(), source_path: None,
+            system_raw: sys_raw, system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(), fixed_system_paths: vec![],
+            env_system_override: None, system_preimages: BTreeMap::new(), user_paths: None, synthetic_waiver: false,
+        };
+        // Lock precedence strictly precedes confirmation on locked system plugin (even with confirm=false!),
+        // uniformly across dedicated Set/Unset AND generic UnsetEnv(PluginVendor) in live, dry-run, and batch!
+        let locked_ops = [
+            ConfigOp::SetVendorPlugin { id: PluginId::parse("sys-vendor")?, patch: json!({"binary": "/opt/x", "sha256": sha_b}), replace: true },
+            ConfigOp::UnsetVendorPlugin(PluginId::parse("sys-vendor")?),
+            ConfigOp::UnsetEnv(KnobAddress::PluginVendor { id: PluginId::parse("sys-vendor")? }),
+        ];
+        for op in &locked_ops {
+            for dry in [false, true] {
+                assert!(matches!(
+                    ConfigStore::evaluate_chain(&loaded, Path::new("/tmp/u.json"), &[(op.clone(), dry, false)], dry),
+                    Err(crate::ShellError::Core(CoreError::LockedBySystem))
+                ));
+            }
+        }
+        // Multi-statement batch: non-destructive edit followed by generic UnsetEnv on locked plugin fails LockedBySystem!
+        assert!(matches!(
+            ConfigStore::evaluate_chain(&loaded, Path::new("/tmp/u.json"), &[
+                (ConfigOp::SetVendorPlugin { id: PluginId::parse("other-v")?, patch: json!({"binary": "/opt/o", "sha256": sha_b}), replace: true }, false, false),
+                (ConfigOp::UnsetEnv(KnobAddress::PluginVendor { id: PluginId::parse("sys-vendor")? }), false, false),
+            ], false),
+            Err(crate::ShellError::Core(CoreError::LockedBySystem))
+        ));
+        // Unbinding an unlocked binding supplied by system config fails closed (EvidenceUnavailable + recovery hint).
+        let unbind_res = ConfigStore::evaluate_chain(&loaded, Path::new("/tmp/u.json"), &[(
+            ConfigOp::UnbindPlugin(HarnessRef::parse("codex_cli")?),
+            false, true,
+        )], false);
+        assert_eq!(unbind_res.as_ref().err().map(crate::ShellError::code), Some("evidence_unavailable"));
+        assert!(unbind_res.as_ref().err().and_then(crate::ShellError::meta).and_then(|m| m.hint.as_deref()).is_some());
+
+        // P1-2: Alias-aware replacement & removal of a user binding stored under alias "codex".
+        let alias_user = json!({"schema_version":12,"skills_root":"/tmp/s","projects":{},"plugins":{"bindings":{"codex":{"default_vendor":"openai"}}}});
+        let alias_loaded = LoadedConfig {
+            user_raw: alias_user.clone(), effective: merged(&alias_user, &json!({}), &[])?,
+            system_locks: vec![], preimage_sha256: BTreeMap::new(), source_path: None,
+            system_raw: json!({}), system_config_path: PathBuf::from(SYSTEM_CONFIG_PATH),
+            system_signers_waiver: SystemSignersWaiver::inactive(), fixed_system_paths: vec![],
+            env_system_override: None, system_preimages: BTreeMap::new(), user_paths: None, synthetic_waiver: false,
+        };
+        let rep = PluginBindingEntry { default_vendor: Some(curator_wire::VendorRef::parse("anthropic")?), model_vendors: BTreeMap::new() };
+        for op in [
+            ConfigOp::BindPlugin { harness: HarnessRef::parse("codex_cli")?, binding: rep.clone() },
+            ConfigOp::SetEnv(KnobAddress::PluginBinding { harness: HarnessRef::parse("codex_cli")? }, KnobValue::PluginBinding(rep.clone())),
+        ] {
+            let out = ConfigStore::evaluate_chain(&alias_loaded, Path::new("/tmp/u.json"), &[(op, false, true)], false)?;
+            assert!(out[0].user_raw.pointer("/plugins/bindings/codex").is_none(), "stale alias key remained");
+            assert_eq!(out[0].user_raw.pointer("/plugins/bindings/codex_cli/default_vendor"), Some(&json!("anthropic")));
+        }
+        for op in [
+            ConfigOp::UnbindPlugin(HarnessRef::parse("codex_cli")?),
+            ConfigOp::UnsetEnv(KnobAddress::PluginBinding { harness: HarnessRef::parse("codex_cli")? }),
+        ] {
+            let out = ConfigStore::evaluate_chain(&alias_loaded, Path::new("/tmp/u.json"), &[(op, false, true)], false)?;
+            assert!(out[0].user_raw.pointer("/plugins/bindings/codex").is_none());
+            assert!(out[0].user_raw.pointer("/plugins/bindings/codex_cli").is_none());
+            assert!(out[0].effective.raw().pointer("/plugins/bindings/codex_cli").is_none());
+        }
+        // P2-1: Alias-aware configured reads find user binding stored as "codex".
+        let (_alias_dir, alias_store) = fixture(alias_user, ".curator")?;
+        let cfg_view = alias_store.show_env_configured(Some(&KnobAddress::PluginBinding { harness: HarnessRef::parse("codex_cli")? }))?;
+        assert_eq!(cfg_view["observation"], json!("present"));
+        assert_eq!(cfg_view["value"]["default_vendor"], json!("openai"));
         Ok(())
     }
 }

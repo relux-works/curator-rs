@@ -6,6 +6,14 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, ShellError>;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ErrorMeta {
+    pub field: Option<String>,
+    pub allowed_values: Vec<String>,
+    pub hint: Option<String>,
+    pub provider_code: Option<String>,
+}
+
 #[derive(Debug, Error)]
 pub enum ShellError {
     #[error("{0}")]
@@ -29,6 +37,11 @@ pub enum ShellError {
         source: Box<ShellError>,
         detail: String,
     },
+    #[error("{source}")]
+    Annotated {
+        source: Box<ShellError>,
+        meta: Box<ErrorMeta>,
+    },
 }
 
 impl From<CoreError> for ShellError {
@@ -50,16 +63,27 @@ impl ShellError {
             detail: detail.into(),
         }
     }
+    pub fn with_meta(self, meta: ErrorMeta) -> Self {
+        Self::Annotated { source: Box::new(self), meta: Box::new(meta) }
+    }
+    pub fn meta(&self) -> Option<&ErrorMeta> {
+        match self {
+            Self::Annotated { meta, .. } => Some(meta),
+            Self::Context { source, .. } => source.meta(),
+            _ => None,
+        }
+    }
     pub fn detail(&self) -> Option<&str> {
         match self {
             Self::CatalogCommitIncomplete => Some("first file updated; re-run the same idempotent command to complete the second file and re-establish durability"),
             Self::Context { detail, .. } => Some(detail.as_str()),
+            Self::Annotated { source, .. } => source.detail(),
             _ => None,
         }
     }
     pub fn root_cause(&self) -> &Self {
         match self {
-            Self::Context { source, .. } => source.root_cause(),
+            Self::Context { source, .. } | Self::Annotated { source, .. } => source.root_cause(),
             other => other,
         }
     }
@@ -72,7 +96,7 @@ impl ShellError {
             | Self::ProviderTimeout
             | Self::ProviderExecFailed
             | Self::ProviderNotFound => CoreError::EvidenceUnavailable,
-            Self::Context { source, .. } => source.core_error(),
+            Self::Context { source, .. } | Self::Annotated { source, .. } => source.core_error(),
         }
     }
     pub fn code(&self) -> &'static str {
@@ -85,7 +109,7 @@ impl ShellError {
             Self::ProviderTimeout => "provider_timeout",
             Self::ProviderExecFailed => "provider_exec_failed",
             Self::ProviderNotFound => "provider_not_found",
-            Self::Context { source, .. } => source.code(),
+            Self::Context { source, .. } | Self::Annotated { source, .. } => source.code(),
         }
     }
     pub fn stable_code(&self) -> u16 {

@@ -1,8 +1,9 @@
 //! Closed addresses with schema-directed values. Strings are never JSON-sniffed.
 use crate::{
     Result, WireError,
-    ident::{HarnessExt, PresetName, ProfileId, SeatName, ServiceName, SourceId, provider_name, provider_role},
+    ident::{HarnessExt, HarnessRef, PluginId, PresetName, ProfileId, SeatName, ServiceName, SourceId, provider_name, provider_role},
     json_ccj,
+    plugins::{HarnessPluginEntry, PluginBindingEntry, VendorPluginEntry, decode_harness_plugin, decode_plugin_binding, decode_vendor_plugin},
     providers_wire::{PresetEntry, SeatServiceBinding, ServiceEntry, decode_seat_service_bindings, decode_service_entry},
 };
 use curator_core::types::{Harness, ProviderRole};
@@ -70,6 +71,9 @@ pub enum KnobAddress {
     },
     Service { name: ServiceName },
     SeatServices { seat: SeatName },
+    PluginVendor { id: PluginId },
+    PluginHarness { id: PluginId },
+    PluginBinding { harness: HarnessRef },
     Runtime {
         harness: Harness,
     },
@@ -86,7 +90,7 @@ pub fn parse_knob_string(s: &str) -> Result<KnobAddress> {
     let parts: Vec<String> = s.split('.').map(str::to_owned).collect();
     let limit = match parts.first().map(String::as_str) {
         Some("permissions" | "overlays" | "presets" | "services") => 2,
-        Some("credential_store" | "isolation") => 3,
+        Some("credential_store" | "isolation" | "plugins") => 3,
         _ => usize::MAX,
     };
     if parts.len() > limit {
@@ -147,6 +151,9 @@ pub fn parse_knob_path(segments: &[String]) -> Result<KnobAddress> {
         }
         ["services", name] => Service { name: ServiceName::parse(name)? },
         ["seat_services", seat] => SeatServices { seat: SeatName::parse(seat)? },
+        ["plugins", "vendors", id] => PluginVendor { id: PluginId::parse(id)? },
+        ["plugins", "harnesses", id] => PluginHarness { id: PluginId::parse(id)? },
+        ["plugins", "bindings", h] => PluginBinding { harness: HarnessRef::parse(h)? },
         ["runtimes", h] => Runtime {
             harness: Harness::parse(h)?,
         },
@@ -182,6 +189,9 @@ pub fn render_knob_path(address: &KnobAddress) -> Vec<String> {
         Attachment { slot } => vec!["attachments".into(), slot.clone()],
         Service { name } => vec!["services".into(), name.to_string()],
         SeatServices { seat } => vec!["seat_services".into(), seat.to_string()],
+        PluginVendor { id } => vec!["plugins".into(), "vendors".into(), id.to_string()],
+        PluginHarness { id } => vec!["plugins".into(), "harnesses".into(), id.to_string()],
+        PluginBinding { harness } => vec!["plugins".into(), "bindings".into(), harness.canonical().into()],
         Runtime { harness } => vec!["runtimes".into(), harness.canonical().into()],
         _ => vec![
             match address {
@@ -219,7 +229,8 @@ impl KnobAddress {
             Self::CredentialStoreProfile { .. } => KnobKind::CredentialStoreProfile,
             Self::NativeHome { .. } => KnobKind::NativeHomeFor,
             Self::Preset { .. } | Self::Provider { .. } | Self::Attachment { .. }
-            | Self::Service { .. } | Self::SeatServices { .. } => KnobKind::ProviderRoleEntry,
+            | Self::Service { .. } | Self::SeatServices { .. }
+            | Self::PluginVendor { .. } | Self::PluginHarness { .. } | Self::PluginBinding { .. } => KnobKind::ProviderRoleEntry,
             Self::Runtime { .. } => KnobKind::RuntimeEntry,
             Self::StartupVerification => KnobKind::StartupVerification,
         }
@@ -241,6 +252,9 @@ pub enum KnobValue {
     Attachment(crate::providers_wire::AttachmentEntry),
     Service(ServiceEntry),
     SeatServices(Vec<SeatServiceBinding>),
+    PluginVendor(VendorPluginEntry),
+    PluginHarness(HarnessPluginEntry),
+    PluginBinding(PluginBindingEntry),
     Runtime(Value),
     StartupVerification(u8),
 }
@@ -287,6 +301,9 @@ pub fn parse_knob_value(address: &KnobAddress, value: Value) -> Result<KnobValue
         }
         Service { .. } => Ok(KnobValue::Service(decode_service_entry(&value)?)),
         SeatServices { .. } => Ok(KnobValue::SeatServices(decode_seat_service_bindings(&value)?)),
+        PluginVendor { .. } => Ok(KnobValue::PluginVendor(decode_vendor_plugin(&value)?)),
+        PluginHarness { .. } => Ok(KnobValue::PluginHarness(decode_harness_plugin(&value)?)),
+        PluginBinding { .. } => Ok(KnobValue::PluginBinding(decode_plugin_binding(&value)?)),
         Runtime { harness } => {
             crate::config::validate_runtime_for(*harness, &value)?;
             Ok(KnobValue::Runtime(value))

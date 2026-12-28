@@ -45,11 +45,63 @@ identifier!(SeatName);
 identifier!(AttachmentSlot);
 identifier!(ServiceName);
 identifier!(PresetName);
+identifier!(PluginId);
 impl PresetName {
     pub fn parse(s: &str) -> Result<Self> {
         if s.contains('.') { return Err(WireError::InvalidKnobValue); }
         SeatName::parse(s).map(|id| Self(id.into()))
     }
+}
+pub fn is_builtin_vendor(s: &str) -> bool {
+    matches!(s, "openai" | "anthropic" | "google" | "moonshot" | "alibaba" | "local-models")
+}
+impl PluginId {
+    /// Strict external plugin ID (`HW-PLUG-001`): 2..=64 ASCII bytes matching
+    /// `^[a-z](?:[a-z0-9]|-[a-z0-9]){1,63}$`, disjoint from built-in registries & reserved words.
+    pub fn parse(s: &str) -> Result<Self> {
+        let b = s.as_bytes();
+        let (Some(&first), Some(&last)) = (b.first(), b.last()) else { return Err(WireError::InvalidKnobValue); };
+        if !(2..=64).contains(&b.len()) || !first.is_ascii_lowercase() || last == b'-' { return Err(WireError::InvalidKnobValue); }
+        let mut prev_dash = false;
+        for &ch in b.iter().skip(1) {
+            if ch == b'-' { if prev_dash { return Err(WireError::InvalidKnobValue); } prev_dash = true; }
+            else if ch.is_ascii_lowercase() || ch.is_ascii_digit() { prev_dash = false; }
+            else { return Err(WireError::InvalidKnobValue); }
+        }
+        if Harness::parse(s).is_ok() || is_builtin_vendor(s) || matches!(s, "default" | "none" | "all" | "builtin" | "built-in" | "system" | "plugin" | "plugins" | "kimi-code" | "claude-code" | "codex-cli" | "kimi-cli" | "qwen" | "qwen-code" | "pi-anthropic" | "pi-openai" | "pi-google" | "pi-native") {
+            return Err(WireError::InvalidKnobValue);
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HarnessRef { BuiltIn(Harness), Plugin(PluginId) }
+impl PartialOrd for HarnessRef { fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) } }
+impl Ord for HarnessRef { fn cmp(&self, other: &Self) -> std::cmp::Ordering { self.canonical().cmp(other.canonical()) } }
+impl std::hash::Hash for HarnessRef { fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.canonical().hash(state); } }
+impl HarnessRef {
+    pub fn parse(s: &str) -> Result<Self> {
+        if let Ok(h) = Harness::parse(s) { return Ok(Self::BuiltIn(h)); }
+        if s == "claude-code" { return Ok(Self::BuiltIn(Harness::ClaudeCode)); }
+        PluginId::parse(s).map(Self::Plugin).map_err(|_| WireError::UnsupportedHarness)
+    }
+    pub fn canonical(&self) -> &str { match self { Self::BuiltIn(h) => h.canonical(), Self::Plugin(p) => p.as_str() } }
+}
+impl fmt::Display for HarnessRef { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.canonical()) } }
+impl Serialize for HarnessRef { fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> { s.serialize_str(self.canonical()) } }
+impl<'de> Deserialize<'de> for HarnessRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> { Self::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom) }
+}
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VendorRef { BuiltIn(String), Plugin(PluginId) }
+impl VendorRef {
+    pub fn parse(s: &str) -> Result<Self> { if is_builtin_vendor(s) { Ok(Self::BuiltIn(s.to_owned())) } else { PluginId::parse(s).map(Self::Plugin) } }
+    pub fn as_str(&self) -> &str { match self { Self::BuiltIn(v) => v.as_str(), Self::Plugin(p) => p.as_str() } }
+}
+impl fmt::Display for VendorRef { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) } }
+impl Serialize for VendorRef { fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> { s.serialize_str(self.as_str()) } }
+impl<'de> Deserialize<'de> for VendorRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> { Self::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom) }
 }
 impl SeatName {
     pub fn parse(s: &str) -> Result<Self> {

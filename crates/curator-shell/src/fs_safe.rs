@@ -213,6 +213,8 @@ pub fn restore_file_if_absent(path: &Path, bytes: &[u8], mode: u32) -> Result<bo
         Err(e) => Err(e.into()),
     }
 }
+pub use crate::services::validate_external_launch_executable;
+
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     if mode != 0o600 { return Err(CoreError::InvalidKnobValue.into()); }
     crate::profiles::reject_symlinks(path).map_err(|_| CoreError::PathEscapeRefused)?;

@@ -184,6 +184,12 @@ impl SeatStore {
         if spec.seat != seat { return Err(ProfileError::Invalid("launch seat mismatch")); }
         Ok((spec, json_ccj::sha256_hex(&bytes)))
     }
+    pub fn read_launch_in_active_with_plugins(&self, seat: &str, plugins: &curator_wire::PluginsConfig) -> Result<(LaunchSpec, String), ProfileError> {
+        let bytes = read_file(&self.active_session_dir(seat)?.join("launch.json"))?;
+        let spec = LaunchSpec::parse_with_plugins(&bytes, plugins)?;
+        if spec.seat != seat { return Err(ProfileError::Invalid("launch seat mismatch")); }
+        Ok((spec, json_ccj::sha256_hex(&bytes)))
+    }
     pub fn verify_launch_preimage_in_active(&self, seat: &str, expected_sha256: &str) -> Result<(), ProfileError> {
         let path = self.active_session_dir(seat)?.join("launch.json");
         if !read_file(&path).is_ok_and(|bytes| json_ccj::sha256_hex(&bytes) == expected_sha256) {
@@ -288,11 +294,20 @@ impl SeatStore {
             &json_ccj::canonical(spec)?,
         )
     }
+    pub fn write_launch_with_plugins(&self, spec: &LaunchSpec, plugins: &curator_wire::PluginsConfig) -> Result<(), ProfileError> {
+        spec.validate_with_plugins(plugins)?;
+        atomic_write(&self.path(&spec.seat, "launch.json")?, &json_ccj::canonical(spec)?)
+    }
     pub fn read_launch(&self, seat: &str) -> Result<LaunchSpec, ProfileError> {
         let spec = LaunchSpec::parse(&self.read(seat, "launch.json")?)?;
         if spec.seat != seat {
             return Err(ProfileError::Invalid("launch seat mismatch"));
         }
+        Ok(spec)
+    }
+    pub fn read_launch_with_plugins(&self, seat: &str, plugins: &curator_wire::PluginsConfig) -> Result<LaunchSpec, ProfileError> {
+        let spec = LaunchSpec::parse_with_plugins(&self.read(seat, "launch.json")?, plugins)?;
+        if spec.seat != seat { return Err(ProfileError::Invalid("launch seat mismatch")); }
         Ok(spec)
     }
     pub fn write_runtime(&self, snapshot: &RuntimeSnapshot) -> Result<(), ProfileError> {
@@ -415,6 +430,47 @@ pub fn render_runtime_guide_for_profile(config: &MachineConfig, profile: Option<
     }
     out
 }
+/// Merged runtime guide appending external vendor/harness plugins, bindings,
+/// live probe status (or offline unprobed projection), and sanitized warnings.
+pub fn render_runtime_guide_merged(
+    config: &MachineConfig, profile: Option<&str>, report: Option<&curator_wire::RuntimeGuideReport>, warning: Option<&str>,
+) -> String {
+    let mut out = render_runtime_guide_for_profile(config, profile);
+    let plugins = curator_wire::PluginsConfig::from_config_value(config.raw()).unwrap_or_default();
+    let has_rows = !plugins.is_empty()
+        || report.is_some_and(|r| !r.harnesses.is_empty() || !r.vendors.is_empty());
+    if !has_rows && warning.is_none() { return out; }
+    if let Some(w) = warning { out.push_str(&format!("\n> Warning: {}\n", cell(w))); }
+    out.push_str("\n## External plugins\n\n| Kind | ID | Origin | Status | Detail |\n| --- | --- | --- | --- | --- |\n");
+    if let Some(rep) = report {
+        for v in &rep.vendors {
+            out.push_str(&format!("| vendor | {} | {} | {} | {} |\n", cell(&v.id), cell(&v.origin), cell(&v.status), cell(v.error_code.as_deref().or(v.detail.as_deref()).unwrap_or("—"))));
+        }
+        for h in &rep.harnesses {
+            out.push_str(&format!("| harness | {} | {} | {} | {} |\n", cell(&h.id), cell(&h.origin), cell(&h.status), cell(h.error_code.as_deref().or(h.detail.as_deref()).unwrap_or("—"))));
+        }
+        let pm: Vec<_> = rep.models.iter().filter(|m| m.origin == "plugin").collect();
+        if !pm.is_empty() {
+            out.push_str("\n### Plugin models\n\n| Vendor | Model | Harnesses | Effort | Tiers |\n| --- | --- | --- | --- | --- |\n");
+            for m in pm {
+                out.push_str(&format!("| {} | {} | {} | {} | {} |\n", cell(&m.vendor), cell(&m.id), cell(&m.harnesses.join(", ")), cell(m.effort_support.as_deref().unwrap_or("none")), cell(&m.tiers.join(", "))));
+            }
+        }
+        if rep.truncated { out.push_str("\n_(runtime catalog report truncated to 512 KiB budget)_\n"); }
+    } else {
+        for (id, v) in &plugins.vendors { out.push_str(&format!("| vendor | {} | plugin | {} | offline |\n", cell(id.as_str()), if v.is_enabled() { "unprobed" } else { "disabled" })); }
+        for (id, h) in &plugins.harnesses { out.push_str(&format!("| harness | {} | plugin | {} | offline |\n", cell(id.as_str()), if h.is_enabled() { "unprobed" } else { "disabled" })); }
+    }
+    if !plugins.bindings.is_empty() {
+        out.push_str("\n### Plugin bindings\n\n| Harness | Default vendor | Model overrides |\n| --- | --- | --- |\n");
+        for (h, b) in &plugins.bindings {
+            let dv = b.default_vendor.as_ref().map_or("—", |v| v.as_str());
+            let mv = if b.model_vendors.is_empty() { "—".to_owned() } else { b.model_vendors.iter().map(|(m, v)| format!("{m}->{v}")).collect::<Vec<_>>().join(", ") };
+            out.push_str(&format!("| {} | {} | {} |\n", cell(h.canonical()), cell(dv), cell(&mv)));
+        }
+    }
+    out
+}
 /// Explicit caller overrides remain wire data. Runtime providers compile them;
 /// session hosts consume the result through their own declared provider role.
 /// Providers own extensions.claude_auth policy, credential provisioning and
@@ -444,6 +500,10 @@ pub fn build_launch_compile_request(
         env: None,
         tool_release: None,
         banner_mode: None,
+        curator_home: None,
+        expected_plugins_sha256: None,
+        effective_permissions: None,
+        auth_env_present: None,
     }
 }
 pub fn render_drift_report(report: &DriftReport) -> String {

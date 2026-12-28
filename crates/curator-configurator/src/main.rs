@@ -185,6 +185,7 @@ fn adapt(args: &[String], flags: &mut Flags) -> Result<(Query, bool), ShellError
     let (op, positional, allowed) = match (cmd.as_str(), action) {
         ("preset", _) => return curator_shell::preset_query(action, tail, &mut flags.options, &mut flags.seen),
         ("service", _) => return curator_shell::service_query(action, tail, &mut flags.options, &mut flags.seen),
+        ("plugin", _) => return curator_shell::plugin_query(tail, &mut flags.options, &mut flags.seen),
         ("guide" | "help" | "--help" | "-h", _) | ("runtime", "guide") => ("guide", "", "topic"),
         ("schema", _) => ("schema", "", ""),
         ("status" | "validate", _) => ("status", "", ""),
@@ -233,6 +234,10 @@ fn run() -> anyhow::Result<()> {
     }
     if curator_shell::is_service_help(&args) {
         writeln!(io::stdout().lock(), "{}", curator_shell::SERVICE_HELP)?;
+        return Ok(());
+    }
+    if curator_shell::is_plugin_help(&args) {
+        writeln!(io::stdout().lock(), "{}", curator_shell::PLUGIN_HELP)?;
         return Ok(());
     }
     let api = AgentApi::new(ConfigStore::new(paths));

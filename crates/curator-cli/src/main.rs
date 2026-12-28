@@ -13,20 +13,22 @@ use curator_shell::{
     fs_safe::{Observation, atomic_write_file, read_state_observation, restore_file_if_absent},
     gitops::RANGE_PREFIX,
     homes::{CATALOG, HomeMaterializeReport, WorkspaceTrustReport, canonicalize_trusted_workspace, check_workspace_trust_plan, harness_env_spec, harness_launch_env, inspect_managed_homes, pre_trust_workspace_with_policy, seat_antigravity_home, sync_antigravity_seat_home},
-    launch::{SeatStore, build_launch_compile_request, render_drift_report, render_runtime_guide},
+    launch::{SeatStore, build_launch_compile_request, render_drift_report, render_runtime_guide, render_runtime_guide_merged},
     mcp_native::McpBatchReport,
     profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source_effective, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity, validate_codex_vendor_skills_dir},
     providers::ProviderRunner,
     services::{LifecycleLock, authenticate_service_registry},
 };
 use curator_wire::{
-    PresetName, WireError,
+    CredentialBinding, HarnessRef, PluginId, PluginsConfig, PresetName,
+    RuntimeGuideRequest, WireError,
     agentquery::OutputFormat,
     context::{FileSelection, QuickValidateExit, SkillFile, SkillFilter, quick_validate},
     ident::{AttachmentSlot, HarnessExt, ProfileId, RepoRelPath, SeatName, ServiceName, provider_role},
     json_ccj,
     knob::{KnobAddress, parse_knob_string},
-    providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, is_s4_forbidden_env_name, parse_provider_system, safe_launch_env},
+    plugins::{builtin_vendor_default_auth_env, is_admitted_credential_target, is_forbidden_auth_grant_env},
+    providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, RUNTIME_PROVIDER_PROTOCOL, is_s4_forbidden_env_name, parse_provider_system, parse_provider_system_with_plugins, safe_launch_env_ref},
     skill::SkillInstallMode,
 };
 use serde_json::{Value, json};
@@ -530,10 +532,34 @@ impl Cli {
     }
     fn registry(&self, command: &str, action: &str, tail: &[String]) -> Result<Value> {
         if command == "runtime" && action == "guide" {
-            Args::parse(tail, "", "", "")?;
-            return Ok(json!(render_runtime_guide(
-                self.api.store.load_effective()?.effective()
-            )));
+            let args = Args::parse(tail, "", "", "offline")?;
+            let loaded = self.api.store.load_effective()?;
+            let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
+            let explicit_rp = loaded.effective().raw().pointer("/providers/runtime_provider").is_some();
+            if args.has("offline") || (!explicit_rp && plugins.is_empty()) {
+                return Ok(json!(if plugins.is_empty() {
+                    render_runtime_guide(loaded.effective())
+                } else {
+                    render_runtime_guide_merged(loaded.effective(), None, None, None)
+                }));
+            }
+            let runner = self.runner();
+            if runner.resolve_loaded(ProviderRole::RuntimeProvider, None, &loaded).is_err() {
+                return Ok(json!(render_runtime_guide_merged(loaded.effective(), None, None, Some("runtime_provider unavailable"))));
+            }
+            let curator_home = self.api.store.paths.home_dir.join(".curator");
+            let req = RuntimeGuideRequest {
+                protocol: RUNTIME_PROVIDER_PROTOCOL.into(),
+                probe: true,
+                curator_home: curator_home.to_str().map(str::to_owned),
+                expected_plugins_sha256: Some(plugins.canonical_sha256()?),
+                auth_env_present: curator_shell::providers::presence_map(&plugins),
+                aggregate_timeout_ms: Some(15_000),
+            };
+            return Ok(json!(match runner.runtime_guide(&req, &loaded) {
+                Ok(rep) => render_runtime_guide_merged(loaded.effective(), None, Some(&rep), None),
+                Err(e) => render_runtime_guide_merged(loaded.effective(), None, None, Some(e.code())),
+            }));
         }
         let runtime = command == "runtime";
         let key = if runtime { "harness" } else { "role" };
@@ -667,7 +693,8 @@ impl Cli {
                 SeatName::parse(seat)?;
                 let dry_run = self.options.dry_run || args.has("dry_run");
                 let (cfg_store, seat_store) = self.seat_stores(args.get("home"))?;
-                let spec = shared(seat_store.read_launch(seat))?;
+                let plugins = PluginsConfig::from_config_value(cfg_store.load_effective()?.effective().raw())?;
+                let spec = shared(seat_store.read_launch_with_plugins(seat, &plugins))?;
                 let Some(decls) = spec.attachments.as_deref().filter(|d| !d.is_empty()) else {
                     return Ok(json!({
                         "protocol": ATTACHMENTS_RESOLVED_PROTOCOL,
@@ -743,13 +770,15 @@ impl Cli {
         self.force_json.set(args.has("json"));
         let preset = args.get("preset").map(PresetName::parse).transpose()?;
         let (cfg, store) = self.seat_stores(args.get("home"))?;
+        let loaded = cfg.load_effective()?;
+        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
         let names = match &preset {
-            Some(name) => ConfigStore::preset_from_loaded(&cfg.load_effective()?, name)?.seats,
+            Some(name) => ConfigStore::preset_from_loaded(&loaded, name)?.seats,
             None => shared(store.list_seat_names())?,
         };
         let (mut seats, mut missing) = (Vec::new(), Vec::new());
         for name in names {
-            match store.read_launch_in_active(&name) {
+            match store.read_launch_in_active_with_plugins(&name, &plugins) {
                 Ok((spec, _)) => seats.push(json!({"seat":spec.seat, "environment":spec.environment,
                     "harness":spec.harness, "mode":spec.mode, "cwd":spec.cwd})),
                 Err(ProfileError::Io(e)) if preset.is_some() && e.kind() == io::ErrorKind::NotFound => missing.push(name),
@@ -790,14 +819,17 @@ impl Cli {
                 ProfileId::parse(p)?;
                 p.to_owned()
             }
-            None => match seat_store.read_launch(seat) {
-                Ok(spec) if spec.environment.is_some() => spec.environment.unwrap_or_default(),
-                Ok(_) => scoped.current(None)?,
-                Err(ProfileError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                    scoped.current(None)?
+            None => {
+                let plugins = PluginsConfig::from_config_value(cfg_store.load_effective()?.effective().raw())?;
+                match seat_store.read_launch_with_plugins(seat, &plugins) {
+                    Ok(spec) if spec.environment.is_some() => spec.environment.unwrap_or_default(),
+                    Ok(_) => scoped.current(None)?,
+                    Err(ProfileError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                        scoped.current(None)?
+                    }
+                    Err(e) => return Err(profile_error(e)),
                 }
-                Err(e) => return Err(profile_error(e)),
-            },
+            }
         };
         let role_resolved = scoped.resolve(&profile, Harness::Antigravity)?;
         let role_home = PathBuf::from(text(&role_resolved, "/home").ok_or(WireError::InvalidKnobValue)?);
@@ -1284,30 +1316,54 @@ impl Cli {
             "profile model reasoning effort workspace seat permissions resume",
             "continue once no_save",
         )?;
-        let harness = Harness::parse(args.required("harness")?)?;
-        self.require_harness(harness)?;
+        let loaded = self.api.store.load_effective()?;
+        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
+        let harness_ref = HarnessRef::parse(args.required("harness")?)?;
+        if let HarnessRef::Plugin(pid) = &harness_ref {
+            let entry = plugins.harnesses.get(pid).ok_or(WireError::UnsupportedHarness)?;
+            if !entry.is_enabled() { return Err(CoreError::ProviderDisabled.into()); }
+        }
+        if let HarnessRef::BuiltIn(harness) = harness_ref {
+            self.require_harness(harness)?;
+        }
         if args.has("continue") && args.has("resume")
             || args.get("effort").zip(args.get("reasoning")).is_some_and(|(a, b)| a != b) {
             return invalid();
         }
-        let profile = self.current(args.get("profile"))?;
-        let mut resolved = self.resolve(&profile, harness)?;
-        // `HW-ENV-010`: the workspace is validated before any provider call (and under `--dry-run`).
-        let workspace = match args.get("workspace") {
-            Some(raw) => Some(self.workspace(harness, &resolved, &cli_workspace_path(raw)?, false, true)?.workspace),
-            None => None,
+        let (mut profile, mut resolved, workspace) = match harness_ref {
+            HarnessRef::BuiltIn(harness) => {
+                let profile = self.current(args.get("profile"))?;
+                let resolved = self.resolve(&profile, harness)?;
+                // `HW-ENV-010`: the workspace is validated before any provider call (and under `--dry-run`).
+                let workspace = match args.get("workspace") {
+                    Some(raw) => Some(self.workspace(harness, &resolved, &cli_workspace_path(raw)?, false, true)?.workspace),
+                    None => None,
+                };
+                (Some(profile), Some(resolved), workspace)
+            }
+            HarnessRef::Plugin(_) => {
+                let explicit = args.get("profile").map(|p| ProfileId::parse(p).map(String::from)).transpose()?;
+                let homes = self.forbidden_homes();
+                let refs: Vec<&Path> = homes.iter().map(PathBuf::as_path).collect();
+                let workspace = match args.get("workspace") {
+                    Some(raw) => Some(shared(canonicalize_trusted_workspace(&cli_workspace_path(raw)?, &refs, None))?),
+                    None => None,
+                };
+                (explicit, None, workspace)
+            }
         };
         let cwd = workspace.as_deref().and_then(Path::to_str);
-        let seat_name = args.get("seat").unwrap_or(harness.canonical());
+        let seat_name = args.get("seat").unwrap_or(harness_ref.canonical());
         SeatName::parse(seat_name)?;
         let saved_seat = if let Some(explicit_seat) = args.get("seat") {
             let store =
                 SeatStore::discover_from(&self.api.store.paths.home_dir).map_err(profile_error)?;
-            if harness == Harness::Antigravity
-                && let Some(role_home) = text(&resolved, "/home").map(PathBuf::from) {
+            if let (HarnessRef::BuiltIn(Harness::Antigravity), Some(res), Some(prof)) =
+                (&harness_ref, resolved.as_mut(), profile.as_deref())
+                && let Some(role_home) = text(res, "/home").map(PathBuf::from) {
                 let seat_dir = shared(store.active_session_dir(explicit_seat))?;
                 let (effective_home, needs_sync) =
-                    shared(seat_antigravity_home(&role_home, &seat_dir, explicit_seat, &profile))?;
+                    shared(seat_antigravity_home(&role_home, &seat_dir, explicit_seat, prof))?;
                 if needs_sync {
                     if !self.options.dry_run {
                         shared(sync_antigravity_seat_home(
@@ -1316,7 +1372,7 @@ impl Cli {
                             &self.api.store.paths.home_dir,
                         ))?;
                     }
-                    if let Some(obj) = resolved.as_object_mut() {
+                    if let Some(obj) = res.as_object_mut() {
                         obj.insert("home".into(), json!(effective_home));
                         if let Some(env_map) = obj.get_mut("env").and_then(Value::as_object_mut) {
                             env_map.insert("ANTIGRAVITY_HOME".into(), json!(effective_home));
@@ -1324,7 +1380,7 @@ impl Cli {
                     }
                 }
             }
-            match store.read_launch(explicit_seat) {
+            match store.read_launch_with_plugins(explicit_seat, &plugins) {
                 Ok(saved) => Some((saved, store)),
                 Err(ProfileError::Io(e)) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(profile_error(e)),
@@ -1337,25 +1393,16 @@ impl Cli {
         } else {
             args.get("resume")
         };
-        let mut spec = LaunchSpec::parse(&serde_json::to_vec(
-            &json!({"version":"launch-spec/v1","seat":seat_name,"harness":harness.canonical(),"environment":profile,"model":args.get("model"),"effort":args.get("reasoning").or(args.get("effort")),"cwd":cwd,"permissions":args.get("permissions"),"resume":cli_resume,"backend":"native"}),
-        )?)?;
+        let mut spec = LaunchSpec::parse_with_plugins(&serde_json::to_vec(
+            &json!({"version":"launch-spec/v1","seat":seat_name,"harness":harness_ref.canonical(),"environment":profile,"model":args.get("model"),"effort":args.get("reasoning").or(args.get("effort")),"cwd":cwd,"permissions":args.get("permissions"),"resume":cli_resume,"backend":"native"}),
+        )?, &plugins)?;
         if let Some((saved, _)) = &saved_seat {
-            if spec.model.is_none() {
-                spec.model = saved.model.clone();
-            }
-            if spec.effort.is_none() {
-                spec.effort = saved.effort.clone();
-            }
-            if spec.permissions.is_none() {
-                spec.permissions = saved.permissions.clone();
-            }
-            if spec.cwd.is_none() {
-                spec.cwd = saved.cwd.clone();
-            }
-            if spec.resume.is_none() {
-                spec.resume = saved.resume.clone();
-            }
+            if spec.environment.is_none() { spec.environment = saved.environment.clone().filter(|s| !s.is_empty()); }
+            if spec.model.is_none() { spec.model = saved.model.clone(); }
+            if spec.effort.is_none() { spec.effort = saved.effort.clone(); }
+            if spec.permissions.is_none() { spec.permissions = saved.permissions.clone(); }
+            if spec.cwd.is_none() { spec.cwd = saved.cwd.clone(); }
+            if spec.resume.is_none() { spec.resume = saved.resume.clone(); }
             spec.workspaces = saved.workspaces.clone();
             spec.supervisor = saved.supervisor.clone();
             spec.tags = saved.tags.clone();
@@ -1368,28 +1415,52 @@ impl Cli {
             } else if saved.backend.is_some() {
                 spec.backend = saved.backend.clone();
             }
-            spec.validate()?;
+            spec.validate_with_plugins(&plugins)?;
+        }
+        if matches!(harness_ref, HarnessRef::Plugin(_)) && profile.is_none() {
+            profile = spec.environment.clone().filter(|s| !s.is_empty()).or(self.selected_from(None, &loaded)?);
+            if spec.environment.is_none() { spec.environment = profile.clone(); }
+        }
+        if matches!(harness_ref, HarnessRef::Plugin(_))
+            && (spec.mode.as_deref() == Some("headless") || spec.backend.as_deref() == Some("acp")) {
+            return Err(WireError::UnsupportedHarness.into());
         }
         if spec.effort.as_deref() == Some("none") { spec.effort = None; }
-        let loaded = self.api.store.load_effective()?;
+        // Single ownership of saved extra_args (P1-9): strip duplicate prefix forwarded by host.
+        let mut native_args = args.native.clone();
+        if let Some(saved_extra) = spec.extra_args.as_deref().filter(|s| !s.is_empty())
+            && native_args.starts_with(saved_extra) {
+            native_args.drain(..saved_extra.len());
+        }
         let mut request = build_launch_compile_request(
             spec.clone(),
             None,
-            Some(harness.canonical().into()),
-            resolved.get("home").and_then(Value::as_str).map(str::to_owned),
+            Some(harness_ref.canonical().into()),
+            resolved.as_ref().and_then(|r| r.get("home").and_then(Value::as_str)).map(str::to_owned),
             cwd.map(str::to_owned),
         );
-        // `HW-ATT-005`: merge baseline safe host lookup env (PATH, HOME, etc., never passable
-        // secrets or reserved policy vars) beneath managed-home env so external runtime providers
-        // locate harness binaries while managed-home selectors win.
-        request.env = Some(compile_request_env(&self.api.store.paths.home_dir, &resolved)?);
-        request.native_args = Some(args.native.clone());
+        // `HW-ATT-005`: merge baseline safe host lookup env beneath managed-home env.
+        request.env = Some(match &resolved {
+            Some(res) => compile_request_env(&self.api.store.paths.home_dir, res)?,
+            None => compile_request_env(&self.api.store.paths.home_dir, &json!({}))?,
+        });
+        request.native_args = Some(native_args);
         request.r#continue = Some(args.has("continue"));
-        let result = self.runner().runtime_launch_compile(&request)?;
-        if parse_provider_system(&result.system)? != harness {
+        let result = self.runner().runtime_launch_compile_with_plugins(&request, &plugins, &loaded)?;
+        if parse_provider_system_with_plugins(&result.system, &plugins)? != harness_ref {
             return Err(WireError::ProviderInvalidResponse.into());
         }
-        let binary = validated_executable(&result.binary)?;
+        let binary = match &harness_ref {
+            HarnessRef::BuiltIn(_) => validated_executable(&result.binary)?,
+            HarnessRef::Plugin(_) => validated_external_launch_executable(&result.binary)?,
+        };
+        // Revalidate every credential binding independently on the launcher side (P0-2).
+        let bound_creds = revalidate_credential_bindings(
+            result.credential_bindings.as_deref().unwrap_or_default(),
+            &plugins,
+            &harness_ref,
+            !self.options.dry_run,
+        )?;
         // `HW-ATT-003`/`HW-ATT-004`: probe declared attachments when launching a saved seat.
         let attachment_run = if let (Some(explicit_seat), Some((saved, store))) =
             (args.get("seat"), &saved_seat) {
@@ -1399,7 +1470,7 @@ impl Cli {
                     let ctx = AttachmentContext {
                         op: if self.options.dry_run { "check" } else { "prepare" },
                         seat: explicit_seat,
-                        profile: &profile,
+                        profile: profile.as_deref().unwrap_or(""),
                         workspace: cwd.or(saved.cwd.as_deref()).unwrap_or(""),
                         session_dir: &session_dir,
                     };
@@ -1422,20 +1493,31 @@ impl Cli {
         };
         let mut command = Command::new(binary);
         command.args(result.argv.as_deref().unwrap_or_default()).env_clear();
+        // Layer 1: Trusted host baseline
         for (key, value) in baseline_host_env(loaded.effective().raw()) {
             command.env(key, value);
         }
+        // Layer 2a: Planner-owned & plugin env_unset applied AFTER baseline (P1-10)
+        for key in result.env_unset.iter().flatten() {
+            command.env_remove(key);
+        }
+        // Layer 2b: Validated non-secret provider/plugin overlay
         for (key, value) in result.env_overlay.iter().flatten() {
             if key != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
-                provider_env(&mut command, key, value, harness)?;
+                provider_env_ref(&mut command, key, value, &harness_ref)?;
             }
         }
         for binding in result.env.iter().flatten() {
             let (key, value) = binding.split_once('=').ok_or(WireError::ProviderInvalidResponse)?;
             if key != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
-                provider_env(&mut command, key, value, harness)?;
+                provider_env_ref(&mut command, key, value, &harness_ref)?;
             }
         }
+        // Layer 3: Operator-authorized credential bindings (exec-only, never in dry-run/logs)
+        for (target, secret_val) in bound_creds {
+            command.env(target, secret_val);
+        }
+        // Layer 4: Attachments + managed-home authoritative env (ALWAYS wins)
         if let Some((run, session_dir)) = &attachment_run {
             for (key, value) in &run.env {
                 command.env(key, value);
@@ -1444,12 +1526,12 @@ impl Cli {
             let log_path = run.startup_log.clone().unwrap_or_else(|| session_dir.join("startup.log"));
             command.env("CURATOR_STARTUP_LOG", log_path);
         }
-        // `HW-ATT-005`: ensure Antigravity file-token override is strictly derived from effective
-        // policy in `resolved.env` and never leaks from ambient or provider env.
         command.env_remove("AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
-        for (key, value) in resolved.get("env").and_then(Value::as_object)
-            .ok_or(WireError::ProviderInvalidResponse)? {
-            command.env(key, value.as_str().ok_or(WireError::ProviderInvalidResponse)?);
+        if let Some(res) = &resolved {
+            for (key, value) in res.get("env").and_then(Value::as_object)
+                .ok_or(WireError::ProviderInvalidResponse)? {
+                command.env(key, value.as_str().ok_or(WireError::ProviderInvalidResponse)?);
+            }
         }
         if self.options.dry_run {
             let mut value = serde_json::to_value(result)?;
@@ -1460,11 +1542,13 @@ impl Cli {
             return Ok(value);
         }
         if let Some(workspace) = &workspace {
-            self.workspace(harness, &resolved, workspace, true, true)?;
+            if let (HarnessRef::BuiltIn(harness), Some(res)) = (&harness_ref, &resolved) {
+                self.workspace(*harness, res, workspace, true, true)?;
+            }
             command.current_dir(workspace);
         }
         if args.has("seat") && !args.has("once") && !args.has("no_save") {
-            SeatStore::new(self.manager().home.join("host")).write_launch(&spec).map_err(profile_error)?;
+            SeatStore::new(self.manager().home.join("host")).write_launch_with_plugins(&spec, &plugins).map_err(profile_error)?;
         }
         let status = command.status()?;
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
@@ -1500,6 +1584,7 @@ impl Cli {
             return invalid_detail("'--attach' cannot be combined with --dry-run");
         }
         let loaded = self.api.store.load_effective()?;
+        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
         let entry = preset.as_ref().map(|n| ConfigStore::preset_from_loaded(&loaded, n)).transpose()?;
         let store = shared(SeatStore::discover_from(&self.api.store.paths.home_dir))?;
         if !dry_run && store.active_home() != store.sanctuary_home {
@@ -1507,13 +1592,13 @@ impl Cli {
                 .with_detail("legacy session root is read-only; migrate sessions to ~/.curator/host before running up"));
         }
         let (mut specs, hashes): (Vec<LaunchSpec>, Vec<String>) = if let Some(entry) = entry {
-            entry.seats.iter().map(|name| shared(store.read_launch_in_active(name)))
+            entry.seats.iter().map(|name| shared(store.read_launch_in_active_with_plugins(name, &plugins)))
                 .collect::<Result<Vec<_>>>()?.into_iter().unzip()
         } else if all {
-            shared(store.list_seat_names())?.iter().map(|seat| shared(store.read_launch_in_active(seat)))
+            shared(store.list_seat_names())?.iter().map(|seat| shared(store.read_launch_in_active_with_plugins(seat, &plugins)))
                 .collect::<Result<Vec<_>>>()?.into_iter().unzip()
         } else {
-            let (spec, sha) = shared(store.read_launch_in_active(args.required("seat")?))?;
+            let (spec, sha) = shared(store.read_launch_in_active_with_plugins(args.required("seat")?, &plugins))?;
             (vec![spec], vec![sha])
         };
         // `HW-ENV-010`: every saved seat cwd is validated, and every trust merge checked, before
@@ -1530,30 +1615,47 @@ impl Cli {
                 .with_detail("service-bound up requires canonical ~/.curator/config.json"));
         }
         for spec in &mut specs {
-            let harness = Harness::parse(&spec.harness)?;
-            harness_effect_allowed(enabled, harness)?;
             if fresh { spec.resume = Some("new".into()); }
-            if preset.is_none() && !has_services && spec.cwd.is_none() { continue; }
-            let profile = match spec.environment.as_deref().filter(|s| !s.is_empty()) {
-                None if (preset.is_some() || has_services) && spec.mode.as_deref() != Some("headless") => {
-                    if current.is_none() { current = self.selected_from(None, &loaded)?; }
-                    if preset.is_some() { Some(current.as_deref().ok_or(CoreError::EvidenceUnavailable)?) } else { current.as_deref() }
+            match HarnessRef::parse(&spec.harness)? {
+                HarnessRef::BuiltIn(harness) => {
+                    harness_effect_allowed(enabled, harness)?;
+                    if preset.is_none() && !has_services && spec.cwd.is_none() { continue; }
+                    let profile = match spec.environment.as_deref().filter(|s| !s.is_empty()) {
+                        None if (preset.is_some() || has_services) && spec.mode.as_deref() != Some("headless") => {
+                            if current.is_none() { current = self.selected_from(None, &loaded)?; }
+                            if preset.is_some() { Some(current.as_deref().ok_or(CoreError::EvidenceUnavailable)?) } else { current.as_deref() }
+                        }
+                        other => other,
+                    };
+                    let resolved = profile.map(|p| self.resolve_with_loaded(p, harness, &loaded)).transpose()?;
+                    let Some(cwd) = spec.cwd.as_deref() else { continue };
+                    let checked = match resolved {
+                        Some(resolved) => self.workspace(harness, &resolved, Path::new(cwd), false, false)
+                            .map(|report| (report.workspace, Some(resolved))),
+                        None => shared(canonicalize_trusted_workspace(Path::new(cwd), &homes, None)).map(|canonical| (canonical, None)),
+                    };
+                    let (canonical, resolved) = checked.map_err(|e| {
+                        let detail = format!("seat {}: {}", sanitize_token(&spec.seat), e.detail().unwrap_or(e.code()));
+                        e.with_detail(detail)
+                    })?;
+                    spec.cwd = Some(canonical.to_string_lossy().into_owned());
+                    trusted.extend(resolved.map(|resolved| (harness, resolved, canonical)));
                 }
-                other => other,
-            };
-            let resolved = profile.map(|p| self.resolve_with_loaded(p, harness, &loaded)).transpose()?;
-            let Some(cwd) = spec.cwd.as_deref() else { continue };
-            let checked = match resolved {
-                Some(resolved) => self.workspace(harness, &resolved, Path::new(cwd), false, false)
-                    .map(|report| (report.workspace, Some(resolved))),
-                None => shared(canonicalize_trusted_workspace(Path::new(cwd), &homes, None)).map(|canonical| (canonical, None)),
-            };
-            let (canonical, resolved) = checked.map_err(|e| {
-                let detail = format!("seat {}: {}", sanitize_token(&spec.seat), e.detail().unwrap_or(e.code()));
-                e.with_detail(detail)
-            })?;
-            spec.cwd = Some(canonical.to_string_lossy().into_owned());
-            trusted.extend(resolved.map(|resolved| (harness, resolved, canonical)));
+                HarnessRef::Plugin(pid) => {
+                    let h_entry = plugins.harnesses.get(&pid).ok_or(WireError::UnsupportedHarness)?;
+                    if !h_entry.is_enabled() { return Err(CoreError::ProviderDisabled.into()); }
+                    if spec.mode.as_deref() == Some("headless") || spec.backend.as_deref() == Some("acp") {
+                        return Err(WireError::UnsupportedHarness.into());
+                    }
+                    if let Some(cwd) = spec.cwd.as_deref() {
+                        let canonical = shared(canonicalize_trusted_workspace(Path::new(cwd), &homes, None)).map_err(|e| {
+                            let detail = format!("seat {}: {}", sanitize_token(&spec.seat), e.detail().unwrap_or(e.code()));
+                            e.with_detail(detail)
+                        })?;
+                        spec.cwd = Some(canonical.to_string_lossy().into_owned());
+                    }
+                }
+            }
         }
         // Plan & validate services BEFORE attachment checks/startup.log effects (`HW-SVC-005`).
         let svc_plan = services::plan_up_services(&self.api.store, &loaded, &specs)?;
@@ -1856,14 +1958,15 @@ impl Cli {
         let dry_run = self.options.dry_run || args.has("dry_run");
         if args.has("json") { self.force_json.set(true); }
         let loaded = self.api.store.load_effective()?;
+        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
         let store = shared(SeatStore::discover_from(&self.api.store.paths.home_dir))?;
         if !dry_run && store.active_home() != store.sanctuary_home { return Err(ShellError::from(CoreError::PolicyPathUntrusted).with_detail("legacy session root is read-only; migrate sessions to ~/.curator/host before running down")); }
         let (specs, hashes): (Vec<LaunchSpec>, Vec<String>) = if let Some(ref name) = preset {
-            ConfigStore::preset_from_loaded(&loaded, name)?.seats.iter().map(|s| shared(store.read_launch_in_active(s))).collect::<Result<Vec<_>>>()?.into_iter().unzip()
+            ConfigStore::preset_from_loaded(&loaded, name)?.seats.iter().map(|s| shared(store.read_launch_in_active_with_plugins(s, &plugins))).collect::<Result<Vec<_>>>()?.into_iter().unzip()
         } else if args.has("all") {
-            shared(store.list_seat_names())?.iter().map(|s| shared(store.read_launch_in_active(s))).collect::<Result<Vec<_>>>()?.into_iter().unzip()
+            shared(store.list_seat_names())?.iter().map(|s| shared(store.read_launch_in_active_with_plugins(s, &plugins))).collect::<Result<Vec<_>>>()?.into_iter().unzip()
         } else {
-            let (spec, sha) = shared(store.read_launch_in_active(SeatName::parse(args.required("seat")?)?.as_str()))?;
+            let (spec, sha) = shared(store.read_launch_in_active_with_plugins(SeatName::parse(args.required("seat")?)?.as_str(), &plugins))?;
             (vec![spec], vec![sha])
         };
         let runner = self.runner();
@@ -2049,6 +2152,7 @@ impl Cli {
                             "environment": profile,
                             "backend": "native"
                         }))?)?;
+                        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
                         let mut req = build_launch_compile_request(
                             spec,
                             None,
@@ -2057,7 +2161,7 @@ impl Cli {
                             None,
                         );
                         req.env = Some(compile_request_env(&self.api.store.paths.home_dir, &resolved)?);
-                        let compiled = self.runner().runtime_launch_compile(&req)?;
+                        let compiled = self.runner().runtime_launch_compile_with_plugins(&req, &plugins, &loaded)?;
                         if parse_provider_system(&compiled.system)? != harness {
                             return Err(WireError::ProviderInvalidResponse.into());
                         }
@@ -2167,6 +2271,7 @@ impl Cli {
             "runtime" | "provider" => self.registry(command, action, rest),
             "attachment" => self.attachment(action, rest),
             "service" => self.service_cmd(action, rest),
+            "plugin" => self.run_shared_query(|o, s| curator_shell::plugin_query(tail, o, s), false),
             "preset" => self.run_shared_query(|o, s| curator_shell::preset_query(action, rest, o, s), true),
             "seat" => self.seat(action, rest),
             "profile" => self.profile(action, rest),
@@ -2653,12 +2758,44 @@ fn compile_request_env(home: &Path, resolved: &Value) -> Result<Vec<String>> {
     merged.insert("HOME".into(), home.to_str().ok_or(WireError::ConfigUnavailable)?.into());
     Ok(merged.into_iter().map(|(k, v)| format!("{k}={v}")).collect())
 }
-fn provider_env(command: &mut Command, key: &str, value: &str, harness: Harness) -> Result<()> {
-    if !safe_launch_env(key, value, harness) {
-        return Err(WireError::ProviderInvalidResponse.into());
+fn provider_env_ref(command: &mut Command, key: &str, value: &str, harness: &HarnessRef) -> Result<()> {
+    if !safe_launch_env_ref(key, value, harness) { return Err(WireError::ProviderInvalidResponse.into()); }
+    command.env(key, value); Ok(())
+}
+fn validated_external_launch_executable(raw: &str) -> Result<PathBuf> { curator_shell::fs_safe::validate_external_launch_executable(raw) }
+fn revalidate_credential_bindings(bindings: &[CredentialBinding], plugins: &PluginsConfig, harness: &HarnessRef, resolve_values: bool) -> Result<Vec<(String, std::ffi::OsString)>> {
+    let mut out = Vec::with_capacity(bindings.len());
+    for b in bindings {
+        if is_forbidden_auth_grant_env(&b.source_env) || is_forbidden_auth_grant_env(&b.target_env) { return Err(CoreError::PolicyPathUntrusted.into()); }
+        match (b.vendor_origin.as_str(), harness) {
+            ("plugin", HarnessRef::BuiltIn(h)) => {
+                let vid = PluginId::parse(&b.vendor_id).map_err(|_| CoreError::PolicyPathUntrusted)?;
+                let ventry = plugins.vendors.get(&vid).filter(|v| v.is_enabled()).ok_or(CoreError::PolicyPathUntrusted)?;
+                let target_ok = match h { Harness::CodexCli => b.target_env == "OPENAI_API_KEY", Harness::ClaudeCode => matches!(b.target_env.as_str(), "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN"), _ => false };
+                if !ventry.allowed_auth_env.contains(&b.source_env) || !target_ok { return Err(CoreError::PolicyPathUntrusted.into()); }
+            }
+            ("builtin", HarnessRef::Plugin(hid)) => {
+                let hentry = plugins.harnesses.get(hid).filter(|h| h.is_enabled()).ok_or(CoreError::PolicyPathUntrusted)?;
+                let expected = builtin_vendor_default_auth_env(&b.vendor_id).ok_or(CoreError::PolicyPathUntrusted)?;
+                if b.source_env != expected || b.target_env != expected || !hentry.allowed_credential_targets.contains(&b.target_env) { return Err(CoreError::PolicyPathUntrusted.into()); }
+            }
+            ("plugin", HarnessRef::Plugin(hid)) => {
+                let vid = PluginId::parse(&b.vendor_id).map_err(|_| CoreError::PolicyPathUntrusted)?;
+                let ventry = plugins.vendors.get(&vid).filter(|v| v.is_enabled()).ok_or(CoreError::PolicyPathUntrusted)?;
+                let hentry = plugins.harnesses.get(hid).filter(|h| h.is_enabled()).ok_or(CoreError::PolicyPathUntrusted)?;
+                if !ventry.allowed_auth_env.contains(&b.source_env) || !hentry.allowed_credential_targets.contains(&b.target_env) || !is_admitted_credential_target(&b.target_env, &hentry.allowed_credential_targets) {
+                    return Err(CoreError::PolicyPathUntrusted.into());
+                }
+            }
+            _ => return Err(CoreError::PolicyPathUntrusted.into()),
+        }
+        if resolve_values {
+            let val = std::env::var_os(&b.source_env).filter(|v| !v.is_empty()).ok_or_else(|| ShellError::from(CoreError::EvidenceUnavailable).with_detail(format!("missing_auth_env: required credential '{}' is not set", b.source_env)))?;
+            if val.as_encoded_bytes().contains(&0) { return Err(WireError::ProviderInvalidResponse.into()); }
+            out.push((b.target_env.clone(), val));
+        }
     }
-    command.env(key, value);
-    Ok(())
+    Ok(out)
 }
 fn exists_no_links(path: &Path) -> Result<bool> {
     for ancestor in path.ancestors() {
@@ -2974,6 +3111,10 @@ fn run() -> Result<u8> {
     }
     if let Some(help) = detect_help(&args) {
         output(&mut io::stdout().lock(), help)?;
+        return Ok(0);
+    }
+    if curator_shell::is_plugin_help(&args) {
+        output(&mut io::stdout().lock(), curator_shell::PLUGIN_HELP)?;
         return Ok(0);
     }
     let cli = Cli::parse(args)?;

@@ -1,5 +1,5 @@
 //! Pinned external DTOs; no provider execution or ambient environment access.
-use crate::{Result, WireError, ident::{AttachmentSlot, HarnessExt, SeatName, ServiceName}, json_ccj, skill::{FsScope, SkillCapabilities}};
+use crate::{Result, WireError, ident::{AttachmentSlot, HarnessExt, HarnessRef, SeatName, ServiceName}, json_ccj, plugins::{CredentialBinding, EffectivePermissions, PluginsConfig, StructuredAdapter, is_protected_unset_env}, skill::{FsScope, SkillCapabilities}};
 use curator_core::types::{Harness, SkillRuntimeMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -165,6 +165,14 @@ pub struct LaunchCompileRequest {
     pub tool_release: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curator_home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_plugins_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_permissions: Option<EffectivePermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_env_present: Option<BTreeMap<String, bool>>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,6 +187,8 @@ pub struct LaunchCompileResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_overlay: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_unset: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_release: Option<String>,
@@ -186,6 +196,10 @@ pub struct LaunchCompileResult {
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_bindings: Option<Vec<CredentialBinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_adapter: Option<StructuredAdapter>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -290,23 +304,29 @@ pub const FORBIDDEN_MCP_ENV_PREFIXES: [&str; 13] = [
     "LD_", "DYLD_", "PYTHON", "NODE_", "PERL5", "BASH_FUNC_", "HALIGWARD_", "ARCHON_", "CURATOR_",
     "AWS_", "GIT_", "PIP_", "UV_",
 ];
+pub const GOOGLE_GENAI_CREDENTIAL_ENV: &str = "GEMINI_API_KEY";
+pub fn is_pkg_config_env(upper: &str) -> bool { upper.starts_with("NPM_CONFIG") }
 pub fn is_s4_forbidden_env_name(name: &str) -> bool {
     let u = name.to_ascii_uppercase();
     !valid_env_key(name) || FORBIDDEN_MCP_ENV_NAMES.contains(&u.as_str())
         || FORBIDDEN_MCP_ENV_PREFIXES.iter().any(|p| u.starts_with(p))
-        || u.starts_with("NPM_CONFIG") || u.ends_with("_PROXY")
+        || is_pkg_config_env(&u) || u.ends_with("_PROXY")
 }
 const SAFE_LAUNCH_LOOKUP: [&str; 10] = [
     "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TERM", "TERM_PROGRAM", "COLORTERM", "LANG", "LC_ALL",
 ];
 pub fn safe_launch_env(key: &str, value: &str, harness: Harness) -> bool {
+    safe_launch_env_ref(key, value, &HarnessRef::BuiltIn(harness))
+}
+pub fn safe_launch_env_ref(key: &str, value: &str, harness: &HarnessRef) -> bool {
     if !valid_env_key(key) || value.contains('\0') { return false; }
     let own = match harness {
-        Harness::Antigravity => matches!(key, "ANTIGRAVITY_HOME" | "ANTIGRAVITY_APP_DATA_DIR" | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" | "AGY_CLI_DISABLE_AUTO_UPDATE"),
-        Harness::ClaudeCode => key == "CLAUDE_CONFIG_DIR",
-        Harness::CodexCli => key == "CODEX_HOME",
-        Harness::KimiCode => key == "KIMI_CODE_HOME",
-        Harness::Pi => key == "PI_CODING_AGENT_DIR",
+        HarnessRef::BuiltIn(Harness::Antigravity) => matches!(key, "ANTIGRAVITY_HOME" | "ANTIGRAVITY_APP_DATA_DIR" | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" | "AGY_CLI_DISABLE_AUTO_UPDATE"),
+        HarnessRef::BuiltIn(Harness::ClaudeCode) => key == "CLAUDE_CONFIG_DIR",
+        HarnessRef::BuiltIn(Harness::CodexCli) => key == "CODEX_HOME",
+        HarnessRef::BuiltIn(Harness::KimiCode) => key == "KIMI_CODE_HOME",
+        HarnessRef::BuiltIn(Harness::Pi) => key == "PI_CODING_AGENT_DIR",
+        HarnessRef::Plugin(_) => false,
     };
     SAFE_LAUNCH_LOOKUP.contains(&key) || own || !is_s4_forbidden_env_name(key)
 }
@@ -578,11 +598,18 @@ impl LaunchSpec {
         value.validate()?;
         Ok(value)
     }
-    pub fn validate(&self) -> Result<()> {
-        if self.version != "launch-spec/v1" {
-            return Err(WireError::UnsupportedSchemaVersion);
+    pub fn parse_with_plugins(bytes: &[u8], plugins: &PluginsConfig) -> Result<Self> {
+        let value: Self = json_ccj::decode(bytes)?; value.validate_with_plugins(plugins)?; Ok(value)
+    }
+    pub fn validate(&self) -> Result<()> { self.validate_harness_and_body(None) }
+    pub fn validate_with_plugins(&self, plugins: &PluginsConfig) -> Result<()> { self.validate_harness_and_body(Some(plugins)) }
+    fn validate_harness_and_body(&self, plugins: Option<&PluginsConfig>) -> Result<()> {
+        if self.version != "launch-spec/v1" { return Err(WireError::UnsupportedSchemaVersion); }
+        match plugins {
+            None => { Harness::parse(&self.harness)?; }
+            Some(p) if Harness::parse(&self.harness).is_err() && !p.has_harness_plugin(&self.harness) => return Err(WireError::UnsupportedHarness),
+            Some(_) => {}
         }
-        Harness::parse(&self.harness)?;
         SeatName::parse(&self.seat)?;
         self.supervisor.as_deref().map(SeatName::parse).transpose()?;
         if self.permissions.as_deref().is_some_and(|s| !["", "native", "yolo"].contains(&s))
@@ -638,21 +665,30 @@ impl RuntimeSnapshot {
 pub fn parse_provider_system(s: &str) -> Result<Harness> {
     if s == "claude-code" { Ok(Harness::ClaudeCode) } else { Harness::parse(s) }
 }
+pub fn parse_provider_system_with_plugins(s: &str, plugins: &PluginsConfig) -> Result<HarnessRef> {
+    if let Ok(h) = parse_provider_system(s) { return Ok(HarnessRef::BuiltIn(h)); }
+    let pid = crate::ident::PluginId::parse(s).map_err(|_| WireError::UnsupportedHarness)?;
+    if plugins.harnesses.contains_key(&pid) { Ok(HarnessRef::Plugin(pid)) } else { Err(WireError::UnsupportedHarness) }
+}
 impl LaunchCompileResult {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
+    pub fn parse(bytes: &[u8]) -> Result<Self> { Self::parse_inner(bytes, None) }
+    pub fn parse_with_plugins(bytes: &[u8], plugins: &PluginsConfig) -> Result<Self> { Self::parse_inner(bytes, Some(plugins)) }
+    fn parse_inner(bytes: &[u8], plugins: Option<&PluginsConfig>) -> Result<Self> {
         let value: Self = json_ccj::decode(bytes)?;
-        if value.protocol != RUNTIME_PROVIDER_PROTOCOL || value.binary.is_empty() {
-            return Err(WireError::ProviderInvalidResponse);
-        }
-        let harness = parse_provider_system(&value.system)?;
+        if value.protocol != RUNTIME_PROVIDER_PROTOCOL || value.binary.is_empty() { return Err(WireError::ProviderInvalidResponse); }
+        let harness = match plugins { Some(p) => parse_provider_system_with_plugins(&value.system, p)?, None => HarnessRef::BuiltIn(parse_provider_system(&value.system)?) };
         if value.binary.contains('\0')
             || value.argv.as_ref().is_some_and(|args| args.iter().any(|a| a.contains('\0')))
             || value.env.as_ref().is_some_and(|env| {
-                env.iter().any(|e| !e.split_once('=').is_some_and(|(k, v)| safe_launch_env(k, v, harness)))
+                env.iter().any(|e| !e.split_once('=').is_some_and(|(k, v)| safe_launch_env_ref(k, v, &harness)))
             })
-            || value.env_overlay.as_ref().is_some_and(|env| env.iter().any(|(k, v)| !safe_launch_env(k, v, harness)))
+            || value.env_overlay.as_ref().is_some_and(|env| env.iter().any(|(k, v)| !safe_launch_env_ref(k, v, &harness)))
+            || value.env_unset.as_ref().is_some_and(|u| u.len() > 64 || u.iter().any(|k| is_protected_unset_env(k)))
             || value.home.as_ref()
-                .is_some_and(|home| !std::path::Path::new(home).is_absolute() || home.contains('\0')) {
+                .is_some_and(|home| !std::path::Path::new(home).is_absolute() || home.contains('\0'))
+            || value.credential_bindings.as_ref().is_some_and(|b| b.len() > 16 || b.iter().any(|c| !valid_env_key(&c.source_env) || !valid_env_key(&c.target_env) || !matches!(c.vendor_origin.as_str(), "builtin" | "plugin")))
+            || value.structured_adapter.as_ref().is_some_and(|sa| sa.protocol != "acp/v1" || sa.argv.is_empty() || sa.argv.len() > 32)
+        {
             return Err(WireError::ProviderInvalidResponse);
         }
         Ok(value)

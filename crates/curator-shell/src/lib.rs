@@ -19,5 +19,5 @@ pub mod repo_validate;
 pub mod services;
 pub mod skill_runtime;
 
-pub use error::{Result, ShellError};
-pub use agentapi::{SERVICE_HELP, is_service_help, preset_query, service_query};
+pub use error::{ErrorMeta, Result, ShellError};
+pub use agentapi::{PLUGIN_HELP, SERVICE_HELP, is_plugin_help, is_service_help, plugin_query, preset_query, service_query};

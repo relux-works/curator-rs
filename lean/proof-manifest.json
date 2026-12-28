@@ -15,7 +15,8 @@
     "FSPEC-001": "rev_xoy3uuxu7gato45gcpzcd74k2y",
     "SPEC-027": "rev_a4i3l5db5zuo6qgggeenzedoui",
     "SPEC-028": "rev_cbzj3lmivrjytrynonfsdprmcy",
-    "SPEC-030": "rev_jdfkwfpzir62dquzluxrw5wavi"
+    "SPEC-030": "rev_jdfkwfpzir62dquzluxrw5wavi",
+    "SPEC-031": "rev_kn2wvvg63cwdpabxiel6wghckm"
   },
   "fspecs": [
     "FSPEC-001"
@@ -1044,6 +1045,94 @@
       "target_kind": "test",
       "target_name": "conf021",
       "test_symbol": "hw_svc_007_amended_gate4_ceilings"
+    },
+    {
+      "rule_id": "HW-PLUG-001",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "io",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_001_closed_schema_and_plugin_id_grammar"
+    },
+    {
+      "rule_id": "HW-PLUG-002",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "io",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_002_nested_locks_atomic_merge_and_canonical_preimage"
+    },
+    {
+      "rule_id": "HW-PLUG-003",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "io",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_003_explicit_ui_preservation_and_closed_root"
+    },
+    {
+      "rule_id": "HW-PLUG-004",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_004_dsl_ops_confirmations_and_error_meta"
+    },
+    {
+      "rule_id": "HW-PLUG-005",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_005_launch_spec_compat_and_harness_admission"
+    },
+    {
+      "rule_id": "HW-PLUG-006",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_006_merged_runtime_guide_probing_and_fallback"
+    },
+    {
+      "rule_id": "HW-PLUG-007",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "os",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_007_provider_refusals_four_layer_env_and_credentials"
+    },
+    {
+      "rule_id": "HW-PLUG-008",
+      "spec_key": "SPEC-031",
+      "spec_rev_id": "rev_kn2wvvg63cwdpabxiel6wghckm",
+      "boundary_reason": "io",
+      "conf_key": "CONF-022",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf022",
+      "test_symbol": "hw_plug_008_gate4_ceilings_and_strip_boundary"
     }
   ],
   "gap": []

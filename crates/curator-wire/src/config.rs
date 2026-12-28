@@ -466,7 +466,7 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
     }
     let obj = shape(
         v,
-        "schema_version!:n skills_root:s default_agents:l preferred_locale:s? adapter_mode:s worktree_alias_pattern:s projects:o allowed_sources:l audit:o? security_posture:s audit_registries:a? disable_builtin_registries:b execution:o? build_ssh:o? build_https:o? script_interpreters:o? script_diagnostics_dir:s? environments:o extensions:o runtimes:o providers:o attachments:o services:o seat_services:o presets:o startup_verification:o locked:l",
+        "schema_version!:n skills_root:s default_agents:l preferred_locale:s? adapter_mode:s worktree_alias_pattern:s projects:o allowed_sources:l audit:o? security_posture:s audit_registries:a? disable_builtin_registries:b execution:o? build_ssh:o? build_https:o? script_interpreters:o? script_diagnostics_dir:s? environments:o extensions:o runtimes:o providers:o attachments:o services:o seat_services:o presets:o plugins:o ui:o startup_verification:o locked:l",
     )?;
     let raw_schema = member(v, "schema_version")?
         .as_u64()
@@ -481,6 +481,9 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
         object(member(v, "projects")?)?;
     }
     if !system && obj.contains_key("locked") {
+        return Err(WireError::UnknownField);
+    }
+    if system && obj.contains_key("ui") {
         return Err(WireError::UnknownField);
     }
     for (key, value) in obj {
@@ -538,6 +541,13 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                     PresetName::parse(name)?;
                     PresetEntry::parse(entry.clone())?;
                 }
+            }
+            "plugins" => {
+                if schema < 12 { return Err(WireError::UnsupportedSchemaVersion); }
+                crate::plugins::PluginsConfig::from_config_value(v)?;
+            }
+            "ui" => {
+                crate::plugins::validate_ui_section(value)?;
             }
             "runtimes" | "providers" | "attachments" => {
                 if schema < 5 {
@@ -622,15 +632,30 @@ fn validate_config(v: &Value, system: bool) -> Result<()> {
                 let mut seen = BTreeSet::new();
                 for key in array(value)? {
                     let key = string(key)?;
-                    if !seen.insert(key) {
+                    if !lockable(key) {
                         return Err(WireError::InvalidKnobValue);
                     }
-                    let exists = if let Some((head, tail)) = key.split_once('.') {
+                    let canon = match key.strip_prefix("plugins.bindings.") {
+                        Some(h) => format!("plugins.bindings.{}", crate::ident::HarnessRef::parse(h)?.canonical()),
+                        None => key.to_owned(),
+                    };
+                    if !seen.insert(canon) {
+                        return Err(WireError::InvalidKnobValue);
+                    }
+                    let exists = if let Some(seat) = key.strip_prefix("seat_services.") {
+                        v.get("seat_services").and_then(|x| x.get(seat)).is_some()
+                    } else if let Some(h) = key.strip_prefix("plugins.bindings.") {
+                        let target = crate::ident::HarnessRef::parse(h)?;
+                        v.get("plugins").and_then(|p| p.get("bindings")).and_then(Value::as_object)
+                            .is_some_and(|m| m.keys().any(|k| crate::ident::HarnessRef::parse(k).ok().as_ref() == Some(&target)))
+                    } else if key.starts_with("plugins.") {
+                        key.split('.').try_fold(v, |cur, seg| cur.get(seg)).is_some()
+                    } else if let Some((head, tail)) = key.split_once('.') {
                         v.get(head).and_then(|x| x.get(tail)).is_some()
                     } else {
                         obj.contains_key(key)
                     };
-                    if !exists || !lockable(key) {
+                    if !exists {
                         return Err(WireError::InvalidKnobValue);
                     }
                 }
@@ -646,6 +671,16 @@ fn lockable(key: &str) -> bool {
     }
     if key == "services" || key.strip_prefix("services.").is_some_and(|n| crate::ident::ServiceName::parse(n).is_ok())
         || key == "seat_services" || key.strip_prefix("seat_services.").is_some_and(|n| crate::ident::SeatName::parse(n).is_ok()) {
+        return true;
+    }
+    if key == "plugins"
+        || key == "plugins.vendors"
+        || key.strip_prefix("plugins.vendors.").is_some_and(|id| crate::ident::PluginId::parse(id).is_ok())
+        || key == "plugins.harnesses"
+        || key.strip_prefix("plugins.harnesses.").is_some_and(|id| crate::ident::PluginId::parse(id).is_ok())
+        || key == "plugins.bindings"
+        || key.strip_prefix("plugins.bindings.").is_some_and(|h| crate::ident::HarnessRef::parse(h).is_ok())
+    {
         return true;
     }
     if let Some(role) = key.strip_prefix("providers.") {
