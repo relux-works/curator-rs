@@ -1,6 +1,6 @@
 {
   "conformance_tests": {
-    "discovered_count": 30,
+    "discovered_count": 37,
     "executed": true,
     "executed_tests": [
       {
@@ -213,6 +213,69 @@
       {
         "status": "passed",
         "test": {
+          "full_path": "hw_onboard_001_acp_backend_headless_and_plugin_custody",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_onboard_002_launch_ui_schema_size_limit_and_attach_theme",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_onboard_003_up_acp_dispatch_and_run_compile_normalization",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_onboard_004_seat_and_up_help_routing",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_onboard_005_onboard_positive_idempotency_and_truthful_runner",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_onboard_007_up_never_synthesizes_headless_plan",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
+          "full_path": "hw_onboard_008_gate4_ceilings_and_core_purity",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "status": "passed",
+        "test": {
           "full_path": "config_store::tests::b10_hardened_posture_refuses_system_env_override_before_opening",
           "package": "curator-shell",
           "target_kind": "lib",
@@ -274,8 +337,8 @@
         }
       }
     ],
-    "passed_count": 30,
-    "required_count": 30,
+    "passed_count": 37,
+    "required_count": 37,
     "rule_edges": [
       {
         "kind": "conformance_only",
@@ -606,6 +669,83 @@
           "target_kind": "test",
           "target_name": "conf022"
         }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-001",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_001_acp_backend_headless_and_plugin_custody",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-002",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_002_launch_ui_schema_size_limit_and_attach_theme",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-003",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_003_up_acp_dispatch_and_run_compile_normalization",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-004",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_004_seat_and_up_help_routing",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-005",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_005_onboard_positive_idempotency_and_truthful_runner",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-006",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_007_up_never_synthesizes_headless_plan",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
+      },
+      {
+        "kind": "conformance_only",
+        "rule_id": "HW-ONBOARD-007",
+        "spec_key": "SPEC-032",
+        "test": {
+          "full_path": "hw_onboard_008_gate4_ceilings_and_core_purity",
+          "package": "curator-conformance",
+          "target_kind": "test",
+          "target_name": "conf023"
+        }
       }
     ],
     "skipped_count": 0
@@ -613,11 +753,11 @@
   "conformance_tests_executed": true,
   "controller_sha256": "fac3b1540b4358ec53bf70e05c3ce2c7fdc482a16c185afe51ac7963dcd4d6d7",
   "counts": {
-    "conformance_only": 30,
+    "conformance_only": 37,
     "gap": 0,
     "proven": 63,
-    "rules_total": 93,
-    "specs": 5,
+    "rules_total": 100,
+    "specs": 6,
     "theorems_check_axioms_gated": 52
   },
   "dirty": false,
@@ -631,16 +771,16 @@
   "leaves": {
     "aeneas_lean_sha256": "8456c82b8dda562d6990c1fa9ff0c0dc127433a922f20822bf79bb905317f6bb",
     "check_axioms_sha256": "48551a41ed421a86437c12569cacccb6c9799c35052639aaa06b451af445d630",
-    "inputs_sha256": "64ef502a3400d6a7799523acf6083d1b806ff4564e7dbc326cffb5ed9e9662ce",
-    "manifest_rules_sha256": "3f666615ed83c4523e60a4db86c57d69ccb73a437be080d19a612cff37ede29a",
+    "inputs_sha256": "5d1082db83030ba5e46b5e81f71fd4d8b22158f965084eb9bb1dc2ebf48d0d00",
+    "manifest_rules_sha256": "d7b975e9bd6b335f2cecf58020224608c32a5907fd89cb09fd40801aa806bc9f",
     "proofs_lean_sha256": "cff01e37ad8781fa8e0a6d98865f4c00d80ba534692a8d8dd9e20c3a94710fa9",
     "rust_core_files_sha256": "71a1dc18fd1b9c2b6653aca98eed0bca775121a1ed8ef899eccf73b7a49ec08b",
-    "shell_crates_sha256": "8690a5bc6699c5677939cf7f28d3851985c91beb948cf70e0cf967ae7a907cf0",
-    "spec_revs_sha256": "faf953cca089ce7b90a9082a45c7afb075c9ca5affd8becda494ddf6fba8ec20",
-    "test_crates_sha256": "af21fbb5463d283c0edb0ae4dcefafb58869c42d6a4609b6130cc293c65a14a1"
+    "shell_crates_sha256": "faaf8e07c07e0f8056756fc8edfebac4a82272735700976f442b27803e50e566",
+    "spec_revs_sha256": "a76439f22029d450ee61251032754eaa9300622aa64d4b3a43de53e26c4e8cbc",
+    "test_crates_sha256": "96bbb68bc15e358263d22005a3261011989f17b9291120830cb7ac78c9e9a9ee"
   },
   "project": "curator-rs",
-  "proof_tree_sha256": "b23cf178e59aaec5bd49aac7e0b9a1bea1cf21e826fa3652fb6f9feb1117c425",
+  "proof_tree_sha256": "73ef301bb558413a6753fd97f31555a9bb28a1c3f3ac55571c1f8765cfd12cfa",
   "schema_version": 3,
   "shell_seam_audit": {
     "audited_targets": [
@@ -682,7 +822,7 @@
         "col": 37,
         "core_symbol": "curator_core::homes_txn::harness_bit",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 496,
+        "line": 497,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -692,7 +832,7 @@
         "col": 9,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 502,
+        "line": 503,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -702,7 +842,27 @@
         "col": 32,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 502,
+        "line": 503,
+        "package": "curator-cli",
+        "resolution_kind": "lexical_import",
+        "target_kind": "bin",
+        "target_name": "curator"
+      },
+      {
+        "col": 39,
+        "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
+        "file": "crates/curator-cli/src/main.rs",
+        "line": 861,
+        "package": "curator-cli",
+        "resolution_kind": "lexical_import",
+        "target_kind": "bin",
+        "target_name": "curator"
+      },
+      {
+        "col": 62,
+        "core_symbol": "curator_core::homes_txn::parse_harness_mask",
+        "file": "crates/curator-cli/src/main.rs",
+        "line": 861,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -712,7 +872,7 @@
         "col": 20,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 870,
+        "line": 940,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -722,7 +882,7 @@
         "col": 15,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 871,
+        "line": 941,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -732,7 +892,7 @@
         "col": 24,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 930,
+        "line": 1000,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -742,7 +902,7 @@
         "col": 46,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 935,
+        "line": 1005,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -752,7 +912,7 @@
         "col": 38,
         "core_symbol": "curator_core::policy::evaluate_require_signers",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 981,
+        "line": 1051,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -762,7 +922,7 @@
         "col": 27,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1007,
+        "line": 1077,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -772,7 +932,7 @@
         "col": 9,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1008,
+        "line": 1078,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -782,7 +942,7 @@
         "col": 23,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1610,
+        "line": 1689,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -792,7 +952,7 @@
         "col": 21,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 1621,
+        "line": 1700,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -802,7 +962,7 @@
         "col": 30,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2131,
+        "line": 2227,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -812,7 +972,7 @@
         "col": 25,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2135,
+        "line": 2231,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -822,7 +982,7 @@
         "col": 17,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2958,
+        "line": 3062,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -832,7 +992,7 @@
         "col": 18,
         "core_symbol": "curator_core::homes_txn::parse_harness_mask",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2963,
+        "line": 3067,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -842,7 +1002,7 @@
         "col": 31,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2964,
+        "line": 3068,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -852,7 +1012,7 @@
         "col": 12,
         "core_symbol": "curator_core::homes_txn::harness_effect_allowed",
         "file": "crates/curator-cli/src/main.rs",
-        "line": 2969,
+        "line": 3073,
         "package": "curator-cli",
         "resolution_kind": "lexical_import",
         "target_kind": "bin",
@@ -1942,7 +2102,7 @@
         "col": 9,
         "core_symbol": "curator_core::homes_txn::validate_provider_timeout",
         "file": "crates/curator-wire/src/providers_wire.rs",
-        "line": 583,
+        "line": 618,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -1952,7 +2112,7 @@
         "col": 9,
         "core_symbol": "curator_core::skills::parse_skill_support_mask",
         "file": "crates/curator-wire/src/providers_wire.rs",
-        "line": 824,
+        "line": 867,
         "package": "curator-wire",
         "resolution_kind": "qualified",
         "target_kind": "lib",
@@ -2026,8 +2186,8 @@
     "unresolved_possible_calls": [],
     "waived_unresolved_calls": []
   },
-  "snapshot_sha256": "9078f6ccf6a8e67032d92e1d85835be8e64e5df2ddc9f7a85370e91e0eac5b0d",
-  "source_rev": "fe78e4f2908613096dc74a4e4e6b566a77dba3c4",
+  "snapshot_sha256": "b68cb1e209f486f09f82683f9bdbcb04bdaf6e5c5f28d0cf5a80a5af23803b65",
+  "source_rev": "004b668101d72593d01fe45ecbf5633f91821d20",
   "strict_fspec": true,
   "strict_shell_seam": true,
   "theorem_bindings": [
@@ -2455,6 +2615,18 @@
         "HW-PLUG-006",
         "HW-PLUG-007",
         "HW-PLUG-008"
+      ]
+    },
+    "SPEC-032": {
+      "head_revision_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "rule_ids": [
+        "HW-ONBOARD-001",
+        "HW-ONBOARD-002",
+        "HW-ONBOARD-003",
+        "HW-ONBOARD-004",
+        "HW-ONBOARD-005",
+        "HW-ONBOARD-006",
+        "HW-ONBOARD-007"
       ]
     }
   },
