@@ -12,12 +12,12 @@ use curator_shell::{
     config_store::{ConfigPaths, ConfigStore, EffectiveProfileConfig},
     fs_safe::{Observation, atomic_write_file, read_state_observation, restore_file_if_absent},
     gitops::RANGE_PREFIX,
-    homes::{CATALOG, HomeMaterializeReport, WorkspaceTrustReport, canonicalize_trusted_workspace, check_workspace_trust_plan, harness_env_spec, harness_launch_env, inspect_managed_homes, pre_trust_workspace_with_policy, seat_antigravity_home, sync_antigravity_seat_home},
-    launch::{SeatStore, build_launch_compile_request, render_drift_report, render_runtime_guide, render_runtime_guide_merged},
+    homes::{CATALOG, HomeMaterializeReport, WorkspaceTrustReport, canonicalize_trusted_workspace, check_workspace_trust_plan, harness_env_spec, harness_launch_env, inspect_managed_homes, plan_antigravity_seat_sync, pre_trust_workspace_with_policy, seat_antigravity_home, sync_antigravity_seat_home, sync_antigravity_seat_home_at},
+    launch::{AdmittedSeatDir, HeadlessPlanState, SeatStore, build_launch_compile_request, inspect_headless_plan_at, publish_headless_plan_at, render_drift_report, render_headless_plan, render_runtime_guide, render_runtime_guide_merged},
     mcp_native::McpBatchReport,
     profiles::{FileId, InstallRequest, ManagedEntry, ManagedFileRead, McpAction, PolicyVerifyCache, ProfileError, ProfileManager, SkillExecInput, credential_stores, inspect_managed_entry, isolations, preview_resolve_install_source_effective, read_managed_dir_names, read_managed_file_checked, skill_declaration, source_identity, validate_codex_vendor_skills_dir},
-    providers::ProviderRunner,
-    services::{LifecycleLock, authenticate_service_registry},
+    providers::{ProviderRunner, effective_permissions_policy},
+    services::{LifecycleLock, authenticate_operator_home_paths, authenticate_service_registry, open_trusted_user_dir, validate_external_launch_executable},
 };
 use curator_wire::{
     CredentialBinding, HarnessRef, PluginId, PluginsConfig, PresetName,
@@ -28,7 +28,7 @@ use curator_wire::{
     json_ccj,
     knob::{KnobAddress, parse_knob_string},
     plugins::{builtin_vendor_default_auth_env, is_admitted_credential_target, is_forbidden_auth_grant_env},
-    providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, RUNTIME_PROVIDER_PROTOCOL, is_s4_forbidden_env_name, parse_provider_system, parse_provider_system_with_plugins, safe_launch_env_ref},
+    providers_wire::{ATTACHMENTS_RESOLVED_PROTOCOL, AttachmentStatus, LaunchSpec, RUNTIME_PROVIDER_PROTOCOL, is_s4_forbidden_env_name, parse_provider_system, parse_provider_system_with_plugins, safe_launch_env_ref, valid_ui_preset},
     skill::SkillInstallMode,
 };
 use serde_json::{Value, json};
@@ -60,8 +60,9 @@ Usage: curator [--home DIR] [--config PATH] [--format compact|json] [--dry-run] 
   preset [list|get NAME|set NAME (--seats A,B | --seat A [--seat B...]) [--description TEXT]|unset NAME --confirm] [--dry-run] [--json]\n\
   seat list [--preset NAME] [--home DIR] [--json]\n\
   seat sync-config [--seat NAME | NAME] [--profile ROLE] [--home DIR] [--dry-run] [--json]\n\
+  seat onboard [--seat NAME | NAME] [--home DIR] [--force] [--dry-run] [--json]\n\
   run HARNESS [--profile NAME] [--model M] [--reasoning R] [--workspace DIR] [--seat NAME] [-- ARGS]\n\
-  up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach] [--dry-run] [--json]\n\
+  up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach [--ui-theme PRESET]] [--dry-run] [--json]\n\
   down [SEAT|--all|--preset NAME] [--dry-run] [--json] | doctor [--harness ID] [--strict] [--live] | skill check PATH\n\
   skill exec --skill NAME --command CMD [--profile NAME] [--project-root DIR] [--cwd DIR] [--timeout N] [--max-output N] [--env K=V]... [-- ARGS]\n\
   --version, -V | --help, -h | <command> [subcommand] --help\n\
@@ -142,15 +143,15 @@ Options:\n\
         }
         ("preset", _) => "Usage: curator preset [list|get NAME|set NAME (--seats A,B | --seat A [--seat B...]) [--description TEXT]|unset NAME --confirm] [--dry-run] [--json]\nManage ordered seat presets offline. Setting a preset replaces its entire entry.",
         ("service", _) => curator_shell::SERVICE_HELP,
-        ("seat", None | Some("list")) => "Usage: curator seat list [--preset NAME] [--home DIR] [--json]\nList saved seats or report missing seats in preset order.",
-        ("seat", _) => {
-            "Usage: curator seat sync-config [--seat <SEAT> | <SEAT>] [--profile <ROLE>] [--home DIR] [--dry-run] [--json]\nSync a seat's real, zero-symlink Antigravity config/ from its role profile."
-        }
+        ("seat", Some("list")) => "Usage: curator seat list [--preset NAME] [--home DIR] [--json]\nList saved seats or report missing seats in preset order.",
+        ("seat", Some("sync-config")) => "Usage: curator seat sync-config [--seat <SEAT> | <SEAT>] [--profile <ROLE>] [--home DIR] [--dry-run] [--json]\nSync a seat's real, zero-symlink Antigravity config/ from its role profile.",
+        ("seat", Some("onboard")) => "Usage: curator seat onboard [--seat <SEAT> | <SEAT>] [--home DIR] [--force] [--dry-run] [--json]\nOnboard a saved seat: sync role config (zero-symlink), validate attachments, and materialize missing headless plan.json + 0700 run_lead.sh (never overwrites existing plans unless --force).",
+        ("seat", _) => "Usage: curator seat <list|sync-config|onboard> [OPTIONS]\n  list         List saved seats or report missing seats in preset order.\n  sync-config  Sync a seat's real, zero-symlink Antigravity config/ from its role profile.\n  onboard      Sync role config, validate attachments, and materialize missing headless plan.json + 0700 run_lead.sh.\nRun `curator seat <subcommand> --help` for subcommand details.",
         ("run", _) => {
             "Usage: curator run <HARNESS> [--profile NAME] [--model M] [--reasoning R] [--workspace DIR] [--seat NAME] [-- ARGS]\n--workspace is canonicalized, pre-trusted in the managed harness config and used as the child's cwd."
         }
         ("up", _) => {
-            "Usage: curator up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach] [--dry-run] [--json]\nA preset checks all seats before launching them in order. Use --attach only with a single seat.\nAfter a partial --fresh failure, retry without --fresh to keep running seats."
+            "Usage: curator up [SEAT|--all|--preset NAME] [--fresh] [--restart] [--attach [--ui-theme PRESET]] [--dry-run] [--json]\nA preset checks all seats before launching them in order. Use --attach (and optional --ui-theme) only with a single seat.\nAfter a partial --fresh failure, retry without --fresh to keep running seats."
         }
         ("down", _) => {
             "Usage: curator down <SEAT|--all|--preset NAME> [--dry-run] [--json]\nStop target seat(s) cleanly and report bound host services for explicit 'curator service stop NAME'."
@@ -790,43 +791,30 @@ impl Cli {
             None => json!({"ok":true, "seats":seats}),
         })
     }
+    fn scoped_cli(&self, store: ConfigStore, config_override: Option<PathBuf>) -> Self {
+        Self { api: AgentApi::new(store), config_override, options: self.options, args: Vec::new(),
+            format_explicit: self.format_explicit, raw: Cell::new(false), force_json: Cell::new(false),
+            attached_local: Cell::new(false), policy_cache: RefCell::new(PolicyVerifyCache::default()) }
+    }
     fn seat(&self, action: &str, tail: &[String]) -> Result<Value> {
         if action == "list" { return self.seat_list(tail); }
-        if action != "sync-config" {
-            return invalid();
-        }
+        if action == "onboard" { return self.seat_onboard(tail); }
+        if action != "sync-config" { return invalid(); }
         let args = Args::parse(tail, "seat", "seat profile home", "dry_run json")?;
-        if args.has("json") {
-            self.force_json.set(true);
-        }
+        if args.has("json") { self.force_json.set(true); }
         let seat = args.required("seat")?;
         SeatName::parse(seat)?;
         let dry_run = self.options.dry_run || args.has("dry_run");
         let (cfg_store, seat_store) = self.seat_stores(args.get("home"))?;
-        let scoped = Cli {
-            api: AgentApi::new(cfg_store.clone()),
-            config_override: self.config_override.clone(),
-            options: self.options,
-            args: Vec::new(),
-            format_explicit: self.format_explicit,
-            raw: Cell::new(false),
-            force_json: Cell::new(false),
-            attached_local: Cell::new(false),
-            policy_cache: RefCell::new(PolicyVerifyCache::default()),
-        };
+        let scoped = self.scoped_cli(cfg_store.clone(), self.config_override.clone());
         let profile = match args.get("profile") {
-            Some(p) => {
-                ProfileId::parse(p)?;
-                p.to_owned()
-            }
+            Some(p) => { ProfileId::parse(p)?; p.to_owned() }
             None => {
                 let plugins = PluginsConfig::from_config_value(cfg_store.load_effective()?.effective().raw())?;
                 match seat_store.read_launch_with_plugins(seat, &plugins) {
                     Ok(spec) if spec.environment.is_some() => spec.environment.unwrap_or_default(),
                     Ok(_) => scoped.current(None)?,
-                    Err(ProfileError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                        scoped.current(None)?
-                    }
+                    Err(ProfileError::Io(e)) if e.kind() == io::ErrorKind::NotFound => scoped.current(None)?,
                     Err(e) => return Err(profile_error(e)),
                 }
             }
@@ -834,33 +822,115 @@ impl Cli {
         let role_resolved = scoped.resolve(&profile, Harness::Antigravity)?;
         let role_home = PathBuf::from(text(&role_resolved, "/home").ok_or(WireError::InvalidKnobValue)?);
         let seat_dir = shared(seat_store.seat_session_dir(seat))?;
-        let (seat_home, needs_sync) =
-            shared(seat_antigravity_home(&role_home, &seat_dir, seat, &profile))?;
+        let (seat_home, needs_sync) = shared(seat_antigravity_home(&role_home, &seat_dir, seat, &profile))?;
         if !needs_sync || dry_run {
-            return Ok(json!({
-                "ok": true,
-                "dry_run": dry_run,
-                "seat": seat,
-                "profile": profile,
-                "seat_home": seat_home,
-                "preserved_role_home": !needs_sync,
-                "synced_files": 0,
-                "removed_files": 0,
-                "seeded_dirs": []
-            }));
+            return Ok(json!({"ok":true,"dry_run":dry_run,"seat":seat,"profile":profile,"seat_home":seat_home,"preserved_role_home":!needs_sync,"synced_files":0,"removed_files":0,"seeded_dirs":[]}));
         }
         let report = shared(sync_antigravity_seat_home(&role_home, &seat_home, &cfg_store.paths.home_dir))?;
-        Ok(json!({
-            "ok": true,
-            "dry_run": false,
-            "seat": seat,
-            "profile": profile,
-            "seat_home": report.seat_home,
-            "preserved_role_home": false,
-            "synced_files": report.synced_files,
-            "removed_files": report.removed_files,
-            "seeded_dirs": report.seeded_dirs
-        }))
+        Ok(json!({"ok":true,"dry_run":false,"seat":seat,"profile":profile,"seat_home":report.seat_home,"preserved_role_home":false,"synced_files":report.synced_files,"removed_files":report.removed_files,"seeded_dirs":report.seeded_dirs}))
+    }
+    fn seat_onboard(&self, tail: &[String]) -> Result<Value> {
+        let args = Args::parse(tail, "seat", "seat home", "force dry_run json")?;
+        if args.has("json") { self.force_json.set(true); }
+        let seat = args.required("seat")?;
+        SeatName::parse(seat)?;
+        let (dry_run, force) = (self.options.dry_run || args.has("dry_run"), args.has("force"));
+        if let Some(raw_home) = args.get("home") {
+            let p = Path::new(raw_home);
+            let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir()?.join(p) };
+            open_trusted_user_dir(&abs, 0o022)?.ok_or(CoreError::PolicyPathUntrusted)?;
+        }
+        let (cfg_store, seat_store) = self.seat_stores(args.get("home"))?;
+        let _home_fd = authenticate_operator_home_paths(&cfg_store.paths)?;
+        let canonical_op_home = fs::canonicalize(&cfg_store.paths.home_dir)?;
+        let canonical_cfg = canonical_op_home.join(".curator/config.json");
+        if self.config_override.as_ref().is_some_and(|p| *p != canonical_cfg)
+            || self.api.store.paths.user_override().is_some_and(|p| p != canonical_cfg)
+            || cfg_store.paths.user_override().is_some_and(|p| p != canonical_cfg)
+            || seat_store.active_home() != canonical_op_home.join(".curator/host") {
+            return Err(ShellError::from(CoreError::PolicyPathUntrusted).with_detail("seat onboard requires canonical <home>/.curator/config.json and <home>/.curator/host"));
+        }
+        let loaded = cfg_store.load_effective()?;
+        if loaded.source_path().is_some_and(|p| p != canonical_cfg) { return Err(ShellError::from(CoreError::PolicyPathUntrusted).with_detail("seat onboard requires canonical <home>/.curator/config.json")); }
+        authenticate_service_registry(&cfg_store, &loaded)?;
+        let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
+        let admitted = AdmittedSeatDir::open(&shared(seat_store.active_session_dir(seat))?)?;
+        let (spec, launch_sha) = admitted.read_launch_checked(seat, &plugins)?;
+        let harness_ref = HarnessRef::parse(&spec.harness)?;
+        match harness_ref {
+            HarnessRef::BuiltIn(h) => harness_effect_allowed(parse_harness_mask(Self::mask_from(loaded.effective()))?, h)?,
+            HarnessRef::Plugin(ref pid) => if !plugins.harnesses.get(pid).ok_or(WireError::UnsupportedHarness)?.is_enabled() { return Err(CoreError::ProviderDisabled.into()); },
+        }
+        let scoped = self.scoped_cli(cfg_store.clone(), None);
+        let explicit_prof = spec.environment.as_deref().filter(|s| !s.is_empty());
+        let is_headless = spec.mode.as_deref() == Some("headless");
+        let plan_state = if is_headless { Some(inspect_headless_plan_at(&admitted)?) } else { None };
+        if matches!(plan_state, Some(HeadlessPlanState::RunnerOnlyRegular)) && !force {
+            return Err(ShellError::from(CoreError::EvidenceUnavailable).with_detail("existing run_lead.sh present without plan.json; pass --force to replace"));
+        }
+        let preserved_existing = matches!(plan_state, Some(HeadlessPlanState::PresentRegular)) && !force;
+        let eff_prof = match explicit_prof { Some(p) => Some(p.to_owned()), None if is_headless && !preserved_existing => scoped.selected_from(None, &loaded)?, None => None };
+        let resolved = match (&harness_ref, eff_prof.as_deref()) {
+            (HarnessRef::BuiltIn(h), Some(p)) => Some(scoped.resolve_with_loaded(p, *h, &loaded)?),
+            _ => None,
+        };
+        let agy_sync_plan = if let (HarnessRef::BuiltIn(Harness::Antigravity), Some(p), Some(res)) = (&harness_ref, explicit_prof, &resolved) {
+            let role_home = PathBuf::from(text(res, "/home").ok_or(CoreError::InvalidKnobValue)?);
+            let (seat_home, needs_sync) = shared(seat_antigravity_home(&role_home, &admitted.path, seat, p))?;
+            let preview = if needs_sync { Some(shared(plan_antigravity_seat_sync(&role_home, &seat_home, &canonical_op_home))?) } else { None };
+            Some((p.to_owned(), role_home, seat_home, needs_sync, preview))
+        } else { None };
+        let homes = scoped.forbidden_homes();
+        let home_refs: Vec<&Path> = homes.iter().map(PathBuf::as_path).collect();
+        let canonical_cwd = match (spec.cwd.as_deref(), &harness_ref, &resolved) {
+            (Some(cwd), HarnessRef::BuiltIn(h), Some(res)) => Some(scoped.workspace(*h, res, Path::new(cwd), false, false)?.workspace),
+            (Some(cwd), _, _) => Some(shared(canonicalize_trusted_workspace(Path::new(cwd), &home_refs, None))?),
+            (None, _, _) => None,
+        };
+        let headless_render = if let Some(state) = plan_state && !preserved_existing {
+            let cwd = canonical_cwd.as_deref().ok_or_else(|| ShellError::from(CoreError::InvalidKnobValue).with_detail("headless plan generation requires cwd in launch.json"))?;
+            let prof = eff_prof.as_deref().ok_or_else(|| ShellError::from(CoreError::EvidenceUnavailable).with_detail("headless plan generation requires environment in launch.json or current_profile"))?;
+            let cur_exe = validate_external_launch_executable(std::env::current_exe()?.canonicalize()?.to_str().ok_or(CoreError::PolicyPathUntrusted)?)?;
+            let pol = effective_permissions_policy(&loaded, Some(prof));
+            let eff_yolo = if pol.locked { pol.mode == "yolo" } else { spec.permissions.as_deref().filter(|s| !s.is_empty()).unwrap_or(&pol.mode) == "yolo" };
+            let (r_bytes, p_bytes) = render_headless_plan(&cur_exe, &canonical_op_home, &admitted.path, &spec, prof, cwd, eff_yolo)?;
+            Some((state == HeadlessPlanState::PresentRegular, r_bytes, p_bytes))
+        } else { None };
+        let att_decls = spec.attachments.as_deref().unwrap_or_default();
+        let att_snapshot = if att_decls.is_empty() { None } else {
+            let ctx = AttachmentContext { op: "check", seat, profile: eff_prof.as_deref().unwrap_or(""), workspace: canonical_cwd.as_deref().and_then(Path::to_str).unwrap_or(""), session_dir: &admitted.path };
+            let run = run_seat_attachments_with_loaded(&loaded, &ctx, att_decls, false)?;
+            if let Some((slot, code)) = &run.required_failure { return Err(ShellError::from(CoreError::EvidenceUnavailable).with_detail(format!("seat {}: required attachment '{slot}' unavailable: {code}", sanitize_token(seat)))); }
+            Some(serde_json::to_value(&run.snapshot)?)
+        };
+        let (plan_path, runner_path) = (admitted.path.join("plan.json"), admitted.path.join("run_lead.sh"));
+        let revalidate = || -> Result<()> {
+            admitted.verify_same()?; authenticate_service_registry(&cfg_store, &loaded)?; cfg_store.verify_preimages(&loaded)?; admitted.verify_launch_preimage(&launch_sha)?;
+            if let Some(exp) = plan_state { let cur = inspect_headless_plan_at(&admitted)?; if !force && cur != exp { return Err(CoreError::ConfigPreimageChanged.into()); } }
+            Ok(())
+        };
+        let (_onboard_lock, _up_lock) = if dry_run { (None, None) } else {
+            let ol = admitted.lock_onboard()?;
+            let ul = if headless_render.is_some() { Some(admitted.lock_host_up()?) } else { None };
+            revalidate()?;
+            (Some(ol), ul)
+        };
+        let cfg_val = match agy_sync_plan {
+            Some((p, _, sh, false, _)) => json!({"status":"preserved_role_home","profile":p,"seat_home":sh,"synced_files":0,"removed_files":0,"seeded_dirs":[]}),
+            Some((p, role_home, seat_home, true, preview)) => {
+                let (st, rep) = if dry_run { ("would_sync", preview.unwrap_or_default()) } else { ("synced", shared(sync_antigravity_seat_home_at(&role_home, &seat_home, &canonical_op_home, Some(&admitted.fd)))?) };
+                json!({"status":st,"profile":p,"seat_home":rep.seat_home,"synced_files":rep.synced_files,"removed_files":rep.removed_files,"seeded_dirs":rep.seeded_dirs})
+            }
+            _ => json!({"status":"not_applicable","profile":explicit_prof}),
+        };
+        let plan_val = if !is_headless { json!({"status":"not_applicable"}) }
+            else if preserved_existing { json!({"status":"preserved_existing","plan_path":plan_path,"runner_path":runner_path,"overwritten":false}) }
+            else if let Some((would_over, r_bytes, p_bytes)) = headless_render {
+                let (st, over) = if dry_run { (if would_over { "would_overwrite" } else { "would_create" }, would_over) }
+                    else { let s = publish_headless_plan_at(&admitted, &r_bytes, &p_bytes, force, None, Some(&revalidate))?; (s, s == "overwritten") };
+                json!({"status":st,"plan_path":plan_path,"runner_path":runner_path,"overwritten":over})
+            } else { json!({"status":"not_applicable"}) };
+        Ok(json!({"ok":true,"dry_run":dry_run,"seat":seat,"harness":spec.harness,"mode":spec.mode.as_deref().unwrap_or("interactive"),"config_sync":cfg_val,"attachments":att_snapshot,"headless_plan":plan_val}))
     }
     fn sync_profile_antigravity_seats(
         &self,
@@ -1410,6 +1480,7 @@ impl Cli {
             spec.extra_args = saved.extra_args.clone();
             spec.attachments = saved.attachments.clone();
             spec.interactive_delivery = saved.interactive_delivery.clone();
+            spec.ui = saved.ui.clone();
             if spec.mode.as_deref() == Some("headless") {
                 spec.backend = None;
             } else if saved.backend.is_some() {
@@ -1432,8 +1503,11 @@ impl Cli {
             && native_args.starts_with(saved_extra) {
             native_args.drain(..saved_extra.len());
         }
+        let mut compile_spec = spec.clone();
+        compile_spec.ui = None;
+        if compile_spec.backend.as_deref() == Some("acp") { compile_spec.backend = None; }
         let mut request = build_launch_compile_request(
-            spec.clone(),
+            compile_spec,
             None,
             Some(harness_ref.canonical().into()),
             resolved.as_ref().and_then(|r| r.get("home").and_then(Value::as_str)).map(str::to_owned),
@@ -1558,8 +1632,9 @@ impl Cli {
         self.up_inner(tail, self.options.dry_run)
     }
     fn up_inner(&self, tail: &[String], force_dry_run: bool) -> Result<Value> {
-        let args = Args::parse(tail, "seat", "preset", "all fresh restart attach dry_run json")?;
+        let args = Args::parse(tail, "seat", "preset ui_theme", "all fresh restart attach dry_run json")?;
         let preset = args.get("preset").map(PresetName::parse).transpose()?;
+        let ui_theme = args.get("ui_theme");
         if preset.is_some()
             && (args.has("seat") || args.has("all") || args.has("attach")
                 || self.config_override.is_some() || self.api.store.paths.user_override().is_some())
@@ -1582,6 +1657,10 @@ impl Cli {
         }
         if attach && dry_run {
             return invalid_detail("'--attach' cannot be combined with --dry-run");
+        }
+        if let Some(theme) = ui_theme {
+            if !attach { return invalid_detail("'--ui-theme' requires '--attach'"); }
+            if !valid_ui_preset(theme) { return invalid_detail("invalid '--ui-theme' preset (expected antigravity-dark, high-contrast, light, or mono)"); }
         }
         let loaded = self.api.store.load_effective()?;
         let plugins = PluginsConfig::from_config_value(loaded.effective().raw())?;
@@ -1702,8 +1781,10 @@ impl Cli {
         if all && !dry_run && specs.is_empty() {
             return Ok(json!({"ok": true, "dry_run": false, "seats": []}));
         }
+        let has_acp = specs.iter().any(|s| s.backend.as_deref() == Some("acp"));
+        let per_seat_loop = preset.is_some() || (all && (!dry_run || !svc_plan.is_empty() || has_acp));
         let runner = self.runner();
-        let session_host = if preset.is_some() || !svc_plan.is_empty() || (all && !dry_run) {
+        let session_host = if per_seat_loop || !svc_plan.is_empty() || has_acp {
             let host = runner.admit_role(ProviderRole::SessionHost, &loaded)?;
             check_host_env(&host)?;
             self.verify_up_preimages(&loaded, &store, &specs, &hashes)?;
@@ -1738,6 +1819,9 @@ impl Cli {
             -> Result<(Vec<String>, Vec<u8>)> {
             let mut argv = vec!["up".into(), target.into(), "--home".into(),
                 store.active_home().to_string_lossy().into_owned(), "--json".into()];
+            if let [single] = launches && single.backend.as_deref() == Some("acp") {
+                argv.extend(["--backend".into(), "acp".into()]);
+            }
             if fresh { argv.push("--fresh".into()); }
             if restart { argv.push("--restart".into()); }
             if dry_run { argv.push("--dry-run".into()); }
@@ -1751,7 +1835,6 @@ impl Cli {
             let dir = shared(store.active_session_dir(&spec.seat))?;
             remove_owned_seat_file(&dir, "runtime.json")
         };
-        let per_seat_loop = preset.is_some() || (all && (!dry_run || !svc_plan.is_empty()));
         if per_seat_loop {
             let mut results = PresetResults::default();
             for spec in &specs {
@@ -1760,11 +1843,12 @@ impl Cli {
                 verify_pre()?;
                 let saved = take_runtime(spec)?;
                 if !dry_run && let Err(err) = verify_pre() { return Err(rollback_error(err, saved)); }
-                let (row, failed, clean_refusal) = match runner.invoke_entry_status(&session_host, &argv, &payload, false)
+                let (mut row, failed, clean_refusal) = match runner.invoke_entry_status(&session_host, &argv, &payload, false)
                     .and_then(|(status, out)| seat_outcome(status, &out, &spec.seat, dry_run, !svc_plan.is_empty()).map(|(_, row, failed, cr)| (row, failed, cr))) {
                     Ok(v) => v,
                     Err(err) => return Err(rollback_error(err, saved)),
                 };
+                strip_runner_plan_env(&mut row);
                 if clean_refusal { restore_runtime(saved)?; }
                 if let Some(banner) = render_quarantine_skipped_banner(&row) { let _ = output(&mut io::stderr().lock(), banner); }
                 results.record(row, failed);
@@ -1774,7 +1858,7 @@ impl Cli {
         }
         let target = if all { "--all" } else { args.required("seat")? };
         let (provider_args, payload) = request(target, &specs, &startup_attachments)?;
-        if !dry_run { verify_pre()?; }
+        if !dry_run || has_acp { verify_pre()?; }
         let mut saved_runtimes = Vec::new();
         for spec in &specs {
             if let Some(saved) = take_runtime(spec)? { saved_runtimes.push(saved); }
@@ -1784,7 +1868,14 @@ impl Cli {
         }
         let result = if all {
             runner.invoke_entry_status(&session_host, &provider_args, &payload, false).and_then(|(st, out)| {
-                if !st.success() { return Err(ShellError::ProviderExecFailed); }
+                if !st.success() {
+                    if st.code() == Some(1) && let Ok(mut parsed) = json_ccj::parse(&out)
+                        && parsed.get("seats").and_then(Value::as_array).is_some() {
+                        if let Some(obj) = parsed.as_object_mut() { obj.insert("ok".into(), Value::Bool(false)); }
+                        return Ok(parsed);
+                    }
+                    return Err(ShellError::ProviderExecFailed);
+                }
                 json_ccj::parse(&out).map_err(|_| WireError::ProviderInvalidResponse.into())
             })
         } else {
@@ -1821,6 +1912,7 @@ impl Cli {
             Ok(r) => r,
             Err(err) => return Err(saved_runtimes.into_iter().fold(err, |acc, s| rollback_error(acc, Some(s)))),
         };
+        strip_runner_plan_env(&mut reply);
         drop(svc_lock);
         if !svc_rows.is_empty() && reply.get("services").is_none() && reply.get("truncated") != Some(&Value::Bool(true)) && let Some(o) = reply.as_object_mut() {
             o.insert("services".into(), Value::Array(svc_rows));
@@ -1882,7 +1974,11 @@ impl Cli {
                     &store.active_home().to_string_lossy(),
                     "--execution",
                     seat,
-                ]).env_clear();
+                ]);
+            if let Some(theme) = ui_theme {
+                cmd.args(["--ui-theme", theme]);
+            }
+            cmd.env_clear();
             for key in [
                 "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TERM", "TERM_PROGRAM", "LANG",
                 "LC_ALL", "COLORTERM", "SSH_TTY",
@@ -2370,6 +2466,12 @@ fn sanitize_obj_fields(obj: &mut serde_json::Map<String, Value>, keys: &[&str]) 
         }
     }
 }
+fn strip_runner_plan_env(v: &mut Value) {
+    if let Some(rp) = v.get_mut("runner_plan").and_then(Value::as_object_mut) { rp.remove("env"); }
+    if let Some(seats) = v.get_mut("seats").and_then(Value::as_array_mut) {
+        for s in seats { if let Some(rp) = s.get_mut("runner_plan").and_then(Value::as_object_mut) { rp.remove("env"); } }
+    }
+}
 fn bound_up_envelope(reply: &mut Value, seat_count: usize, failed: bool, label: &str) {
     if json_ccj::canonical(reply).is_ok() { return; }
     let Some(obj) = reply.as_object_mut() else { return };
@@ -2548,13 +2650,15 @@ fn command_value_flags(command: &str, action: Option<&str>) -> &'static str {
         ("attachment", Some("set")) => "executable entry args allow_env allowed_env_keys ingress_args timeout_seconds enabled",
         ("attachment", Some("check")) => "seat profile workspace",
         ("attachment", Some("resolve")) => "seat home",
-        ("up", _) | ("down", _) => "preset",
+        ("up", _) => "preset ui_theme",
+        ("down", _) => "preset",
         ("service", Some("set")) => "executable start_arg stop_arg status_arg start_timeout stop_timeout status_timeout enabled format",
         ("service", Some("bind")) => "arg stop_on_down format",
         ("service", Some("start" | "stop" | "status")) => "format",
         ("seat", Some("list")) => "preset home",
         ("preset", Some("set")) => "seats seat description",
         ("seat", Some("sync-config")) => "seat profile home",
+        ("seat", Some("onboard")) => "seat home",
         ("run", _) => "profile model reasoning effort workspace seat permissions resume",
         ("doctor", _) => "harness",
         ("skill", Some("exec")) => "profile skill command project_root cwd timeout max_output env",

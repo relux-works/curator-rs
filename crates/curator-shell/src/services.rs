@@ -21,15 +21,40 @@ fn combine_liveness(a: SeatLiveness, b: SeatLiveness) -> SeatLiveness {
 fn ok_lock_meta(m: &FileStat) -> bool {
     m.st_mode & nix::libc::S_IFMT == nix::libc::S_IFREG && m.st_uid == effective_uid() && m.st_nlink == 1 && m.st_mode & 0o7777 == 0o600
 }
-fn open_private_lock_at(dir: &OwnedFd, name: &str) -> Result<(File, FileStat)> {
-    let fd = openat(dir, name, OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, RMode::RUSR | RMode::WUSR).map_err(map_open_err)?;
+fn open_private_lock_at(dir: &OwnedFd, name: &str, bad_meta: CoreError) -> Result<(File, FileStat)> {
+    let base = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut opened = None;
+    for _ in 0..4 {
+        match openat(dir, name, base, RMode::empty()) {
+            Ok(f) => { opened = Some(f); break; }
+            Err(rustix::io::Errno::ISDIR) => return Err(bad_meta.into()),
+            Err(rustix::io::Errno::NOENT) => match openat(dir, name, base | OFlags::CREATE | OFlags::EXCL, RMode::RUSR | RMode::WUSR) {
+                Ok(f) => { opened = Some(f); break; }
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(e) => return Err(map_open_err(e)),
+            },
+            Err(e) => return Err(map_open_err(e)),
+        }
+    }
+    let fd = opened.ok_or(CoreError::ConfigPreimageChanged)?;
     let m = fstat(fd.as_raw_fd()).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
-    if !ok_lock_meta(&m) { return Err(CoreError::PolicyPathUntrusted.into()); }
+    if !ok_lock_meta(&m) { return Err(bad_meta.into()); }
     Ok((File::from(fd), m))
 }
 fn verify_same_lock(dir: &OwnedFd, name: &str, m: &FileStat) -> bool {
     fstatat(Some(dir.as_raw_fd()), Path::new(name), AtFlags::AT_SYMLINK_NOFOLLOW)
         .is_ok_and(|cur| ok_lock_meta(&cur) && cur.st_dev == m.st_dev && cur.st_ino == m.st_ino)
+}
+pub(crate) fn acquire_lock_at(dir: &OwnedFd, name: &str, bad_meta: CoreError) -> Result<Flock<File>> {
+    let (mut f, m) = open_private_lock_at(dir, name, bad_meta)?;
+    let dl = Instant::now() + Duration::from_secs(30);
+    loop {
+        match Flock::lock(f, FlockArg::LockExclusiveNonblock) {
+            Ok(g) => return if verify_same_lock(dir, name, &m) { Ok(g) } else { Err(bad_meta.into()) },
+            Err((r, e)) if (e == Errno::EAGAIN || e == Errno::EWOULDBLOCK) && Instant::now() < dl => { f = r; thread::sleep(Duration::from_millis(10)); }
+            Err(_) => return Err(ShellError::from(CoreError::EvidenceUnavailable).with_detail(format!("timed out waiting for lock {name}"))),
+        }
+    }
 }
 pub struct LifecycleLock { _guard: Flock<File> }
 impl LifecycleLock {
@@ -43,15 +68,7 @@ impl LifecycleLock {
                 open_user_subdir(&home_fd, ".curator").map_err(|()| CoreError::PolicyPathUntrusted)?.ok_or(CoreError::PolicyPathUntrusted)?
             }
         };
-        let (mut f, m) = open_private_lock_at(&dir_fd, ".service-lifecycle.lock")?;
-        let dl = Instant::now() + Duration::from_secs(30);
-        loop {
-            match Flock::lock(f, FlockArg::LockExclusiveNonblock) {
-                Ok(g) => return if verify_same_lock(&dir_fd, ".service-lifecycle.lock", &m) { Ok(Self { _guard: g }) } else { Err(CoreError::PolicyPathUntrusted.into()) },
-                Err((r, e)) if (e == Errno::EAGAIN || e == Errno::EWOULDBLOCK) && Instant::now() < dl => { f = r; thread::sleep(Duration::from_millis(10)); }
-                Err(_) => return Err(ShellError::from(CoreError::EvidenceUnavailable).with_detail("timed out waiting for service lifecycle lock")),
-            }
-        }
+        Ok(Self { _guard: acquire_lock_at(&dir_fd, ".service-lifecycle.lock", CoreError::PolicyPathUntrusted)? })
     }
 }
 pub fn effective_uid() -> u32 { Uid::effective().as_raw() }

@@ -12,6 +12,39 @@ pub const MAX_ATTACHMENT_RESPONSE_BYTES: u64 = 64 * 1024;
 pub const MAX_PRESETS: usize = 64;
 pub const MAX_PRESET_SEATS: usize = 64;
 pub const MAX_PRESET_DESCRIPTION_BYTES: usize = 256;
+pub const MAX_LAUNCH_UI_BYTES: usize = 16 * 1024;
+const LAUNCH_UI_TOKENS: [&str; 21] = [
+    "user_prompt", "user_bar", "external_badge", "assistant_text", "heading", "thought", "tool_running",
+    "tool_ok", "tool_err", "code_inline", "code_block", "link", "hairline", "input_prompt", "input_text",
+    "task_dot", "task_text", "status_left", "status_right", "slash_popup", "slash_selected",
+];
+pub fn valid_ui_preset(raw: &str) -> bool { matches!(raw, "antigravity-dark" | "high-contrast" | "light" | "mono") }
+fn valid_hex_color(raw: &str) -> bool { raw.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())) }
+pub fn check_launch_ui_bytes(len: usize) -> Result<()> { if len > MAX_LAUNCH_UI_BYTES { Err(WireError::InvalidKnobValue) } else { Ok(()) } }
+pub fn validate_launch_ui(v: &Value) -> Result<()> {
+    let Some(obj) = v.as_object() else { return Err(WireError::InvalidKnobValue); };
+    for (k, val) in obj {
+        let ok = match k.as_str() {
+            "preset" => val.as_str().is_some_and(valid_ui_preset),
+            "max_input_rows" => val.as_u64().is_some_and(|n| (1..=20).contains(&n)),
+            "max_task_rows" => val.as_u64().is_some_and(|n| n <= 10),
+            "show_thoughts" => val.as_str().is_some_and(|s| matches!(s, "collapsed" | "expanded" | "hidden")),
+            "show_tool_details" => val.as_str().is_some_and(|s| matches!(s, "collapsed" | "expanded")),
+            "glyph_set" => val.as_str().is_some_and(|s| matches!(s, "unicode" | "ascii")),
+            "tokens" => val.as_object().is_some_and(|t| t.iter().all(|(tk, tv)| LAUNCH_UI_TOKENS.contains(&tk.as_str())
+                && tv.as_object().is_some_and(|st| st.iter().all(|(sk, sv)| match sk.as_str() {
+                    "fg" | "bg" => sv.is_null() || sv.as_str().is_some_and(valid_hex_color),
+                    "bold" | "italic" | "dim" | "underline" => sv.is_boolean(),
+                    _ => false,
+                })))),
+            _ => false,
+        };
+        if !ok { return Err(WireError::InvalidKnobValue); }
+    }
+    check_launch_ui_bytes(json_ccj::canonical(v)?.len())?;
+    crate::plugins::validate_ui_section(v)?;
+    Ok(())
+}
 
 pub(crate) fn hidden(c: char) -> bool {
     c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202F}'
@@ -115,6 +148,8 @@ pub struct LaunchSpec {
     pub attachments: Option<Vec<SeatAttachment>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interactive_delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")]
+    pub ui: Option<Value>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -613,12 +648,15 @@ impl LaunchSpec {
         SeatName::parse(&self.seat)?;
         self.supervisor.as_deref().map(SeatName::parse).transpose()?;
         if self.permissions.as_deref().is_some_and(|s| !["", "native", "yolo"].contains(&s))
-            || self.backend.as_deref().is_some_and(|s| !["", "native", "tmux"].contains(&s))
+            || self.backend.as_deref().is_some_and(|s| !["", "native", "tmux", "acp"].contains(&s))
             || self.mode.as_deref().is_some_and(|s| !["", "interactive", "headless"].contains(&s))
             || self.interactive_delivery.as_deref().is_some_and(|s| !["auto", "wait_only"].contains(&s))
             || (self.mode.as_deref() == Some("headless")
                 && self.backend.as_deref().is_some_and(|s| !s.is_empty())) {
             return Err(WireError::InvalidKnobValue);
+        }
+        if let Some(ui) = &self.ui {
+            validate_launch_ui(ui)?;
         }
         for s in [&self.model, &self.effort, &self.resume, &self.mode].into_iter().flatten() {
             if has_ascii_control(s) {
@@ -643,6 +681,11 @@ impl LaunchSpec {
                     return Err(WireError::InvalidKnobValue);
                 }
             }
+        }
+        if plugins.is_some()
+            && Harness::parse(&self.harness).is_err()
+            && (self.mode.as_deref() == Some("headless") || self.backend.as_deref() == Some("acp")) {
+            return Err(WireError::UnsupportedHarness);
         }
         Ok(())
     }

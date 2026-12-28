@@ -16,7 +16,8 @@
     "SPEC-027": "rev_a4i3l5db5zuo6qgggeenzedoui",
     "SPEC-028": "rev_cbzj3lmivrjytrynonfsdprmcy",
     "SPEC-030": "rev_jdfkwfpzir62dquzluxrw5wavi",
-    "SPEC-031": "rev_kn2wvvg63cwdpabxiel6wghckm"
+    "SPEC-031": "rev_kn2wvvg63cwdpabxiel6wghckm",
+    "SPEC-032": "rev_ohqkltqq6oucpbag43pvtaa7uq"
   },
   "fspecs": [
     "FSPEC-001"
@@ -1133,6 +1134,83 @@
       "target_kind": "test",
       "target_name": "conf022",
       "test_symbol": "hw_plug_008_gate4_ceilings_and_strip_boundary"
+    },
+    {
+      "rule_id": "HW-ONBOARD-001",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "io",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_001_acp_backend_headless_and_plugin_custody"
+    },
+    {
+      "rule_id": "HW-ONBOARD-002",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "io",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_002_launch_ui_schema_size_limit_and_attach_theme"
+    },
+    {
+      "rule_id": "HW-ONBOARD-003",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_003_up_acp_dispatch_and_run_compile_normalization"
+    },
+    {
+      "rule_id": "HW-ONBOARD-004",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_004_seat_and_up_help_routing"
+    },
+    {
+      "rule_id": "HW-ONBOARD-005",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "os",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_005_onboard_positive_idempotency_and_truthful_runner"
+    },
+    {
+      "rule_id": "HW-ONBOARD-006",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "cli",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_007_up_never_synthesizes_headless_plan"
+    },
+    {
+      "rule_id": "HW-ONBOARD-007",
+      "spec_key": "SPEC-032",
+      "spec_rev_id": "rev_ohqkltqq6oucpbag43pvtaa7uq",
+      "boundary_reason": "io",
+      "conf_key": "CONF-023",
+      "test_crate": "curator-conformance",
+      "target_kind": "test",
+      "target_name": "conf023",
+      "test_symbol": "hw_onboard_008_gate4_ceilings_and_core_purity"
     }
   ],
   "gap": []

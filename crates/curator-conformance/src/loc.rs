@@ -74,14 +74,14 @@ pub struct Ceilings {
 }
 
 impl Ceilings {
-    /// Owned LOC limits under SPEC-031 HW-PLUG-008.
+    /// Owned LOC limits under SPEC-032 HW-ONBOARD-007.
     pub const SPEC: Self = Self {
-        total: 28_350,
+        total: 28_700,
         core: 7_490,
-        shell: 12_250,
+        shell: 12_400,
         lean: 5_200,
-        tests: 18_350,
-        grand_total: 46_700,
+        tests: 18_700,
+        grand_total: 47_400,
     };
 }
 

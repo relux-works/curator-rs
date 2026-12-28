@@ -858,7 +858,7 @@ fn hw_preset_006_ordered_launch_rollback_and_aggregation() -> Result<()> {
 fn hw_preset_007_amended_gate4_ceilings() -> Result<()> {
     let c = loc::Ceilings::SPEC;
     assert_eq!((c.total,c.tests,c.grand_total,c.core,c.shell,c.lean),
-               (28_350,18_350,46_700,7_490,12_250,5_200));
+               (28_700,18_700,47_400,7_490,12_400,5_200));
     let root = Ctx::discover().workspace_root;
     let checks = loc::gate(&root, c);
     for id in ["loc-core","loc-shell","loc-lean","loc-total","loc-tests","loc-grand-total","strip-boundary","core-purity"] {

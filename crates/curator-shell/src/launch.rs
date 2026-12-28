@@ -1,21 +1,22 @@
 //! Declarative seat persistence and pure runtime-provider wire helpers.
 #![forbid(unsafe_code)]
 use crate::{
-    homes::CATALOG,
+    Result as ShellResult, ShellError, homes::CATALOG,
     profiles::{ProfileError, atomic_write, read_file},
+    services::{acquire_lock_at, effective_uid, open_trusted_user_dir},
 };
-use curator_core::CoreError;
+use curator_core::{CoreError, Harness};
 use curator_wire::{
-    config::MachineConfig,
-    ident::{HarnessExt, SeatName},
-    json_ccj,
-    providers_wire::{DriftReport, LaunchCompileRequest, LaunchSpec, RuntimeSnapshot},
+    WireError, config::MachineConfig, ident::{HarnessExt, SeatName}, json_ccj,
+    providers_wire::{DriftReport, LaunchCompileRequest, LaunchSpec, RuntimeSnapshot, has_ascii_control},
 };
-use serde_json::Value;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use nix::{errno::Errno, fcntl::{AtFlags, Flock, renameat}, sys::stat::{Mode as NMode, fchmod, fstat, fstatat}, unistd::{UnlinkatFlags, fsync, unlinkat}};
+use rustix::fs::{Mode as RMode, OFlags, RenameFlags, openat, renameat_with};
+use serde_json::{Value, json};
+use std::{fs::{self, File}, io::{self, Read, Write}, os::fd::{AsRawFd, OwnedFd}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+
+pub const MAX_LAUNCH_FILE_BYTES: usize = 256 * 1024;
+pub const MAX_RUNNER_PLAN_BYTES: usize = 65_536;
 
 const SANCTUARY_TIERS: [(&str, &str); 5] = [
     (".curator", "host"),
@@ -536,4 +537,159 @@ pub fn render_drift_report(report: &DriftReport) -> String {
         }
     }
     out
+}
+
+/// Pinned descriptor for an admitted `0700` seat session directory (`HW-ONBOARD-005`).
+pub struct AdmittedSeatDir { pub path: PathBuf, pub fd: OwnedFd, pub dev: u64, pub ino: u64 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessPlanState { Absent, PresentRegular, RunnerOnlyRegular }
+fn nix_io(e: Errno) -> io::Error { io::Error::from_raw_os_error(e as i32) }
+fn rx_io(e: rustix::io::Errno) -> io::Error { io::Error::from_raw_os_error(e.raw_os_error()) }
+
+impl AdmittedSeatDir {
+    pub fn open(session_dir: &Path) -> ShellResult<Self> {
+        let (fd, dev, ino) = open_trusted_user_dir(session_dir, 0o077)?.ok_or(CoreError::EvidenceUnavailable)?;
+        Ok(Self { path: session_dir.to_path_buf(), fd, dev, ino })
+    }
+    pub fn verify_same(&self) -> ShellResult<()> {
+        let (_, dev, ino) = open_trusted_user_dir(&self.path, 0o077)?.ok_or(CoreError::ConfigPreimageChanged)?;
+        if (dev, ino) != (self.dev, self.ino) { return Err(CoreError::ConfigPreimageChanged.into()); }
+        Ok(())
+    }
+    fn read_regular_at(&self, name: &str, cap: usize) -> ShellResult<Vec<u8>> {
+        let fd = openat(&self.fd, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, RMode::empty()).map_err(|e| match e {
+            rustix::io::Errno::NOENT => ShellError::from(CoreError::EvidenceUnavailable),
+            rustix::io::Errno::LOOP => ShellError::from(CoreError::PathEscapeRefused),
+            other => rx_io(other).into(),
+        })?;
+        let m = fstat(fd.as_raw_fd()).map_err(nix_io)?;
+        if m.st_mode & nix::libc::S_IFMT != nix::libc::S_IFREG || m.st_uid != effective_uid() || m.st_nlink != 1 || m.st_mode & 0o022 != 0 { return Err(CoreError::PathEscapeRefused.into()); }
+        let mut buf = Vec::new();
+        File::from(fd).take(cap as u64 + 1).read_to_end(&mut buf)?;
+        if buf.len() > cap { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("launch.json exceeds 256 KiB host limit")); }
+        Ok(buf)
+    }
+    pub fn read_launch_checked(&self, seat: &str, plugins: &curator_wire::PluginsConfig) -> ShellResult<(LaunchSpec, String)> {
+        let bytes = self.read_regular_at("launch.json", MAX_LAUNCH_FILE_BYTES)?;
+        let spec = LaunchSpec::parse_with_plugins(&bytes, plugins).map_err(|e| match e { WireError::InvalidKnobValue => ShellError::from(CoreError::InvalidKnobValue), other => other.into() })?;
+        if spec.seat != seat { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("launch seat mismatch")); }
+        if spec.mode.as_deref() == Some("headless") && spec.interactive_delivery.as_deref().is_some_and(|s| !s.is_empty()) { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("interactive_delivery applies only to interactive seats")); }
+        if spec.workspaces.as_deref().unwrap_or_default().iter().any(|w| !w.starts_with('/')) { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("workspaces entries must be absolute paths")); }
+        Ok((spec, json_ccj::sha256_hex(&bytes)))
+    }
+    pub fn verify_launch_preimage(&self, expected_sha: &str) -> ShellResult<()> {
+        let bytes = self.read_regular_at("launch.json", MAX_LAUNCH_FILE_BYTES).map_err(|_| CoreError::ConfigPreimageChanged)?;
+        if json_ccj::sha256_hex(&bytes) != expected_sha { return Err(CoreError::ConfigPreimageChanged.into()); }
+        Ok(())
+    }
+    pub fn lock_onboard(&self) -> ShellResult<Flock<File>> { acquire_lock_at(&self.fd, ".onboard.lock", CoreError::PathEscapeRefused) }
+    pub fn lock_host_up(&self) -> ShellResult<Flock<File>> { acquire_lock_at(&self.fd, "up.lock", CoreError::PathEscapeRefused) }
+}
+fn check_regular_leaf(dir: &AdmittedSeatDir, name: &str) -> ShellResult<bool> {
+    match fstatat(Some(dir.fd.as_raw_fd()), Path::new(name), AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(Errno::ENOENT) => Ok(false),
+        Ok(m) if m.st_mode & nix::libc::S_IFMT == nix::libc::S_IFREG && m.st_uid == effective_uid() && m.st_nlink == 1 => Ok(true),
+        Ok(_) => Err(CoreError::PathEscapeRefused.into()),
+        Err(e) => Err(nix_io(e).into()),
+    }
+}
+pub fn inspect_headless_plan_at(dir: &AdmittedSeatDir) -> ShellResult<HeadlessPlanState> {
+    Ok(match (check_regular_leaf(dir, "plan.json")?, check_regular_leaf(dir, "run_lead.sh")?) {
+        (true, _) => HeadlessPlanState::PresentRegular, (false, true) => HeadlessPlanState::RunnerOnlyRegular, (false, false) => HeadlessPlanState::Absent,
+    })
+}
+pub fn posix_quote(s: &str) -> ShellResult<String> {
+    if has_ascii_control(s) { return Err(CoreError::InvalidKnobValue.into()); }
+    Ok(format!("'{}'", s.replace('\'', "'\\''")))
+}
+fn looks_secret_val(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    ["ghp_", "github_pat_", "sk-ant-", "sk-proj-", "akia", "asia", "xox", "bearer ", "-----begin", "aiza", "1//0", "eyj"].iter().any(|p| l.contains(p)) || l.starts_with("sk-")
+}
+fn safe_plan_env(operator_home: &Path) -> ShellResult<Vec<String>> {
+    let home = operator_home.to_str().filter(|s| !s.is_empty() && !has_ascii_control(s)).ok_or(CoreError::InvalidKnobValue)?;
+    let path = std::env::var("PATH").ok().map(|raw| {
+        let j = raw.split(':').filter(|s| s.starts_with('/') && !has_ascii_control(s) && !s.contains("/.curator/host/sessions/") && !s.contains("/.curator/environments/")).collect::<Vec<_>>().join(":");
+        if !j.is_empty() && j.len() <= 4096 && !looks_secret_val(&j) { j } else { "/usr/local/bin:/usr/bin:/bin".into() }
+    }).unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+    let mut env = vec![format!("HOME={home}"), format!("PATH={path}")];
+    for key in ["USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"] {
+        if let Ok(v) = std::env::var(key) && !v.is_empty() && v.len() <= 512 && !has_ascii_control(&v) && !looks_secret_val(&v) { env.push(format!("{key}={v}")); }
+    }
+    Ok(env)
+}
+pub fn render_headless_plan(
+    curator_exe: &Path, operator_home: &Path, session_dir: &Path, spec: &LaunchSpec, profile: &str, canonical_cwd: &Path, effective_yolo: bool,
+) -> ShellResult<(Vec<u8>, Vec<u8>)> {
+    let harness = Harness::parse(&spec.harness).map_err(|_| WireError::UnsupportedHarness)?;
+    let (print_flag, resume_clause) = match harness {
+        Harness::Antigravity | Harness::ClaudeCode => {
+            let r = match spec.resume.as_deref() {
+                Some("last") => " --continue".to_owned(),
+                None | Some("") | Some("new") => " --resume new".to_owned(),
+                Some(id) if !id.starts_with('-') && id == id.trim() => format!(" --resume {}", posix_quote(id)?),
+                Some(_) => return Err(CoreError::InvalidKnobValue.into()),
+            };
+            (if harness == Harness::Antigravity { "--print" } else { "-p" }, r)
+        }
+        Harness::Pi => {
+            if spec.resume.as_deref().is_some_and(|r| !r.is_empty() && r != "new") { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("pi headless runner does not support saved continue/resume selectors")); }
+            if effective_yolo { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("pi does not support yolo permission mode")); }
+            ("--print", String::new())
+        }
+        _ => return Err(ShellError::from(WireError::UnsupportedHarness).with_detail("headless runner synthesis supports antigravity, claude_code, and pi; provide an explicit plan.json")),
+    };
+    let (exe, home, seat, prof, cwd) = (
+        posix_quote(curator_exe.to_str().ok_or(CoreError::InvalidKnobValue)?)?, posix_quote(operator_home.to_str().ok_or(CoreError::InvalidKnobValue)?)?,
+        posix_quote(&spec.seat)?, posix_quote(profile)?, posix_quote(canonical_cwd.to_str().ok_or(CoreError::InvalidKnobValue)?)?,
+    );
+    let script = format!(
+        "#!/bin/bash\nset -u\nCURATOR={exe}\nOP_HOME={home}\nSEAT={seat}\nPROFILE={prof}\nWORKSPACE={cwd}\n\
+         PAT='\"kind\":\"notice\"'\nREP='\"kind\":\"applied\"'\nprintf '%s\\n' '{{\"kind\":\"ready\"}}'\n\
+         while IFS= read -r line; do\n  if [ -n \"$line\" ]; then\n    \
+         if \"$CURATOR\" --home \"$OP_HOME\" run {} --seat \"$SEAT\" --once --profile \"$PROFILE\" --workspace \"$WORKSPACE\"{resume_clause} -- {print_flag} \"$line\" < /dev/null >/dev/null 2>&1; then\n      \
+         printf '%s\\n' \"${{line/$PAT/$REP}}\"\n    else\n      exit 1\n    fi\n  fi\ndone\n", harness.canonical(),
+    );
+    let runner_arg = session_dir.join("run_lead.sh").to_str().filter(|s| !has_ascii_control(s)).ok_or(CoreError::InvalidKnobValue)?.to_owned();
+    let cwd_str = canonical_cwd.to_str().filter(|s| !has_ascii_control(s)).ok_or(CoreError::InvalidKnobValue)?;
+    let plan_bytes = json_ccj::canonical(&json!({"binary": "/bin/bash", "args": [runner_arg], "cwd": cwd_str, "env": safe_plan_env(operator_home)?}))?;
+    if plan_bytes.len() > MAX_RUNNER_PLAN_BYTES { return Err(ShellError::from(CoreError::InvalidKnobValue).with_detail("generated plan.json exceeds 65536 byte host frame limit")); }
+    Ok((script.into_bytes(), plan_bytes))
+}
+fn stage_temp_at(dir: &OwnedFd, prefix: &str, bytes: &[u8], mode: u32) -> ShellResult<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = format!(".{prefix}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut f = File::from(openat(dir, name.as_str(), OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, RMode::RUSR | RMode::WUSR).map_err(rx_io)?);
+    let res = (|| -> io::Result<()> { f.write_all(bytes)?; fchmod(f.as_raw_fd(), NMode::from_bits_truncate(mode as _)).map_err(nix_io)?; f.sync_all() })();
+    if let Err(err) = res { let _ = unlinkat(Some(dir.as_raw_fd()), name.as_str(), UnlinkatFlags::NoRemoveDir); return Err(err.into()); }
+    Ok(name)
+}
+pub fn publish_headless_plan_at(dir: &AdmittedSeatDir, runner_bytes: &[u8], plan_bytes: &[u8], force: bool, fault_after_step: Option<u8>, before_commit: Option<&dyn Fn() -> ShellResult<()>>) -> ShellResult<&'static str> {
+    let cur = inspect_headless_plan_at(dir)?;
+    if !force && cur != HeadlessPlanState::Absent { return Err(CoreError::PublicationPreimageMismatch.into()); }
+    let tmp_run = stage_temp_at(&dir.fd, "run_lead.tmp", runner_bytes, 0o700)?;
+    let tmp_plan = match stage_temp_at(&dir.fd, "plan.tmp", plan_bytes, 0o600) {
+        Ok(p) => p, Err(e) => { let _ = unlinkat(Some(dir.fd.as_raw_fd()), tmp_run.as_str(), UnlinkatFlags::NoRemoveDir); return Err(e); }
+    };
+    let map_nr = |e: rustix::io::Errno| -> ShellError { if matches!(e, rustix::io::Errno::EXIST | rustix::io::Errno::NOTEMPTY) { CoreError::PublicationPreimageMismatch.into() } else { rx_io(e).into() } };
+    let (mut run_moved, mut plan_moved) = (false, false);
+    let res = (|| -> ShellResult<()> {
+        if let Some(check) = before_commit { check()?; }
+        if force && cur == HeadlessPlanState::PresentRegular {
+            unlinkat(Some(dir.fd.as_raw_fd()), "plan.json", UnlinkatFlags::NoRemoveDir).map_err(nix_io)?;
+            fsync(dir.fd.as_raw_fd()).map_err(nix_io)?;
+            if fault_after_step == Some(1) { return Err(io::Error::other("injected_fault_after_unlink").into()); }
+        }
+        if force { renameat(Some(dir.fd.as_raw_fd()), tmp_run.as_str(), Some(dir.fd.as_raw_fd()), "run_lead.sh").map_err(nix_io)?; }
+        else { renameat_with(&dir.fd, tmp_run.as_str(), &dir.fd, "run_lead.sh", RenameFlags::NOREPLACE).map_err(map_nr)?; }
+        run_moved = true; fsync(dir.fd.as_raw_fd()).map_err(nix_io)?;
+        if fault_after_step == Some(2) { return Err(io::Error::other("injected_fault_after_runner").into()); }
+        renameat_with(&dir.fd, tmp_plan.as_str(), &dir.fd, "plan.json", RenameFlags::NOREPLACE).map_err(map_nr)?;
+        plan_moved = true; fsync(dir.fd.as_raw_fd()).map_err(nix_io)?;
+        Ok(())
+    })();
+    if !run_moved { let _ = unlinkat(Some(dir.fd.as_raw_fd()), tmp_run.as_str(), UnlinkatFlags::NoRemoveDir); }
+    if !plan_moved { let _ = unlinkat(Some(dir.fd.as_raw_fd()), tmp_plan.as_str(), UnlinkatFlags::NoRemoveDir); }
+    res?;
+    Ok(if cur == HeadlessPlanState::PresentRegular { "overwritten" } else { "created" })
 }

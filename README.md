@@ -904,7 +904,7 @@ Project command collision and legacy-shim ownership rules are documented in
 | 1 | Replays `dir036-rust-lean-parity.json`, `d617-meta-keeper.json` and `b1-b22-regressions.json`. |
 | 2 | Spawns executable mock scripts for the five provider roles and checks envelopes, disabled-role refusal, hardened env-override refusal and the 1 MiB response cap. |
 | 3 | Every defect `B1`..`B14`, `B16`, `B17`, `B18` and `B22` has at least one passing witness vector. |
-| 4 | Owned production Rust and Lean LOC stay within the ceilings (production <= 28,350, core <= 7,490, shell <= 12,250, Lean <= 5,200, tests <= 18,350, combined <= 46,700) and no deleted subsystem is referenced. |
+| 4 | Owned production Rust and Lean LOC stay within the ceilings (production <= 28,700, core <= 7,490, shell <= 12,400, Lean <= 5,200, tests <= 18,700, combined <= 47,400) and no deleted subsystem is referenced. |
 | 5 | Optional live Go-vs-Rust configurator differential (skipped unless both binaries are configured). |
 
 > **Configuration size note (`SPEC-031`):** `curator` accepts up to 1 MiB for `~/.curator/config.json` (preserving top-level `"ui"` up to 64 KiB losslessly), whereas `curator-host`'s UI theme resolver enforces a 256 KiB total-config limit; keep `~/.curator/config.json` under 256 KiB when relying on host UI theme resolution.
