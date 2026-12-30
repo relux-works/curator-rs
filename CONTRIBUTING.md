@@ -1,6 +1,6 @@
 # Contributing to Curator
 
-Curator follows a small set of working agreements. They are binding for every change, human or agent authored. The full engineering plan lives in [docs/implementation-plan.md](docs/implementation-plan.md).
+Curator follows a small set of working agreements. They are binding for every change, human or agent authored. See [AGENTS.md](AGENTS.md) and [docs/ci-gates.md](docs/ci-gates.md) for active verification rules.
 
 ## Workflow
 
@@ -11,33 +11,20 @@ Curator follows a small set of working agreements. They are binding for every ch
 
 - Discrete and meaningful: one logical step per commit, imperative subject, a body explaining what and why.
 - Signed: SSH signature, verified on GitHub.
-- Tests accompany the change in the same commit; a phase closes only with green CI on ubuntu, macos, and windows.
+- Tests accompany the change in the same commit; a phase closes only with green CI on Linux (`ubuntu-latest`) and macOS (`macos-latest`).
 
 ## Test environment
 
-CLI tests discard the caller's PATH in `TestMain`. They retain a private fixture
-directory and the system command directories (`/usr/bin` and `/bin` on Unix;
-System32 and the standard Git for Windows command directory on Windows).
-Individual provider tests can still supply an explicit fixture PATH, including
-untrusted providers. Do not append developer tool directories to the default
-test PATH.
-
-Real Go launches in the CLI and script-worker fixtures use
-`internal/testtoolchain.Go`: an absolute `CURATOR_GO`, then `GOROOT/bin/go`, then
-the test binary's build GOROOT. There is no PATH fallback. Rust metadata probes
-use the pinned native installation beside the Cargo selected by the product.
-An absent toolchain skips only its dependent test with a reason; an invalid
-selection fails. Run package tests with `go test ./cmd/curator/...` and the
-affected internal packages. `TestCLIPathIsolation` plants ambient providers;
-`TestCLIPathIsolationNarrowingMutant` proves that restoring ambient PATH breaks
-the real status witness. Provider fixtures use test temp directories;
-`TestMain` removes its private PATH directory when the package run exits.
+Active Go tests (`cmd/curator-seat`, `cmd/curator-proxy`, `cmd/curator-firewall`,
+`internal/...`, `pkg/seatmail`, `tools/goreleaserconfig`) isolate inherited Git
+and agent-home variables through `internal/testgitenv.Isolate` in `TestMain`.
+Run Go checks with `go test -race -count=1 ./...` and Rust workspace checks with
+`cargo test --workspace --locked` (offloaded to the configured build host per
+[AGENTS.md](AGENTS.md)).
 
 ## Code
 
-- Go, stdlib first. New third-party dependencies only when the plan names them (section 2); anything else needs a plan update first.
-- A new language source-closure adapter follows [docs/authoring-language-adapters.md](docs/authoring-language-adapters.md): the shared contract, the two allowed process seams, the reject-by-default source-analysis posture, and the conformance obligations a new path must publish.
-- Windows is a first-class target: path handling, shims, and configuration surfaces are tested in the CI matrix.
+- Rust (`crates/` + `lean/`) is the authoritative CLI and verified-core implementation; Go (`cmd/curator-seat`, `cmd/curator-proxy`, `cmd/curator-firewall`, `pkg/seatmail`) follows stdlib-first hygiene.
 - Error messages that the spec words normatively keep the same information content.
 
 ## Naming

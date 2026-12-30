@@ -1,7 +1,7 @@
 //! Gate 5: optional live Go-vs-Rust configurator differential.
 //!
-//! Enabled only when both `HALIGWARD_GO_CONFIGURATOR_BIN` and
-//! `HALIGWARD_RUST_CONFIGURATOR_BIN` are set. Identical `q` / `m` commands run
+//! Enabled only when both `CURATOR_GO_CONFIGURATOR_BIN` and
+//! `CURATOR_RUST_CONFIGURATOR_BIN` are set. Identical `q` / `m` commands run
 //! against private clones of the same config on both binaries; parity means the same
 //! exact exit status (a code or a signal), the same normalised JSON response envelope on
 //! stdout and stderr, and the same post-state config.

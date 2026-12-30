@@ -1,4 +1,0 @@
-cwd=$RUN/work
-argv=["$CODEX" "mcp" "list" "--json"]
-exit=0
-[]

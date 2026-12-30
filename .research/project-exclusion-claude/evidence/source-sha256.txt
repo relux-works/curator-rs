@@ -1,4 +1,0 @@
-1690e5492c293d19f5349748b3ecfb7baf3bcf471c51250f1cb7d414a440e2ab  .research/project-exclusion-claude/replay_test.go
-18548510ff0a88ec4fd66287bc5feac3ca9c65aac221b3d5140da731415ff42d  .research/project-exclusion-claude/collect.py
-169e14a3736eb89650346b01cbc8ac493b8ec63e7a83a5fc5b261a56c54f4ee4  .research/project-exclusion-claude/mutants.sh
-0907aaaa142efc9251cba4e1fcf7ca270a0b850fb5997d668c57413fd0ae47cd  .research/project-exclusion-claude/testdata/mcp.py

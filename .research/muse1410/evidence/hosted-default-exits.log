@@ -1,4 +1,0 @@
-flags=<none> timeout=60m
-stage served exit=0 (stream: .temp/ci-evidence/test/go-test-served.json)
-go test overall exit=0 (merged stream: .temp/ci-evidence/test/go-test.json)
-go test exit=0, platform-case gate exit=0

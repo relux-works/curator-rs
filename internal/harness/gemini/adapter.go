@@ -78,5 +78,5 @@ const ID harnessapi.ID = GeminiHarnessID
 
 type Adapter = HarnessAdapter
 
-func New() harnessapi.Adapter { return NewHarnessAdapter() }
+func New() harnessapi.Adapter                { return NewHarnessAdapter() }
 func Capabilities() harnessapi.CapabilitySet { return HarnessCapabilities() }

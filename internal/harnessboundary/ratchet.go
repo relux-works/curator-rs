@@ -7,7 +7,7 @@ const (
 	OriginalSourceHead    = "267bbf477354f4f3d35c9530ec8da0503cd86b8a"
 	FrozenExceptionDigest = "a186ea55e67809751365ae5d5d08e9af47af3d16fc629b682e1ee544cc03ae1c"
 	EmptyPayloadDigest    = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	TargetRepository      = "relux-works/curator"
+	TargetRepository      = "relux-works/curator-rs"
 	ActiveExceptionPath   = "internal/harnessboundary/testdata/exceptions.json"
 	FrozenExceptionPath   = "internal/harnessboundary/testdata/frozen-exceptions.json"
 )

@@ -1,9 +1,0 @@
-=== RUN   TestCodex162GitSandbox
-    replay_test.go:443: version exit=0
-    replay_test.go:456: ordinary exit=0
-    replay_test.go:456: root-git exit=1
-    replay_test.go:459: missing "Operation not permitted": Error: default_permissions requires a `[permissions]` table
---- FAIL: TestCodex162GitSandbox (0.26s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/codex162	0.490s
-FAIL

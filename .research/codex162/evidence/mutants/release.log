@@ -1,6 +1,0 @@
-=== RUN   TestCodexCLI162VerifiedRelease
-    envregistry_test.go:21: codex_cli verified release = "0.162.0", want qualified 0.162.1
---- FAIL: TestCodexCLI162VerifiedRelease (0.00s)
-FAIL
-FAIL	github.com/relux-works/curator/internal/envregistry	0.327s
-FAIL

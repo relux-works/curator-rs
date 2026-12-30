@@ -1,9 +1,0 @@
-.research/muse1413/resume-trust/replay_test.go:323:73: unused-parameter: parameter 'r' seems to be unused, consider removing or renaming it as _ (revive)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); _, _ = w.Write([]byte("offline-control")) }))
-	                                                                       ^
-.research/muse1413/resume-trust/replay_test.go:280:17: func (*probe).trust is unused (unused)
-func (p *probe) trust(t *testing.T, on bool) {
-                ^
-2 issues:
-* revive: 1
-* unused: 1

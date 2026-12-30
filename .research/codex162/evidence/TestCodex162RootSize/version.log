@@ -1,4 +1,0 @@
-cwd=$RUN/work
-argv=["$CODEX" "--version"]
-exit=0
-codex-cli 0.162.1

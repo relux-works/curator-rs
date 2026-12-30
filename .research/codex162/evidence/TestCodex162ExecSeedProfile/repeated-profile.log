@@ -1,9 +1,0 @@
-cwd=/private/tmp
-argv=["$CODEX" "exec" "--skip-git-repo-check" "-p" "one" "-p" "two" "probe"]
-exit=2
-error: the argument '--profile <CONFIG_PROFILE_V2>' cannot be used multiple times
-
-Usage: codex exec [OPTIONS] [PROMPT]
-       codex exec [OPTIONS] <COMMAND> [ARGS]
-
-For more information, try '--help'.

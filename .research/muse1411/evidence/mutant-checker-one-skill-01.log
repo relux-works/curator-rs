@@ -1,6 +1,0 @@
-=== RUN   TestObservationChecker
-    replay_test.go:121: checker admitted one foreign skill
---- FAIL: TestObservationChecker (0.00s)
-FAIL
-FAIL	github.com/relux-works/curator/.temp/TASK-261021-mw4laf/mutant-checker-one-skill	0.266s
-FAIL

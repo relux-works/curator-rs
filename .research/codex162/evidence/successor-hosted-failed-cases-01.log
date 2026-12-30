@@ -1,9 +1,0 @@
-run=39101892700
-artifact=test-evidence-macos-latest
-github.com/relux-works/curator/internal/envprofile :: TestCredentialLinkUnrecordedSymlinkRefuses
-github.com/relux-works/curator/internal/envprofile :: TestResolvePublishesCredentialMarkerThroughLockedJournal
-github.com/relux-works/curator/internal/envprofile :: TestResolvePublishesCredentialMarkerThroughLockedJournalV2WriterMode
-github.com/relux-works/curator/cmd/curator :: TestEnvResolveCredentialRecordProvisionAndRepair
-github.com/relux-works/curator/cmd/curator :: TestEnvResolveCredentialRecordPathlessKeyring
-github.com/relux-works/curator/internal/envprofile :: [package]
-github.com/relux-works/curator/cmd/curator :: [package]

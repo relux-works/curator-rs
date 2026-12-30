@@ -1,6 +1,0 @@
-=== RUN   TestChecker
-    replay_test.go:299: binary digest mismatch
---- FAIL: TestChecker (0.00s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/project-exclusion-muse	0.249s
-FAIL

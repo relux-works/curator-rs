@@ -1,8 +1,0 @@
-{
-  "admitted": false,
-  "exit": 0,
-  "group": "codex-loader",
-  "pins": {
-    "codex": "8813367285524ac798dd96d1b071aea30d58708c7226fd236cd275cf1cfdee31"
-  }
-}

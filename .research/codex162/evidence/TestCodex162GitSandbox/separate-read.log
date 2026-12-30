@@ -1,4 +1,0 @@
-cwd=$RUN/work
-argv=["/usr/bin/git" "config" "--get" "qualification.sentinel"]
-exit=0
-accepted

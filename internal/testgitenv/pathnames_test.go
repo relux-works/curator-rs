@@ -67,8 +67,8 @@ func (r *recordingTB) Fatalf(format string, args ...any) { r.failed = fmt.Sprint
 // Claim: RequireGitRepositoryNames never skips a row of portable names (an
 // ordinary positive control fails instead), skips a row with a significant
 // byte that the probe rejects, and that skip reason is one line accepted by
-// an allow-policy host-capability class of .github/ci/skip-classes.tsv, so
-// CI's platform-case gate records it rather than failing on it. The planted
+// an allow-policy host-capability class pattern, so CI's skip-reason check
+// records it rather than failing on it. The planted
 // collision is a duplicated name, which every platform rejects. Control:
 // distinct names neither skip nor fail.
 func TestRequireGitRepositoryNamesSkipsOnlySignificantRows(t *testing.T) {
@@ -93,19 +93,13 @@ func TestRequireGitRepositoryNamesSkipsOnlySignificantRows(t *testing.T) {
 }
 
 // hostCapabilityAllows reports whether reason matches an allow-policy
-// host-capability pattern of the CI skip-class table.
+// host-capability pattern for significant-byte repository name probes.
 func hostCapabilityAllows(t *testing.T, reason string) bool {
 	t.Helper()
-	table, err := os.ReadFile(filepath.Join("..", "..", ".github", "ci", "skip-classes.tsv"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(table), "\n") {
-		fields := strings.Split(line, "\t")
-		if strings.HasPrefix(line, "#") || len(fields) < 3 || fields[0] != "host-capability" || fields[2] != "allow" {
-			continue
-		}
-		if pattern, err := regexp.Compile(fields[1]); err == nil && pattern.MatchString(reason) {
+	for _, expr := range []string{
+		`^this host cannot create git repositories named `,
+	} {
+		if pattern, err := regexp.Compile(expr); err == nil && pattern.MatchString(reason) {
 			return true
 		}
 	}

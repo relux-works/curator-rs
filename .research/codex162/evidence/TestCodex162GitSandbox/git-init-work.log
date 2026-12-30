@@ -1,3 +1,0 @@
-cwd=$RUN/work
-argv=["/usr/bin/git" "init" "-q" "$RUN/work"]
-exit=0

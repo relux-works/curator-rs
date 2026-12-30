@@ -1,6 +1,0 @@
-=== RUN   TestOfflineBoundary
-    replay_test.go:326: network deny exit=0 hits=2
---- FAIL: TestOfflineBoundary (0.47s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/muse1413/resume-trust	0.669s
-FAIL

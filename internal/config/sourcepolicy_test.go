@@ -1,12 +1,12 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/relux-works/curator-rs/internal/buildrepo"
 	"github.com/relux-works/curator-rs/internal/identity"
 )
 
@@ -444,7 +444,7 @@ func TestPolicyKeyAndEndpointIdentityAgree(t *testing.T) {
 	}
 	for _, key := range keys {
 		accepted := identity.DraftCanonicalKey(key)
-		parsed, err := buildrepo.ParseSource("https://" + key)
+		parsed, err := parseRepositorySource("https://" + key)
 		fixed := err == nil && parsed.Identity == key
 		if accepted != fixed {
 			t.Fatalf("key %q: identity=%v lane-fixed-point=%v", key, accepted, fixed)
@@ -452,5 +452,136 @@ func TestPolicyKeyAndEndpointIdentityAgree(t *testing.T) {
 		if accepted && parsed.Identity != key {
 			t.Fatalf("key %q: lane identity %q", key, parsed.Identity)
 		}
+	}
+}
+
+func TestCanonicalRepositorySourceVectors(t *testing.T) {
+	cases := []struct {
+		input, identity, transport string
+	}{
+		{"git@git.example.com:skills/a.git", "git.example.com/skills/a", "ssh"},
+		{"https://GIT.example.com/Skills/A.git", "git.example.com/Skills/A", "https"},
+		{"ssh://git@git.example.com/skills/a", "git.example.com/skills/a", "ssh"},
+		{"https://git.example.com/Skills/A.GIT", "git.example.com/Skills/A.GIT", "https"},
+		{"https://git.example.com/文書/工具.git", "git.example.com/文書/工具", "https"},
+	}
+	for _, testCase := range cases {
+		source, err := parseRepositorySource(testCase.input)
+		if err != nil {
+			t.Errorf("parseRepositorySource(%q): %v", testCase.input, err)
+			continue
+		}
+		if source.Identity != testCase.identity || source.Transport != testCase.transport {
+			t.Errorf("parseRepositorySource(%q) = %+v", testCase.input, source)
+		}
+	}
+}
+
+type releasedSourceIdentityVector struct {
+	Input    string  `json:"input"`
+	Identity *string `json:"identity"`
+	Error    string  `json:"error"`
+}
+
+func runReleasedSourceIdentityVectors(t *testing.T, payload []byte, requirePinnedDigest bool) {
+	t.Helper()
+	gotDigest := sha256HexBytes(payload)
+	if requirePinnedDigest && gotDigest != pinnedSourceIdentitiesSHA256 {
+		t.Fatalf("source-identities.json sha256 = %s, want %s", gotDigest, pinnedSourceIdentitiesSHA256)
+	}
+	var vectors []releasedSourceIdentityVector
+	if err := json.Unmarshal(payload, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors) != 10 {
+		t.Fatalf("released source-identity vector count = %d, want exact 10", len(vectors))
+	}
+	seen := map[string]bool{}
+	for _, vector := range vectors {
+		if vector.Input == "" {
+			t.Fatal("released source-identity vector has empty input")
+		}
+		if seen[vector.Input] {
+			t.Fatalf("duplicate released source-identity vector %q", vector.Input)
+		}
+		seen[vector.Input] = true
+		label := vector.Input
+		if len(label) > 64 {
+			label = label[:64] + "..."
+		}
+		t.Run(label, func(t *testing.T) {
+			source, err := parseRepositorySource(vector.Input)
+			if vector.Identity == nil {
+				if err == nil {
+					t.Fatalf("expected rejection (%s), got %+v", vector.Error, source)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if source.Identity != *vector.Identity {
+				t.Fatalf("identity = %q, want %q", source.Identity, *vector.Identity)
+			}
+		})
+	}
+	if len(seen) != 10 {
+		t.Fatalf("unique released source-identity vectors executed = %d, want 10", len(seen))
+	}
+}
+
+func TestReleasedSourceIdentityVectors(t *testing.T) {
+	_ = loadVerifiedProvenance(t)
+	t.Run("vendored-spec-pin", func(t *testing.T) {
+		payload, err := os.ReadFile(filepath.Join("testdata", "conformance", "source-identities.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runReleasedSourceIdentityVectors(t, payload, true)
+	})
+	if root := os.Getenv("CURATOR_CONFORMANCE_ROOT"); root != "" {
+		t.Run("external-root", func(t *testing.T) {
+			payload, err := os.ReadFile(filepath.Join(root, "vectors", "source-identities.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runReleasedSourceIdentityVectors(t, payload, true)
+		})
+	}
+}
+
+func TestRepositorySourceRejectsNonRC5Forms(t *testing.T) {
+	for _, input := range []string{
+		"file:///tmp/a", "http://git.example.com/a", "git://git.example.com/a",
+		"https://user@git.example.com/a", "https://git.example.com:8443/a",
+		"https://git.example.com/a%2Fb", "https://git.example.com/a?q=1",
+		"https://git.example.com/a#x", "https://git.example.com/a/../b",
+		"git@git.example.com:a b", "ssh://git@git.example.com/文書/a",
+		"https://git.example.com/a\u00a0b", "https://git.example.com/a\u0085b",
+		"https://git.example.com/a\u2003b", "https://git.example.com/a\u009fb",
+	} {
+		if _, err := parseRepositorySource(input); err == nil {
+			t.Errorf("parseRepositorySource(%q) unexpectedly succeeded", input)
+		}
+	}
+}
+
+func TestRepositorySourceLimitCountsUnicodeScalars(t *testing.T) {
+	const prefix = "https://git.example.com/"
+	prefixScalars := len([]rune(prefix))
+	valid := prefix + strings.Repeat("界", 4096-prefixScalars)
+	if len(valid) <= 4096 {
+		t.Fatalf("test source must exceed 4096 UTF-8 bytes, got %d", len(valid))
+	}
+	if _, err := parseRepositorySource(valid); err != nil {
+		t.Fatalf("rc.5-valid 4096-scalar source rejected: %v", err)
+	}
+
+	tooManyScalars := valid + "界"
+	if _, err := parseRepositorySource(tooManyScalars); err == nil {
+		t.Fatal("source above 4096 Unicode scalars unexpectedly succeeded")
+	}
+	if _, err := parseRepositorySource(prefix + string([]byte{0xff})); err == nil {
+		t.Fatal("source containing invalid UTF-8 unexpectedly succeeded")
 	}
 }

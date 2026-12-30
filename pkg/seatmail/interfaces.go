@@ -14,7 +14,7 @@ import (
 )
 
 // PeerEndpoint describes a resolved seat identity, verification public key,
-// and available transport addresses (e.g. "sanctuary-ipc": "/opt/haligward/run/<seat>/host.sock").
+// and available transport addresses (e.g. "sanctuary-ipc": "/opt/curator/run/<seat>/host.sock").
 type PeerEndpoint struct {
 	SeatID     string            `json:"seat_id"`
 	PublicKey  ed25519.PublicKey `json:"public_key,omitempty"`
@@ -84,7 +84,7 @@ type Transport interface {
 }
 
 // SanctuaryIPCTransport delivers canonical signed seatmail Messages over a
-// peer's Haligward Sanctuary Unix domain socket (host.sock) using the standard
+// peer's Curator Host Unix domain socket (host.sock) using the standard
 // newline-delimited JSON `enqueue` RPC.
 type SanctuaryIPCTransport struct {
 	Timeout time.Duration

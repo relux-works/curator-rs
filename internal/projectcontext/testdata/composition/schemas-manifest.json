@@ -1,9 +1,0 @@
-{
-  "schemas/project-context-leaf1-v1/adapter.schema.json": "dc8cb9181e840acf81a17a393ef637aac0bd109b0ac84599a8020224cf200f9b",
-  "schemas/project-context-leaf1-v1/common.schema.json": "0964da1390303168952186cd60b69972dd2ab2ca58c4970075b89a19a319bdf0",
-  "schemas/project-context-leaf1-v1/composition.schema.json": "3f0c83eca47706f089ad4f61e25017346d9a9cee2b6b561f10a39e0b56f874e8",
-  "schemas/project-context-leaf1-v1/control-receipt.schema.json": "757a7abc3f3f08e78ca1f6cc399869221ee9ef4e0a0ea34cd6c5d758661fa639",
-  "schemas/project-context-leaf1-v1/generation.schema.json": "2206776e29d527f22ef7e6b1a76115c0d782e3894bb332500d7606bec33592d4",
-  "schemas/v1/common.schema.json": "5035fa88248548d5f3ca0fb3c94e348afa3e6da6e6db190bbcd4603f03e75188",
-  "schemas/project-context-leaf1-v1/registration.schema.json": "129f0ea6e919735d61350f6a530c3096ad312a3f167a62d2ce7892f1e10a205b"
-}

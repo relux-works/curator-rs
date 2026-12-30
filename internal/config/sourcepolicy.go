@@ -28,6 +28,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,13 +38,97 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/relux-works/curator-rs/internal/buildrepo"
-	"github.com/relux-works/curator-rs/internal/gitcred"
 	"github.com/relux-works/curator-rs/internal/identifiers"
 	"github.com/relux-works/curator-rs/internal/identity"
 	"github.com/relux-works/curator-rs/internal/protocoljson"
 	"github.com/relux-works/curator-rs/internal/verr"
 )
+
+var (
+	repoSourceHostRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
+	repoSourceSSHUserRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	repoSourceSSHPathRE = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	repoSourceSCPRE     = regexp.MustCompile(`^(?:([A-Za-z0-9][A-Za-z0-9._-]{0,63})@)?([A-Za-z0-9][A-Za-z0-9.-]*):([A-Za-z0-9._/-]+)$`)
+)
+
+type repositorySource struct {
+	Git       string
+	Identity  string
+	Transport string
+}
+
+// parseRepositorySource accepts exactly the rc.5 HTTPS, SSH URI, and SCP
+// spellings and returns their shared canonical network-git identity.
+func parseRepositorySource(raw string) (repositorySource, error) {
+	if raw == "" || !utf8.ValidString(raw) || utf8.RuneCountInString(raw) > 4096 || strings.ContainsAny(raw, "%?#\\") || containsRepositoryWhitespaceOrControl(raw) {
+		return repositorySource{}, fmt.Errorf("repository git source is not in the released rc.5 grammar")
+	}
+	var host, repoPath, transport string
+	switch {
+	case strings.HasPrefix(raw, "https://"):
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Host == "" || parsed.Port() != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return repositorySource{}, fmt.Errorf("repository HTTPS source is invalid")
+		}
+		host, repoPath, transport = parsed.Hostname(), strings.TrimPrefix(parsed.Path, "/"), "https"
+	case strings.HasPrefix(raw, "ssh://"):
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Scheme != "ssh" || parsed.Host == "" || parsed.Port() != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return repositorySource{}, fmt.Errorf("repository SSH source is invalid")
+		}
+		if parsed.User != nil {
+			if _, password := parsed.User.Password(); password || !repoSourceSSHUserRE.MatchString(parsed.User.Username()) {
+				return repositorySource{}, fmt.Errorf("repository SSH username is invalid")
+			}
+		}
+		host, repoPath, transport = parsed.Hostname(), strings.TrimPrefix(parsed.Path, "/"), "ssh"
+		if !repoSourceSSHPathRE.MatchString(repoPath) {
+			return repositorySource{}, fmt.Errorf("repository SSH path must be portable ASCII")
+		}
+	default:
+		match := repoSourceSCPRE.FindStringSubmatch(raw)
+		if match == nil {
+			return repositorySource{}, fmt.Errorf("repository source must use HTTPS or SSH")
+		}
+		host, repoPath, transport = match[2], match[3], "ssh"
+	}
+	if !repoSourceHostRE.MatchString(host) || !validRepositoryPath(repoPath, transport == "ssh") {
+		return repositorySource{}, fmt.Errorf("repository host or path is invalid")
+	}
+	repoPath = strings.TrimSuffix(repoPath, ".git")
+	if repoPath == "" {
+		return repositorySource{}, fmt.Errorf("repository path is empty after canonicalization")
+	}
+	canonical := strings.ToLower(host) + "/" + repoPath
+	if utf8.RuneCountInString(canonical) > 4096 {
+		return repositorySource{}, fmt.Errorf("canonical repository identity exceeds 4096 Unicode scalars")
+	}
+	return repositorySource{Git: raw, Identity: canonical, Transport: transport}, nil
+}
+
+func containsRepositoryWhitespaceOrControl(value string) bool {
+	for _, r := range value {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validRepositoryPath(value string, asciiOnly bool) bool {
+	if value == "" || strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") || strings.Contains(value, "//") {
+		return false
+	}
+	if asciiOnly && !repoSourceSSHPathRE.MatchString(value) {
+		return false
+	}
+	for _, component := range strings.Split(value, "/") {
+		if component == "" || component == "." || component == ".." || strings.ContainsAny(component, ":\x00\r\n\t ") {
+			return false
+		}
+	}
+	return true
+}
 
 // SourcePolicyFileName is the machine policy filename beside the manager
 // configuration. SourcePolicySchemaVersion is the schema 1 version;
@@ -455,7 +540,7 @@ func ResolveRepositoryEndpoints(policy *SourcePolicy, gitURL, repository string)
 	}
 	var canonical string
 	if gitURL != "" {
-		parsed, err := buildrepo.ParseSource(gitURL)
+		parsed, err := parseRepositorySource(gitURL)
 		if err != nil {
 			return Resolution{}, fmt.Errorf("source_selection_invalid: invalid repository endpoint")
 		}
@@ -578,7 +663,7 @@ func parseRepositoryEntry(key string, raw any) (RepositoryPolicy, error) {
 		if !ok {
 			return RepositoryPolicy{}, verr.New(label+".pin", "%s: must be a listed endpoint URL", CodeRepositoryPolicyInvalid)
 		}
-		if _, err := buildrepo.ParseSource(pin); err != nil {
+		if _, err := parseRepositorySource(pin); err != nil {
 			return RepositoryPolicy{}, verr.New(label+".pin", "%s: pin is outside the closed repository grammar", CodeRepositoryPolicyInvalid)
 		}
 		if !seen[pin] {
@@ -619,7 +704,7 @@ func parsePolicyEndpoint(label string, index int, key string, raw any) (Endpoint
 	if !ok {
 		return Endpoint{}, verr.New(field+".url", "%s: must be a string", CodeRepositoryPolicyInvalid)
 	}
-	parsed, err := buildrepo.ParseSource(urlValue)
+	parsed, err := parseRepositorySource(urlValue)
 	if err != nil {
 		return Endpoint{}, verr.New(field+".url", "%s: endpoint is outside the closed repository grammar", CodeRepositoryPolicyInvalid)
 	}
@@ -627,7 +712,7 @@ func parsePolicyEndpoint(label string, index int, key string, raw any) (Endpoint
 		return Endpoint{}, verr.New(field+".url", "%s: endpoint canonicalizes to %q, want entry key %q", CodeRepositoryPolicyInvalid, parsed.Identity, key)
 	}
 	provider, ok := rawAuth.(string)
-	if !ok || !gitcred.ValidProvider(provider) {
+	if !ok || !identifiers.Valid(provider) {
 		return Endpoint{}, verr.New(field+".authentication", "%s: must be an opaque operator provider identifier", CodeRepositoryPolicyInvalid)
 	}
 	return Endpoint{URL: urlValue, Authentication: provider}, nil
@@ -728,7 +813,7 @@ func parsePolicyEndpointV2(label string, index int, key string, raw any, aliases
 		return Endpoint{}, verr.New(field+".url", "%s: must be a string", CodeRepositoryPolicyInvalid)
 	}
 	provider, ok := rawAuth.(string)
-	if !ok || !gitcred.ValidProvider(provider) {
+	if !ok || !identifiers.Valid(provider) {
 		return Endpoint{}, verr.New(field+".authentication", "%s: must be an opaque operator provider identifier", CodeRepositoryPolicyInvalid)
 	}
 	mirrorOf := ""
@@ -872,7 +957,7 @@ func parseRevision2EndpointURL(raw string) (string, int, bool, string, error) {
 		}
 		stripped = rebuilt + host + path
 	}
-	parsed, err := buildrepo.ParseSource(stripped)
+	parsed, err := parseRepositorySource(stripped)
 	if err != nil {
 		return "", 0, false, "", err
 	}
@@ -958,7 +1043,7 @@ func parseAliasTable(raw any) (map[string]AliasEntry, error) {
 			return nil, verr.New(label+".authentication", "%s: requires an authentication provider reference", CodeRepositoryPolicyInvalid)
 		}
 		provider, ok := rawAuth.(string)
-		if !ok || !gitcred.ValidProvider(provider) {
+		if !ok || !identifiers.Valid(provider) {
 			return nil, verr.New(label+".authentication", "%s: must be an opaque operator provider identifier", CodeRepositoryPolicyInvalid)
 		}
 		parsed := AliasEntry{Host: host, Authentication: provider}

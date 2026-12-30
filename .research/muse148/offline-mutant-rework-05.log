@@ -1,6 +1,0 @@
-=== RUN   TestMuse148OfflineBoundary
-    replay_test.go:349: network deny exit=0: MUSE148_NETWORK_CONTROL
---- FAIL: TestMuse148OfflineBoundary (0.22s)
-FAIL
-FAIL	github.com/relux-works/curator/.temp/TASK-261016-i5gwaf/offline-mutant-rework-03	0.509s
-FAIL

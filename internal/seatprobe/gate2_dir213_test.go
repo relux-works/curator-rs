@@ -976,7 +976,9 @@ func TestGate2Dir213_R3_Rows10And12And14And17To23_RemainingSecurityClosures(t *t
 	discAccess := newManifestAccess(os.Geteuid(), &SafetyContext{
 		CurrentUser:  "op",
 		OperatorHome: "/Users/op",
-		LookupUser:   func(name string) UserAccount { return UserAccount{Exists: true, Username: name, UID: 515, HomeDir: legSeatHome} },
+		LookupUser: func(name string) UserAccount {
+			return UserAccount{Exists: true, Username: name, UID: 515, HomeDir: legSeatHome}
+		},
 	})
 	disc, err := discoverManifest("alpha", legSeatHome, RegisterOptions{RunDir: discRunDir}, discAccess)
 	if err != nil {

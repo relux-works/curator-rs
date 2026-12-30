@@ -1,6 +1,9 @@
 package config
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -45,5 +48,62 @@ func TestSecurityPostureRevisionBExplicitKnobsStillWin(t *testing.T) {
 		if cfg.PostureSourceFor(knob) != "explicit" {
 			t.Errorf("%s source = %s", knob, cfg.PostureSourceFor(knob))
 		}
+	}
+}
+
+func writeSecurityPostureJSON(t *testing.T, dir, name string, value any) string {
+	t.Helper()
+	payload, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestSecurityPostureSchema1MachineRemainsPermissiveWithSystemPosture(t *testing.T) {
+	dir := t.TempDir()
+	machine := map[string]any{
+		"schema_version": SchemaVersion,
+		"skills_root":    filepath.Join(dir, "skills"),
+		"projects":       map[string]any{},
+	}
+	system := map[string]any{
+		"schema_version":   SchemaVersion2,
+		"security_posture": SecurityPostureHardened,
+		"locked":           []any{"security_posture"},
+	}
+	machinePath := writeSecurityPostureJSON(t, dir, "machine.json", machine)
+	systemPath := writeSecurityPostureJSON(t, dir, "system.json", system)
+	t.Setenv("CURATOR_SYSTEM_CONFIG", systemPath)
+	cfg, err := Load(machinePath, nil)
+	if err != nil {
+		t.Fatalf("Load schema-1 machine with a system posture: %v", err)
+	}
+	if cfg.EffectiveSecurityPosture() != SecurityPosturePermissive || cfg.SecurityPostureSource != "profile" {
+		t.Fatalf("schema-1 security posture = %q from %q, want permissive/profile", cfg.EffectiveSecurityPosture(), cfg.SecurityPostureSource)
+	}
+}
+
+func TestSecurityPostureSystemValueMustBeLocked(t *testing.T) {
+	dir := t.TempDir()
+	machine := map[string]any{
+		"schema_version":   SchemaVersion2,
+		"skills_root":      filepath.Join(dir, "skills"),
+		"projects":         map[string]any{},
+		"security_posture": SecurityPosturePermissive,
+	}
+	system := map[string]any{
+		"schema_version":   SchemaVersion2,
+		"security_posture": SecurityPostureHardened,
+	}
+	machinePath := writeSecurityPostureJSON(t, dir, "machine.json", machine)
+	systemPath := writeSecurityPostureJSON(t, dir, "system.json", system)
+	t.Setenv("CURATOR_SYSTEM_CONFIG", systemPath)
+	if _, err := Load(machinePath, nil); err == nil || !strings.Contains(err.Error(), "must lock security_posture") {
+		t.Fatalf("Load system posture without its required lock error = %v", err)
 	}
 }

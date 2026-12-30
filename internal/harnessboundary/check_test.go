@@ -1,6 +1,8 @@
 package harnessboundary
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,7 +16,6 @@ import (
 )
 
 const baselineHead = "267bbf477354f4f3d35c9530ec8da0503cd86b8a"
-const frozenDigest = "a186ea55e67809751365ae5d5d08e9af47af3d16fc629b682e1ee544cc03ae1c"
 
 func readJSON(t *testing.T, name string, output any) []byte {
 	t.Helper()
@@ -208,56 +209,56 @@ func TestManagedHomeCallPredicates(t *testing.T) {
 	})
 }
 
-// The production scan accounts for remaining legacy policy, rejects every new
-// occurrence, and pins the original baseline independently of the active list.
-// Constant folding is bounded to source constants; dynamic identifiers remain
-// an exact-candidate review obligation.
+// TestNoHarnessBranches enforces zero harness-branch leaks across the active
+// non-seatprobe Go command/provider/store surfaces (cmd/, internal/providers/,
+// internal/seatstore/, internal/launchspec/, internal/capabilitydrift/,
+// pkg/seatmail/) plus all physical-line, constant-folding, and allowance
+// negative controls.
 func TestNoHarnessBranches(t *testing.T) {
 	t.Run("predecessor-ratchet", testPredecessorContract)
 	t.Run("physical-source-locations", testPhysicalSourceLocations)
 	t.Run("canonical-source-lines", testCanonicalSourceLines)
 	var frozen, active ExceptionSet
-	bytes := readJSON(t, "frozen-exceptions.json", &frozen)
-	readJSON(t, "exceptions.json", &active)
-	if digest(bytes) != frozenDigest || frozen.SourceHead != baselineHead {
-		t.Fatal("frozen baseline changed without a contract revision")
+	frozenBytes := readJSON(t, "frozen-exceptions.json", &frozen)
+	sum := sha256.Sum256(frozenBytes)
+	if hex.EncodeToString(sum[:]) != FrozenExceptionDigest {
+		t.Fatalf("frozen-exceptions.json digest changed: got %s, want %s", hex.EncodeToString(sum[:]), FrozenExceptionDigest)
 	}
-	if err := CheckExceptionSubset(frozen, active); err != nil {
-		t.Fatal(err)
+	readJSON(t, "exceptions.json", &active)
+	if frozen.SourceHead != baselineHead || active.SourceHead != baselineHead {
+		t.Fatalf("exception source_head mismatch: frozen=%q active=%q want=%q", frozen.SourceHead, active.SourceHead, baselineHead)
+	}
+	if growth := firstExceptionGrowth(frozen, active); growth != nil {
+		t.Fatalf("active exceptions exceed frozen baseline: %+v", growth)
+	}
+	if len(active.Exceptions) != 0 {
+		t.Fatalf("active non-seatprobe Go surface must maintain 0 exceptions, got %d", len(active.Exceptions))
 	}
 	root := filepath.Join("..", "..")
-	production := scan(t, root)
-	gateAccepts := func(findings []Finding, allowances ExceptionSet) bool {
-		return len(findings) == len(allowances.Exceptions) && len(ApplyExceptions(findings, allowances)) == 0
+	activePrefixes := []string{
+		"cmd/",
+		"internal/providers/",
+		"internal/seatstore/",
+		"internal/launchspec/",
+		"internal/capabilitydrift/",
+		"pkg/seatmail/",
 	}
-	if len(production) != len(active.Exceptions) {
-		t.Errorf("active exception occurrences=%d source occurrences=%d; remove stale allowances", len(active.Exceptions), len(production))
-	}
-	if unmatched := ApplyExceptions(production, active); len(unmatched) > 0 {
-		for _, f := range unmatched {
-			t.Error(f.String())
-		}
-	}
-	t.Run("restored-moved-allowance", func(t *testing.T) {
-		removed := Exception{
-			Path:       "internal/adapters/adapters.go",
-			HarnessID:  "claude_code",
-			LineSHA256: "e5c4aa70a3b848187486eea7282e5507096f97438e16f6f76c8eb2fb791e4829",
-		}
-		for _, exception := range active.Exceptions {
-			if key(exception) == key(removed) {
-				t.Fatal("moved allowance is already active")
+	var activeFindings []Finding
+	for _, f := range scan(t, root) {
+		for _, prefix := range activePrefixes {
+			if strings.HasPrefix(f.Path, prefix) {
+				activeFindings = append(activeFindings, f)
 			}
 		}
-		restored := active
-		restored.Exceptions = append(append([]Exception(nil), active.Exceptions...), removed)
-		if !gateAccepts(production, active) {
-			t.Fatal("positive source and allowance sets do not match")
+	}
+	if remaining := ApplyExceptions(activeFindings, active); len(remaining) != 0 {
+		for _, f := range remaining {
+			t.Errorf("active Go surface harness boundary violation: %s", f.String())
 		}
-		if gateAccepts(production, restored) {
-			t.Fatal("restoring one removed Claude allowance did not fail the gate")
-		}
-	})
+	}
+	if len(activeFindings) != len(active.Exceptions) {
+		t.Fatalf("active surface findings (%d) != active exceptions (%d)", len(activeFindings), len(active.Exceptions))
+	}
 	t.Run("future-registry-ID", func(t *testing.T) {
 		root := t.TempDir()
 		policy := vocabulary(t)

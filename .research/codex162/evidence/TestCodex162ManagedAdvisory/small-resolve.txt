@@ -1,1 +1,0 @@
-passthrough entry auth.json is detached-pending: link target $RUN/codex/auth.json does not exist yet — log in to codex_cli to populate it

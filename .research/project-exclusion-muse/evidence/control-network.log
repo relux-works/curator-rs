@@ -1,6 +1,0 @@
-=== RUN   TestOfflineBoundary
-    replay_test.go:545: network deny exit=0 hits=2
---- FAIL: TestOfflineBoundary (0.78s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/project-exclusion-muse	0.975s
-FAIL

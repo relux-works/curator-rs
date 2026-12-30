@@ -116,8 +116,8 @@ locked validation and recovery, then rechecks its frozen manifest at publication
 
 ## Validation
 
-On Windows, Git-backed profile and project MCP caches obey the
-[measured metadata-root bound](windows-git-paths.md). An over-budget acquisition
+On Windows, Git-backed profile and project MCP caches obey the measured Windows
+Git metadata path budget (259 UTF-16 units). An over-budget acquisition
 returns `git_metadata_path_too_long` through `profile_source_invalid` before
 creating cache parents; it does not leave a partial clone or change existing
 home bytes. A short private metadata layout remains a separate follow-up.

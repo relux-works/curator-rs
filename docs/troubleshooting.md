@@ -1026,8 +1026,8 @@ it:
 On Windows the values name the `.exe` files, for example
 `"node-v1": "C:\\tools\\node\\node.exe"`.
 
-The bindings are documented in full in [Operator-trusted script
-interpreter bindings](script-interpreters.md).
+The bindings restrict declared script interpreters to explicit operator-approved
+executable paths.
 
 ### Enforced derivation reports
 

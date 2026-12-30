@@ -1,5 +1,0 @@
-cwd=$RUN/work
-argv=["$CODEX" "login" "--with-api-key"]
-exit=0
-Reading API key from stdin...
-Successfully logged in

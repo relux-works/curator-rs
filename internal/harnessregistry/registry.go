@@ -1,4 +1,4 @@
-// Package harnessregistry owns Haligward's closed harness descriptor catalog.
+// Package harnessregistry owns Curator's closed harness descriptor catalog.
 package harnessregistry
 
 import (

@@ -1,5 +1,0 @@
-Traceback (most recent call last):
-  File "$WORKTREE/.temp/TASK-261021-mw4laf/hygiene-check-01.py", line 7, in <module>
-    assert not re.search(r'/(?:Users|home)/[^\s/]+',s),p
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-AssertionError: .research/muse1411/replay_test.go

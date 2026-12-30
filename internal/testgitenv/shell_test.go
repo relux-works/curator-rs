@@ -15,7 +15,7 @@ func TestShellGateFixtureIsolation(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Fatal("gate fixture qualification requires bash")
 	}
-	script, err := filepath.Abs(filepath.Join("..", "..", ".github", "ci", "gate-selftest.sh"))
+	script, err := filepath.Abs(filepath.Join("testdata", "shell-ancestry-fixture.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}

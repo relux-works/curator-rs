@@ -27,17 +27,17 @@ type SeatAuthSyncSpec struct {
 // internal/seatprobe to run zero-side-effect Step-0 OS-isolation and
 // credential probes without leaking harness literals outside the registry.
 type SeatProbeTarget struct {
-	Name                 string
-	EnvID                string
-	Binary               string
-	HomeEnvVar           string
-	HomeFlag             string
-	AppDataEnvVar        string
-	ExtraEnv             map[string]string
-	VersionArgs          []string
-	AuthStatusArgs       []string
-	MinimalCallArgs      []string
-	LoginArgs            []string
+	Name                   string
+	EnvID                  string
+	Binary                 string
+	HomeEnvVar             string
+	HomeFlag               string
+	AppDataEnvVar          string
+	ExtraEnv               map[string]string
+	VersionArgs            []string
+	AuthStatusArgs         []string
+	MinimalCallArgs        []string
+	LoginArgs              []string
 	CredentialFiles        []string
 	AuthEnvVars            []string
 	BrowserPopupOnUnauth   bool
@@ -98,10 +98,10 @@ func DefaultSeatProbeTargets() []SeatProbeTarget {
 				"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true",
 				"AGY_CLI_DISABLE_AUTO_UPDATE":      "true",
 			},
-			VersionArgs:          []string{"--version"},
-			AuthStatusArgs:       []string{"models"},
-			MinimalCallArgs:      []string{"-p", "Reply with exactly OK.", "--output-format", "text", "--print-timeout", "20s"},
-			LoginArgs:            []string{},
+			VersionArgs:            []string{"--version"},
+			AuthStatusArgs:         []string{"models"},
+			MinimalCallArgs:        []string{"-p", "Reply with exactly OK.", "--output-format", "text", "--print-timeout", "20s"},
+			LoginArgs:              []string{},
 			CredentialFiles:        []string{"antigravity-oauth-token", "antigravity-cli/antigravity-oauth-token"},
 			AuthEnvVars:            []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 			BrowserPopupOnUnauth:   true,

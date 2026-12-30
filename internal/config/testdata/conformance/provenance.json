@@ -1,0 +1,24 @@
+{
+  "manager_config_v2_vectors_sha256": "34fd25ed30ba9cab51392eb45b8e9f48899dd562fbcf2a23649dbdb0246c2d08",
+  "manifest_sha256": "6f832d813efc768ea154a7d5076b512ab4be6aa9409d92e11469d21ea9bc69f5",
+  "overlay_schema_cases": {
+    "valid-overlay-git-git-uppercase.json": "b0a71bc432d238c3b486981f94723df6c4b24bfa25ab881cf0677b7d2007bf9e",
+    "valid-overlay-git-http-uppercase.json": "2b3c06515b91e232bb4668c5574fb72095c839343aee46532509aacd87750326",
+    "valid-overlay-git-https-uppercase.json": "a72352fb893ac0c45c3a6435cc98c682bb19f374a9d7f17ebcf45e97c2cc5cff",
+    "valid-overlay-git-scp-no-user.json": "9625f9db7d51a4de6bde1ac18d99dfb24f9d3ce5561ab918d5519c352fc6b0dd",
+    "valid-overlay-git-scp.json": "158870d7eba8e82999d6614dca087fbbd10fe72f11421736243b89f332c99bbb",
+    "valid-overlay-git-single-letter-host.json": "46c09e75fe8904a3b92c6ef223005fb36e6f154ef2c456a4d90aa11f3ae9581a",
+    "valid-overlay-git-ssh-uppercase.json": "2f3ac1c5d17b18c45013cfa162a753e91cc18837e672b66a326a669ad9da199c",
+    "valid-overlay-path-colon-later-segment.json": "2c09c29dfcb10bcf451a676d1cb60e2394eaca1d8e5021e5c147c0914b832d58",
+    "valid-overlay-path-relative.json": "776e74bb339a17e39b44caf44ca82a89fa7b9981a6e04193e1908c8f3a9340ea",
+    "valid-overlay-path-source.json": "e8f3e7b789130c642cd364d5db5b0d938c31dc3a969103cdfc5d8546aa1c0942",
+    "valid-overlay-path-windows-backslash.json": "18228565fe23685db38ce35dc2510c3c28625618b6ede1a40e7c8436af450321",
+    "valid-overlay-path-windows-double-slash.json": "c7512600679ae423837cc9530b06138544e31e07bb42dc5ed987a5bed29ef28f",
+    "valid-overlay-path-windows-lowercase-drive.json": "67f8d0810a298b6025a6f631c2231f73780d0410b440eb7d98bb3ebb7189c08f",
+    "valid-overlay-path-windows-slash.json": "c2f244a60c8b8c9e013d2f7552eff1c7020a6fe38cf0f3ddf3745c57b1fbb71a"
+  },
+  "overlay_vectors_sha256": "13eb8c662711cf9c3f86f4a4cc73b407b21923be435fb4c368f18c7f7fbce146",
+  "source_identities_sha256": "5a11e96878835217f5fa2bcf08f6644fa2e080df2fb7dd12c85b3a0ab5b44642",
+  "spec_pin": "2743676ec7706ae20042bda94424e714d65953a1",
+  "spec_repo": "relux-works/curator-spec"
+}

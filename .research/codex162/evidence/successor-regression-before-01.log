@@ -1,6 +1,0 @@
-=== RUN   TestCredentialLinkUnrecordedSymlinkRefuses
-    credential_link_test.go:567: keyring home records a pathless ambient credential: {Path: Isolation:shared Strategy:keyring-preferred SourceRole:native Backend:ambient BackendVersion:0.162.1 Provenance:provisioned pathSet:false}
---- FAIL: TestCredentialLinkUnrecordedSymlinkRefuses (0.71s)
-FAIL
-FAIL	github.com/relux-works/curator/internal/envprofile	1.029s
-FAIL

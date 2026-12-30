@@ -1,2 +1,0 @@
-Initial task-local audit: Python exit 1; AssertionError on required blank context in mutants/snapshot-reference-dangling-link.patch.
-The following git status made its shell wrapper exit 0; no passing audit is claimed.

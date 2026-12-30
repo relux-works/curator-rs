@@ -1,8 +1,0 @@
-mutant	test	exit
-skip-git	TestCodex162ExecSeedProfile	1
-repeated-profile	TestCodex162ExecSeedProfile	1
-auth-other-home	TestCodex162LinkedAuth	1
-root-git	TestCodex162GitSandbox	1
-trust-second	TestCodex162ProjectHookTrust	1
-root-git-extra-root	TestCodex162GitSandbox	1
-release	TestCodexCLI162VerifiedRelease	1

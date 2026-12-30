@@ -1,3 +1,0 @@
-version=codex-cli 0.162.1
-platform=darwin/arm64
-sha256=74c6a6d263f40d65f99c27a815275f5b4ed0bcc2baecc396b4cf3255498bdfc0

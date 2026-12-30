@@ -1,4 +1,0 @@
-cwd=$RUN/work
-argv=["$CODEX" "sandbox" "-c" "sandbox_mode=\"workspace-write\"" "--" "/bin/sh" "-c" "printf changed > \"$1\"" "probe" ".git/sentinel"]
-exit=1
-probe: .git/sentinel: Operation not permitted

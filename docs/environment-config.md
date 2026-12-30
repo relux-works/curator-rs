@@ -85,9 +85,8 @@ schema 2, including permission mode (environments §10.1/§10.2/§12.1/§12.2),
 the transitive system-module policy (E2), provider trust roots (E4), and
 the MCP environment passthrough bound (S4). Knob names, values, and
 diagnostics follow `protocol/environments.md` and manager profile §1. The
-historical audit narrative lives in
-[docs/security-audit-2026-09.md](security-audit-2026-09.md) and stays
-history; this file is the current usage reference.
+historical audit narrative lives in [git history](https://github.com/relux-works/curator-rs/blob/cdd14601f9ae5db31853cd31d11b318e0815c362/docs/security-audit-2026-09.md);
+this file is the current usage reference.
 
 All three knobs sit under one `environments` object:
 
@@ -241,8 +240,7 @@ with the existing owner-only protected DACL backend on Windows. `env resolve
 contents. Read-only resolve reports directory permission drift as stale; dry-run
 does not change modes.
 
-The file mode table is defined beside `EnvRootName` in
-[`internal/envprofile/managed.go`](../internal/envprofile/managed.go):
+The managed file mode table enforced by Curator:
 
 | Managed write | Unix mode |
 | --- | --- |

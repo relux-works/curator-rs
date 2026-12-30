@@ -1,6 +1,0 @@
-curator: alpha
-
-> skill-a  tag v1 abc1234  context:yes commands:a-tool [corp/audited]
-  skill-b  tag v2 def5678  context:no SUBSTITUTED
-
-j/k move · esc back · q quit

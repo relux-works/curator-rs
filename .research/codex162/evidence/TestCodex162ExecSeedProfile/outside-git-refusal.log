@@ -1,5 +1,0 @@
-cwd=/private/tmp
-argv=["$CODEX" "exec" "--ephemeral" "probe"]
-exit=1
-Reading additional input from stdin...
-Not inside a trusted directory and --skip-git-repo-check was not specified.

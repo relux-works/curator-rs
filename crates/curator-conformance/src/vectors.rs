@@ -220,7 +220,7 @@ pub enum Case {
         #[serde(default)]
         expect: Expect,
     },
-    /// One pure `haligward-core` / harness / identifier operation.
+    /// One pure `curator-core` / harness / identifier operation.
     Core {
         op: String,
         #[serde(default)]

@@ -1,8 +1,0 @@
-=== RUN   TestDraftStatusReportsUpToDateThroughCLI
---- PASS: TestDraftStatusReportsUpToDateThroughCLI (1.23s)
-=== RUN   TestDraftStatusNeedsInstallAfterRefreshWithoutInstall
---- PASS: TestDraftStatusNeedsInstallAfterRefreshWithoutInstall (1.72s)
-=== RUN   TestDraftStatusLiveMutationWithoutRefreshStaysCurrent
---- PASS: TestDraftStatusLiveMutationWithoutRefreshStaysCurrent (0.79s)
-PASS
-ok  	github.com/relux-works/curator/cmd/curator	4.094s

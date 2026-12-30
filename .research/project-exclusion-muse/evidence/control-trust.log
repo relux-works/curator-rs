@@ -1,8 +1,0 @@
-=== RUN   TestP1RootAndAncestors
-=== RUN   TestP1RootAndAncestors/AGENTS.md/root/trusted-false
-    replay_test.go:336: rules.context_load project_sources: [1]; want 0
---- FAIL: TestP1RootAndAncestors (3.99s)
-    --- FAIL: TestP1RootAndAncestors/AGENTS.md/root/trusted-false (3.78s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/project-exclusion-muse	4.299s
-FAIL

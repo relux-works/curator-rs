@@ -496,6 +496,7 @@ var pureImports = map[string]bool{
 func isPureImport(name, _ string) bool {
 	return pureImports[name]
 }
+
 var pureFormat = map[string]bool{"Errorf": true, "Sprint": true, "Sprintf": true, "Sprintln": true, "Append": true, "Appendf": true, "Appendln": true, "FormatString": true}
 var lexicalFilepath = map[string]bool{"Base": true, "Clean": true, "Dir": true, "Ext": true, "FromSlash": true, "IsAbs": true, "IsLocal": true, "Join": true, "Localize": true, "Match": true, "Rel": true, "Separator": true, "Split": true, "SplitList": true, "ToSlash": true, "VolumeName": true}
 

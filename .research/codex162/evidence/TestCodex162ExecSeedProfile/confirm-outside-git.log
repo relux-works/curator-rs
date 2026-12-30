@@ -1,4 +1,0 @@
-cwd=/private/tmp
-argv=["/usr/bin/git" "rev-parse" "--show-toplevel"]
-exit=128
-fatal: not a git repository (or any of the parent directories): .git

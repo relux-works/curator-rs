@@ -1,5 +1,5 @@
 // Package seatproxy implements the zero-secret credential-injecting proxy for
-// isolated Haligward seats (Mode A BASE_URL reverse proxy + Mode B selective
+// isolated Curator seats (Mode A BASE_URL reverse proxy + Mode B selective
 // HTTPS forward MITM proxy with ephemeral local CA).
 package seatproxy
 

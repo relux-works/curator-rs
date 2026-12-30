@@ -68,9 +68,9 @@ func TestUserPathOverridePrecedence(t *testing.T) {
 
 func TestUserPathDefaultMigration(t *testing.T) {
 	for _, tc := range []struct {
-		name                                 string
+		name                                  string
 		curator, haligward, archon, sanctuary bool
-		want                                 string
+		want                                  string
 	}{
 		{name: "fresh", want: ".curator"},
 		{name: "archon only", archon: true, want: ".archon"},

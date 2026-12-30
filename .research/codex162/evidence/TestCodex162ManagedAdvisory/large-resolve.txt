@@ -1,2 +1,0 @@
-environment_context_size_exceeded: root context 33666 bytes exceeds the codex_cli advisory of 32768
-passthrough entry auth.json is detached-pending: link target $RUN/codex/auth.json does not exist yet — log in to codex_cli to populate it

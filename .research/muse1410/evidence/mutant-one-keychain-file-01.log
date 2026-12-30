@@ -1,6 +1,0 @@
-=== RUN   TestMuse1410OfflineBoundary
-    replay_test.go:393: store boundary exit=0 want=1: MUSE1410_SYNTHETIC_STORE_CONTROL
---- FAIL: TestMuse1410OfflineBoundary (0.34s)
-FAIL
-FAIL	github.com/relux-works/curator/.temp/TASK-261018-ujp9nh/mutants/offline-one-keychain-file	0.636s
-FAIL

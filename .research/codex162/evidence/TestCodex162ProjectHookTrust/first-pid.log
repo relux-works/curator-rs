@@ -1,4 +1,0 @@
-cwd=$RUN/work
-argv=["/opt/homebrew/bin/tmux" "-S" "tmux.sock" "display-message" "-p" "-t" "first" "#{pane_pid}"]
-exit=0
-9440

@@ -65,7 +65,7 @@ type Resolved struct {
 // Resolver resolves and invokes configured providers for a machine config.
 type Resolver struct {
 	Config      *config.Config
-	LoadErr     error // non-nil when an existing or explicitly selected config failed to load
+	LoadErr     error             // non-nil when an existing or explicitly selected config failed to load
 	FlagMap     map[string]string // optional explicit CLI overrides by role
 	Getenv      func(string) string
 	LookPath    func(string) (string, error)

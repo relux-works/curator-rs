@@ -1,4 +1,4 @@
-//! `CONF-013` conformance harness for the Haligward Rust + Lean 4 stack.
+//! `CONF-013` conformance harness for the Curator Rust + Lean 4 stack.
 //!
 //! Five gates, each reporting through [`report::Report`] so that every printed
 //! `VECTOR` / `SUMMARY` line carries an explicit backend tag.

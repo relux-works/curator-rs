@@ -1,6 +1,0 @@
-=== RUN   TestFrozenSnapshot
-    replay_test.go:450: extra entry admitted
---- FAIL: TestFrozenSnapshot (0.01s)
-FAIL
-FAIL	github.com/relux-works/curator/.temp/TASK-261016-i5gwaf/snapshot-mutant-rework-03	0.178s
-FAIL

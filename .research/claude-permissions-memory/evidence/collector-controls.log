@@ -1,7 +1,0 @@
-{"control": "sanitized-positive", "exit": 0, "published": true}
-{"control": "ordinary-macos", "exit": 1, "published": false, "intended_rejection": true}
-{"control": "ordinary-macos-mutant", "exit": 0, "checker_violation_detected": true}
-{"control": "ordinary-linux", "exit": 1, "published": false, "intended_rejection": true}
-{"control": "ordinary-linux-mutant", "exit": 0, "checker_violation_detected": true}
-{"control": "flattened", "exit": 1, "published": false, "intended_rejection": true}
-{"control": "flattened-mutant", "exit": 0, "checker_violation_detected": true}

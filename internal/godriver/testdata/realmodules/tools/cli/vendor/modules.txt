@@ -1,8 +1,0 @@
-# example.test/board v0.0.0 => ../../pkg/board
-## explicit; go 1.23
-example.test/board
-# example.test/remoteconfig v0.0.0 => ../../pkg/remoteconfig
-## explicit; go 1.23
-example.test/remoteconfig
-# example.test/board => ../../pkg/board
-# example.test/remoteconfig => ../../pkg/remoteconfig

@@ -1,8 +1,0 @@
-{
-  "admitted": false,
-  "exit": 0,
-  "group": "claude",
-  "pins": {
-    "claude": "85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161"
-  }
-}

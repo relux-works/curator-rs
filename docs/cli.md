@@ -467,9 +467,7 @@ The command displays project skills and their configured source revisions across
 
 `project register`, `inspect`, `package`, `preview`, `approve`, `revoke` and
 `rebind` are the explicit operator controls for protected checkout registration
-and per-item admission. See [project admission](project-admission.md) for exact
-commands, request grammar, preview output, platform bounds and unsupported
-surfaces. These controls perform no composition or provider launch.
+and per-item admission. These controls perform no composition or provider launch.
 
 ### curator project add
 
@@ -780,7 +778,7 @@ Synopsis:
 curator global init
 ```
 
-Prerequisite: `curator bootstrap --skills-root <dir>` (see [curator bootstrap](#bootstrap)). Every `global`, `profile`, and `env` subcommand needs the global config that bootstrap writes; on a clean home they exit 1 with `global config not found: <path>` followed by the hint to run bootstrap first. Group-level help (`curator global --help`, `curator profile --help`, `curator env --help`, or `<group> help`) works without config. Subcommand flag help (for example `curator env resolve --help`) requires config and retains its flag usage and exit code 2.
+Prerequisite: `curator bootstrap --skills-root <dir>` (see [curator bootstrap](#curator-bootstrap)). Every `global`, `profile`, and `env` subcommand needs the global config that bootstrap writes; on a clean home they exit 1 with `global config not found: <path>` followed by the hint to run bootstrap first. Group-level help (`curator global --help`, `curator profile --help`, `curator env --help`, or `<group> help`) works without config. Subcommand flag help (for example `curator env resolve --help`) requires config and retains its flag usage and exit code 2.
 
 Initialize the global Skillfile after bootstrap:
 
@@ -1284,13 +1282,8 @@ curator profile graph <profile> [--json] [--source <dir>] [--env <id>]
 ```
 
 This read-only, offline command emits the machine contract
-[`curator-profile-graph/1`](../internal/profilegraph/schemas/curator-profile-graph-v1.schema.json).
-The [small command golden](../internal/profilegraph/testdata/small/graph.json)
-and [shared DAG/overlay golden](../internal/profilegraph/testdata/dag-overlays/graph.json)
-are captured through real command dispatch over synthetic immutable snapshots.
-The original illustrative graph remains `small/contract-example.json`.
-The executable grammar is in `cmd/curator/command_help.go`; this command does
-not change the separately versioned environment protocol.
+`curator-profile-graph/1`. This command does not change the separately
+versioned environment protocol.
 
 `<profile>` selects an installed profile by name. Its stored lock, recorded
 composition and exact local snapshots are authoritative. A newer checkout,

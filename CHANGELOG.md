@@ -441,7 +441,7 @@ All notable implementation changes are recorded here.
   mode, and entries are written atomically with their original permissions
   — a `0600` context file is no longer restored as `0644`. See
   [issue #106](https://github.com/relux-works/curator/issues/106) and
-  [the audit report](docs/security-audit-2026-10-inline.md).
+  [the historical audit report](https://github.com/relux-works/curator-rs/blob/cdd14601f9ae5db31853cd31d11b318e0815c362/docs/security-audit-2026-10-inline.md).
 - `env unmanage --restore-backups` restores a saved symlink entry as a
   link, atomically and without following its target (2026-10 inline audit
   N4, #106). Links in the parent route are still refused.
@@ -596,7 +596,7 @@ All notable implementation changes are recorded here.
   references, expanded-snapshot budget bypass through repeated blobs, restored
   file permissions widened, and inability to restore a saved symlink. These
   are not fixed in rc.3. See [issue #106](https://github.com/relux-works/curator/issues/106)
-  and [the audit report](docs/security-audit-2026-10-inline.md); remediation is
+  and [the historical audit report](https://github.com/relux-works/curator-rs/blob/cdd14601f9ae5db31853cd31d11b318e0815c362/docs/security-audit-2026-10-inline.md); remediation is
   tracked in `STORY-261004-3oognx`.
 - B3 cache-prune PRs are excluded from this release.
 

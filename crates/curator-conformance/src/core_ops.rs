@@ -1,5 +1,5 @@
-//! Table of pure operations replayed from `core` vectors: `haligward-core`
-//! decisions and the `haligward-wire` identifier/knob parsers that feed them.
+//! Table of pure operations replayed from `core` vectors: `curator-core`
+//! decisions and the `curator-wire` identifier/knob parsers that feed them.
 use crate::{
     outcome::{Coded, Expect, check_result, verdict_name},
     wire_cases,

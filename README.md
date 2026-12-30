@@ -41,22 +41,24 @@ the commands available in your installation. See the
 [Rust conformance harness](#curator-conformance-rust-conformance-harness)
 for verification details.
 
-The historical package, registry, installation and development workflows
-below also document the retired Go implementation. Its commands and release
-procedures can differ from the current Rust CLI.
+This repository also builds the active Go OS-seat, proxy, and firewall binaries
+(`cmd/curator-seat`, `cmd/curator-proxy`, `cmd/curator-firewall`). The retired
+Go CLI lives in `relux-works/curator-go`; the historical package, project
+`install`/`upgrade`/`gc`, and skill-registry workflow sections below document
+that retired CLI surface and can differ from the active Rust CLI (`curator --help`).
 
 ## What Curator manages
 
 Curator controls environment dependencies and runtime delivery:
 
-- **Skill packages**: `SKILL.md` plus context directories, with an implementation-neutral machine manifest (`agent-skill.json`, schemas 1 through 8) declaring commands, runtime layout, capabilities, and dependencies. The legacy `csk-skill.json` filename remains readable. See [Authoring CLI commands](docs/authoring-cli-commands.md) for command declarations, drivers, and worked examples.
+- **Skill packages**: `SKILL.md` plus context directories, with an implementation-neutral machine manifest (`agent-skill.json`, schemas 1 through 8) declaring commands, runtime layout, capabilities, and dependencies. The legacy `csk-skill.json` filename remains readable.
 - **Project manifests**: `Skillfile.json` and committed `Skillfile.lock.json`, like `package-lock.json`; machine source bindings and development substitutions remain private.
 - **Resolution**: Transitive dependency closures unified to one commit and one source identity per name, with activation modes.
 - **Installation**: Context and runtime separation, install markers with content hashes, a commit-keyed runtime store, command shims, managed per-agent adapters.
 - **Scopes**: Project, global, and hybrid (machine-stored, per-project activation).
 - **MCP requirements**: Read-only verification of declared MCP servers against agent configuration surfaces.
 - **Security**: Source allowlists, declared capability boundaries, zero code execution during install, and an audit registry client (Ed25519 signed records, deny-wins federation, snapshot verification).
-- **Operator credentials**: Per-repository SSH selection and scoped HTTPS token sources for external build repositories, matched by canonical source identity and never selectable by a package. The default install lane binds SSH selections through the manager wrapper without an inherited `GIT_SSH`. Private HTTPS fetches use a manager-owned, host-pinned askpass broker; public HTTPS can remain anonymous. See [SSH credentials](docs/build-ssh.md) and [HTTPS credentials](docs/build-https.md). See [External build repositories](docs/external-build-repositories.md) for declaring `build_repositories`, locked commits, and local development substitution.
+- **Operator credentials**: Per-repository SSH selection and scoped HTTPS token sources for external build repositories, matched by canonical source identity and never selectable by a package. The default install lane binds SSH selections through the manager wrapper without an inherited `GIT_SSH`. Private HTTPS fetches use a manager-owned, host-pinned askpass broker; public HTTPS can remain anonymous.
 
 ## Registry client guarantees
 
@@ -65,19 +67,6 @@ Curator binds persisted rollback and equivocation state to the canonical registr
 Registry requests use bounded per-attempt and total deadlines. GET requests retry network failures, `429`, and `503` at most twice after the first attempt. Publication retries the exact body only with its deterministic `Idempotency-Key`; other client errors and unsafe requests are never retried. Redirects are rejected so a registry cannot move a request or bearer token to another endpoint.
 
 Canonical skill stores preserve unmanaged content. Install refuses named stale siblings or selected destinations without proven preceding ownership before publishing installation targets. Source ownership requires a readable regular marker, reached without links, whose JSON object carries recognized schema 5 or 6 and names that node. Invalid build evidence remains repairable; missing, unreadable or mismatching ownership evidence refuses with `source_ownership_unproven`. Owned content can still be updated or removed. Adapter takeover and backup rules remain unchanged.
-
-## Book
-
-The standalone Russian [Curator book](docs/book/ru/00-dlya-kogo.md) explains
-context layers, profiles, managed homes, environments, launch routes, MCP and
-the accepted project-context design. The [outline](docs/book/OUTLINE.ru.md) maps
-the chapters, CLI scenarios and glossary.
-
-Build with `docs/book/build.sh` (pandoc 3.x, WeasyPrint 69+, PT fonts).
-The output is `docs/book/curator-book.ru.pdf`, which is ignored by Git.
-Run `docs/book/check-figures.sh` to verify figure inventory and source hashes.
-PlantUML/Graphviz render commands, tooling tests and artifact locations are in
-[book tooling](docs/book/README.md).
 
 ## Commands without profile setup
 
@@ -124,7 +113,7 @@ selection with `curator-configurator get startup_verification --json`; edits use
 Unsafe immutable-store paths refuse at every level, including `--repair`;
 strict repair can restore ordinary bytes only after structural checks pass.
 
-Compiled builds default to portable execution mode using an authenticated manager/worker session. Verified execution mode (`execution.mode: verified`) is an explicit non-fallback selection: because this release ships no platform provider, a missing, unhealthy, incompatible, or drifted provider fails closed rather than falling back to portable execution. Portable, verified, legacy assurance-blind, cross-provider, and capability-drifted cache entries occupy disjoint cache key identities, and every adopted or published artifact carries the exact build-session receipt used at dispatch. Language source-closure adapters (Rust, SwiftPM, npm, pnpm, Yarn Classic, and Modern Yarn) bind ecosystem toolchains and resolve immutable source snapshots. See [docs/authoring-language-adapters.md](docs/authoring-language-adapters.md) for adapter authoring contracts and [docs/source-closure-adapter-conformance.md](docs/source-closure-adapter-conformance.md) for cross-adapter conformance.
+Compiled builds default to portable execution mode using an authenticated manager/worker session. Verified execution mode (`execution.mode: verified`) is an explicit non-fallback selection: because this release ships no platform provider, a missing, unhealthy, incompatible, or drifted provider fails closed rather than falling back to portable execution. Portable, verified, legacy assurance-blind, cross-provider, and capability-drifted cache entries occupy disjoint cache key identities, and every adopted or published artifact carries the exact build-session receipt used at dispatch.
 
 ## Compiled-command status, diagnostics, and repair
 
@@ -132,11 +121,11 @@ Compiled builds default to portable execution mode using an authenticated manage
 
 Supported currentness codes include `up-to-date`, `current`, `not-installed`, `needs-install`, `content-drift`, `unresolvable`, `invalid-marker`, `unsupported-marker`, `build-command-drift`, `build-context-exposed`, `build-source-drift`, `build-input-drift`, `unsupported-build-driver`, `unusable-build-toolchain`, `missing-build-artifact`, `corrupt-build-receipt`, `build-artifact-drift`, `corrupt-build-cache`, `untrusted-build-cache`, `unsupported-build-platform`, `build-state-changed`, and `unknown-build-state`. Cause subcodes for `build-input-drift` are `build-root`, `target`, and `unattributed`.
 
-Run `curator install` or `curator upgrade` to reconcile drifted or missing build state. See [docs/compiled-commands.md](docs/compiled-commands.md) for status codes, cause subcodes, logical cache key derivation, and repair semantics. For troubleshooting procedures, see [docs/troubleshooting.md](docs/troubleshooting.md).
+Run `curator install` or `curator upgrade` to reconcile drifted or missing build state. For troubleshooting procedures, see [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Maintenance and the build-cache grace period
 
-`curator gc` executes maintenance to sweep unreferenced runtime store entries and compiled build cache artifacts. Garbage collection acquires an exclusive lock on the manager home directory and enforces a 24-hour grace period for unreferenced cache items. See [docs/compiled-commands.md](docs/compiled-commands.md) for maintenance locking and garbage collection criteria.
+`curator gc` executes maintenance to sweep unreferenced runtime store entries and compiled build cache artifacts. Garbage collection acquires an exclusive lock on the manager home directory and enforces a 24-hour grace period for unreferenced cache items.
 
 ## Commands
 
@@ -466,13 +455,6 @@ then refused as `mcp_inline_approval_unsupported`, including purported approvals
 The stage-A `npx`/`uvx` operands require the closed exact-version pin forms;
 legacy package byte bounds still apply alongside the new scalar bounds.
 
-Focused checks:
-
-```bash
-env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/projectmcp ./internal/projectmcpstate
-env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/envprofile ./cmd/curator -run TestProjectMCP
-```
-
 ## Profile package MCP first install
 
 `curator profile mcp status <profile>` inspects the separate per-record native
@@ -520,378 +502,23 @@ Curator conforms to an open specification. Independent implementations include [
 
 ## Development
 
-Work tracking (`knowledge`, `taskboard`, `release`) lives in Axiloom. Automated gates run under `.github/ci/` and mirror `Makefile` targets; see [docs/ci-gates.md](docs/ci-gates.md) for gate definitions, evidence paths, platform carve-out rules, and suite consumption requirements.
+Work tracking (`knowledge`, `taskboard`, `release`) lives in Axiloom. Automated gates run under `.github/ci/` and mirror `Makefile` targets; see [docs/ci-gates.md](docs/ci-gates.md) for gate definitions, CI workflows, and release checks.
 
-### Tools
+### Verification and active Go/Rust lanes
 
-The platform case gate checks scoped skip declarations against exact package,
-test, GOOS and measured filesystem capability. `bash .github/ci/case-folding-probe.sh`
-reports `folding` or `sensitive` for the fixture temporary filesystem; the gate
-records that observation in `case-folding.txt` beside its other evidence.
-Run `bash .github/ci/gate-selftest.sh` to check policy fixtures; keep local logs
-under `.temp/`. These synthetic streams do not qualify native platform behavior.
-
-Local SSH signer inspection uses OpenSSH `ssh-keygen -Y verify` with inherited
-signer/signature pipes on Unix. Windows uses ordinary temporary input files in
-an atomically created owner-only directory, including protected DACLs. Inputs
-are removed after every verifier result or launch failure; only the selected
-temp parent's timestamp may change. Managed homes and public keyrings retain
-strict content, identity and timestamp witnesses. OpenPGP inspection uses `gpgv`
-and an existing private public-keyring directory; it never initializes
-`GNUPGHOME`. Windows executable import descriptors, names, ordinal entries and
-IAT bounds are validated before selecting native, MSYS or Cygwin paths.
-Malformed or ordinal-only inventories remain unavailable. Test keyrings use the
-private-directory API. Directory read-purity witnesses use current handle
-metadata and retain mtime and identity checks.
-Run `curator env status --json` to inspect `verification`, or
-`curator env status --check` to reject failed or unavailable evidence.
-Focused checks are
-`go test ./internal/envprofile -run 'Test(ReadPuritySSHSignatures|ReadPuritySSHNamespaceVerdict|GPGSignaturePipe|ReadPurityDirectoryHandleWitness|ReadOnlyGPGKeyringPrivateBoundary|SignatureFilesRealSSH|SignatureFileTransport|SignaturePEImportValidation|SignatureScratchWitness)'`;
-keep captured test output under `.temp/`.
-
-The draft store qualification reader and historical compatibility checker are
-documented in [startup verification](docs/startup-verification.md#store-qualification-tools).
-Run `go test -p=1 -parallel=1 ./internal/storecompatibility` for the exact-partition
-controls; `go run ./tools/check-store-compatibility -input .temp/store-replay.jsonl`
-checks an actual complete replay stream. Save reports under `.temp/`.
-
-For managed Claude gateway settings, configure
-`curator env config set claude_settings_mode.<profile> read-only`, then run
-`curator env resolve claude_code --profile <profile> --repair`. The managed-home
-outputs, mode diagnostics and atomic replacement contract are documented in
-[environment configuration](docs/environment-config.md#read-only-claude-settings-admission-contract-a).
-Focused checks are `go test ./internal/envprofile -run '^TestClaudeReadOnlySettings'`
-and `go test ./cmd/curator -run '^TestEnv(ConfigClaudeSettingsMode|ClaudeReadOnlySettings)$'`;
-keep local test logs under `.temp/`.
-
-[`curator profile graph`](docs/cli.md#profile-graph-contract) inspects an installed
-profile offline, or previews a local package tree with `--source <dir>`.
-Use `curator profile graph <profile> --json [--env <id>]` for versioned JSON;
-without `--json` it prints the same graph and exact per-document totals.
-It writes only stdout/stderr. Schema and command goldens live under
-`internal/profilegraph/`. Run
-`GOFLAGS= go test ./internal/profilegraph/... ./cmd/curator/...` and
-`GOFLAGS= go vet ./...`; save execution logs under `.temp/`.
-The full envprofile suite is a separate, approximately 30-minute lane.
-
-Build SSH executable selection, fixed wrapper policy, prerequisites and hosted
-controls are documented in [build-ssh.md](docs/build-ssh.md). The hosted-only
-real-client control is `go run ./.github/ci/openssh89 <fixture> <commit> <user>`
-from the OpenSSH 8.9 CI fixture; never run it on an operator host. Ordinary
-capture controls run with `go test ./internal/install -run
-'^TestDefaultTransportInstallScopes$'`; their logs go to the CI job output.
-
-`.github/ci/required-tests.py LOG TEST [TEST ...]` checks exact named PASS
-records in a `go test -json` log. Filtered cold-repository CI steps keep their
-logs in the job workspace and refuse absent, renamed or skipped witnesses.
-Run `go test ./tools/ciworkflow -run 'TestRequiredTests|TestReleaseBuild'` for
-checker controls and the release platform-tag exclusion gate.
-
-Canonical Test/Race lanes require the same-head artifact from the separate
-`store-v1-compatibility` job. Revalidate it locally with
-`go run ./tools/check-store-compatibility -dir .temp/store-v1-compatibility -commit <full-head>`;
-then export its absolute directory as `CI_STORE_COMPATIBILITY` before running
-the gate or native shard inventory. The artifact contains `head.txt`, the
-complete `replay.jsonl` and `report.json`. It authorizes routing only the four
-historical store families; counts alone cannot authorize that routing.
-
-`tools/envprofilerace` partitions the native `internal/envprofile` race-build
-list into eight deterministic name-hash shards plus a dedicated shard for the
-measured ownership mutation suite, with exact `-run` selectors. CI runs
-`go run ./tools/envprofilerace -shard 0 -dir .temp/ci-evidence/envprofile`
-(with indices 0 through 8) in isolated homes. Each shard retains the 60m package
-timeout and must finish below 1800s. The Race job downloads every same-platform
-artifact and `test-gate.sh` invokes
-`go run ./tools/envprofilerace -mode merge -dir .temp/envprofile-shards -out .temp/envprofile-merged.json`
-to require the full current test list, exact source/platform, passing packages,
-and exactly one completed event for each selected top-level test. New tests
-are assigned automatically. The existing platform-case gate checks required
-subcases and every skip against the combined shard and remaining-package JSON;
-no platform obligation is excluded. Raw streams and manifests are uploaded as
-`envprofile-race-<platform>-<index>` artifacts; combined evidence remains in
-`race-evidence-<platform>`. Run `go test ./tools/envprofilerace ./tools/ciworkflow`
-for coverage, refusal and workflow wiring controls.
-
-The `-lane windows-test` mode runs the ordinary Windows `internal/envprofile`,
-`internal/install` and `cmd/curator` tests across four shared jobs, with indices
-0 through 3. Each retains the 120m package timeout and must finish below 3600s.
-Run `go run ./tools/envprofilerace -lane windows-test -shard 0 -dir .temp/ci-evidence/windows-shard`
-on native Windows. The Test job downloads `windows-test-shard-<index>` artifacts
-and uses `go run ./tools/envprofilerace -lane windows-test -mode merge -dir .temp/windows-test-shards -out .temp/windows-merged.json`
-to admit the complete per-package native inventories and actual completions.
-Only the resulting `.packages` list removes packages from execution; their full
-JSON still reaches the unchanged platform gate in `test-evidence-windows-latest`.
-All race selectors retain their previous behavior.
-
-The `-lane unix-test` mode reuses that same ordinary-test discovery, hash selector,
-execution and admission engine for Linux (three shards) and macOS (five shards).
-It runs the same three packages at the unchanged `60m` timeout and admits only
-package times strictly below `1800s`. Run
-`go run ./tools/envprofilerace -lane unix-test -shard 0 -dir .temp/ci-evidence/unix-shard`
-on the native platform; merge downloaded `unix-test-shard-<runner>-<index>`
-artifacts with
-`go run ./tools/envprofilerace -lane unix-test -mode merge -dir .temp/unix-test-shards -out .temp/unix-merged.json`.
-The existing Test job still executes every remaining package and enforces the
-unchanged full platform-case ledger against the original combined JSON. Native
-inventories, source/platform/lane, exact selectors, actual completions and budget
-are checked before package removal. New tests enter the stable hash automatically;
-missing or stale evidence fails admission. The five explicit native jobs share
-packages without a package matrix. Test commands use an absolute disposable HOME
-and clear Git, SSH, agent and XDG selectors. Outputs stay under `.temp/` and in
-uploaded artifacts, as for the Windows mode. Native runtime evidence is required
-in addition to tool and workflow fixture controls.
-
-Marker/snapshot schemas use jsonschema/v6 with the shared `internal/schemaregexp`
-adapter. Fixed hexadecimal revisions and digests use exact byte checks without
-regexp2's timeout clock. Other ECMA patterns retain regexp2 v1.11.5 and its
-one-second timeout, with serialized matches to protect concurrent idle restarts.
-Backend errors surface as typed engine errors rather than pattern mismatches;
-error text does not render backend input. Run
-`go test -p 1 -parallel 2 ./internal/schemaregexp ./internal/envmarker ./internal/envsnapshot`
-for injected timeout, valid/invalid revision, schema and carrier controls.
-The full snapshot destination tests require private ancestor directories.
-Keep validation output under `.temp/`.
-
-New Codex managed homes use provisioning seed revision C: top-level `projects`
-and `mcp_servers` are excluded, while unrelated decoded TOML values survive.
-Existing A/B/C and pre-rule seeds keep their bytes and recorded revision.
-The complete marker-7 carrier is validated offline against pinned schemas;
-node credential activation remains unsupported by this manager.
-Run the seed and carrier checks with
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/envprofile ./internal/envmarker -run 'TestCodexSeedC|TestMarker7' -count=1`.
-Run `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/envauthority ./internal/envprofile ./internal/install ./cmd/curator -run 'Test(ManagedAuthority|CredentialAuthorityEntryPoints|MigrationNodeAuthorityBeforeRecovery|Operation.*Authority|TransactionRecoveredAuthority|AuthorityChange|CaptureCredentialAuthority|GlobalCredentialAuthorityEntries|InstallCredentialAuthority)' -count=1`
-for manager-wide authority admission before mutation and recovery, with synthetic
-node refusals and per-home controls. The seed checks include 19 isolated narrowing
-plants, including a gate moved after recovery. Go writes test artifacts to its
-configured cache and disposable test directories; validation logs belong under `.temp/`.
-
-Windows Git acquisitions enforce a [measured metadata path budget](docs/windows-git-paths.md)
-before creating clone/cache directories. Over-budget roots receive
-`git_metadata_path_too_long`; use a short manager home. Unix path behavior is
-unchanged. Run `env -u GIT_DIR -u GIT_WORK_TREE go test -count=1 ./internal/gitops ./internal/testgitenv`
-for the metadata budget, actual Windows limit and fixture lifecycle controls;
-keep local evidence under task-scoped `.temp/`.
-
-Native profile/global ownership regression checks run separately with
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./cmd/curator -run '^TestGlobalNativeOwner'`,
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/envprofile -run '^TestNativeSkillOwner'`,
-and `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/adapters -run '^TestGlobalProfileOwner'`.
-They use temporary homes; keep validation logs under `.temp/`. See
-[native profile skills](docs/native-profile-skills.md) for the ownership contract.
-
-The [native permissions and memory research](.research/permissions-memory/README.md)
-uses opt-in Go probes, Python 3, Git and macOS `sandbox-exec`. Run
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./.research/permissions-memory -count=1 -v`;
-exact-digest vendor opt-ins and fresh `.temp/` evidence roots are documented
-in its guide. `collect.py` publishes bounded synthetic observations. Complete
-Codex/Muse permissions and memory-off surfaces remain unqualified.
-
-For explicit project-context packaging and approval, see
-[project admission](docs/project-admission.md). The new `project register`,
-`inspect`, `package`, `preview`, `approve`, `revoke` and `rebind` controls use Go
-and Git; they create protected admission state and perform no native launch.
-Observed root loss requires explicit rebind, even with a full approval ledger.
-Previews retain approved skill
-semantics and refuse known native login-state files before snapshot publication.
-Run `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/projectcontext -count=1`
-and the documented opt-in Go-overlay mutation lane. Keep logs in `.temp/`.
-
-The [project lease manager](docs/project-leases.md) provides stable Werkstatt
-homes and protected session lifetime operations for composition integration.
-Run `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/managerlock ./internal/projectlease ./internal/scopes`
-for lease, transaction, GC and bounded narrowing controls. Store local logs and
-private build caches under `.temp/`; no project launch CLI is exposed yet.
-
-`project inspect` separates source mode from item admission and reports the
-mandatory native-project isolation notice. The derived composition API and its
-refusal boundaries are documented in
-[project composition](docs/project-composition.md), including mode-bound strict
-and explicitly enabled native-project records and separate profile-only outputs.
-It uses Go and Git to render profile-first instructions and metadata-only receipts from protected inputs.
-Run `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/projectcontext -run TestComposition -count=1`
-and `env -u GIT_DIR -u GIT_WORK_TREE CURATOR_PROJECT_COMPOSITION_MUTANTS=1 go test ./internal/projectcontext -run '^TestCompositionNarrowingMutants$' -count=1 -v`
-for its behavior, 57 pinned grammar vectors and bounded mutation controls.
-Keep logs and private caches under `.temp/`; preview outputs remain in memory
-and publication retains supporting records under the manager's project-context
-namespace without changing the selected profile lock.
-
-The profile MCP editor uses Go and the existing TOML parser. Run
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/mcpnative ./internal/transaction ./internal/config`
-and the [writer consumer checks](docs/profile-mcp-native-writer.md#validation).
-Keep private homes, Go state, logs and narrowing plants under task-scoped
-`.temp/`; the CLI writes protected records below the configured manager home.
-Its profile and project MCP entry points also run the manager-wide credential
-authority gate; the writer guide documents the paired node/per-home checks and
-six bounded admission/publication narrowing controls.
-
-The internal [Claude project-home adapter](docs/project-claude-adapter.md)
-adds manager settings, explicit empty MCP, receipts and a version-bound launch
-contribution. Run `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/projectcontext -run TestClaude -count=1`
-and the documented `CURATOR_PROJECT_CLAUDE_MUTANTS=1` lane; store logs in `.temp/`.
-The typed certification report keeps unsupported strict tuples refused.
-Claude homes program `claudeMdExcludes` with the operator's native
-`.claude/CLAUDE.md` and `.claude/rules/**`, plus `CLAUDE.md`,
-`.claude/CLAUDE.md` and `CLAUDE.local.md` in strict ancestors of the launch
-project's Git toplevel (the launch directory outside Git). Lexical and
-canonical paths match literally; only the native rules suffix recurses.
-Project files, all `AGENTS.md` forms and the composed profile remain eligible.
-The two operator-native patterns remain excluded even for a project rooted
-at the operator home. Repair preserves user exclusions and unrelated settings,
-and refreshes Curator-owned ancestor entries when the project changes.
-Project composition retains its existing native-memory exclusions separately.
-See [the settings and ownership contract](docs/environment-config.md#claude-instruction-exclusions).
-Missing policy entries require `env resolve --repair`. Run focused checks with
-`env -u GIT_DIR -u GIT_WORK_TREE go test -p 1 ./internal/claudememory ./internal/envprofile -run 'TestMerge|TestReconcile|TestAncestor|TestProjectRoot|TestMissingAncestor|TestClaudeAncestor|TestClaudeNativeMemory|TestClaudeNativeRulesMissingIsStale' -count=1`.
-The optional `TestPinnedClaudeMemoryExclusion` additionally needs Node.js and
-`CURATOR_CLAUDE_MEMORY_SPECIMEN` pointing to the exact Claude Code 2.1.314
-distribution checked by the test. It executes only the extracted memory filter
-against disposable files, without starting Claude or contacting a provider;
-it does not qualify complete session discovery. Keep validation logs in `.temp/`.
-The explicit `native-project` preparation uses dedicated profile-only document
-inputs and reports "project sources not isolated". Launch also refuses while
-manager permissions and memory-off remain unqualified; the adapter guide links
-the exact evidence gaps and proposed qualification probes.
-
-The [Codex composition delivery API](docs/project-adapter-codex.md) uses Go
-and Git to render inspectable native-project plans with profile-only roots,
-admitted skills/MCP and a receipt-bound pinned native system-skill bundle.
-Native-project launch and prepared publication currently refuse because the
-repository MCP permission keys survive manager argv and change the actual
-exposed tools. A digest preflight still permits a post-check native read;
-restored config bytes pass while the loaded tool remains callable. Trusted
-previews retain native project prose/config. Run
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/projectadapter ./internal/projectcontext -count=1`.
-The guide documents native opt-in regressions, bundle provenance, narrowing
-controls and task-local `.temp/` evidence.
-The [unattended lane launch design note](docs/design/unattended-lane-launch.md)
-proposes the launch profile for unattended agent lanes, an owner-approved
-project trust policy over the workspace trust ledger, and their threat model.
-The [profile skill runtime design](docs/design/profile-skill-runtime.md)
-proposes full/runtime skill installation through profiles, enrollment readiness,
-and a later lock-bound command root. Its acceptance matrix defines future
-implementation tests. For this design-only change, use `git diff --check`
-and verify the pinned source references with `git show`; save review evidence
-under `.temp/`.
-The [offline Muse project adapter](docs/project-adapter-muse.md) copies retained
-strict composition bytes into a new four-XDG allocation and checks its complete
-receipt. Both strict and native-project launch contributions currently refuse
-missing mandatory native qualification. Run
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/projectadapter ./internal/projectcontext -run TestMuse -count=1`
-and `env -u GIT_DIR -u GIT_WORK_TREE CURATOR_MUSE_ADAPTER_MUTANTS=1 go test ./internal/projectadapter -run '^TestMuseNarrowingMutants$' -count=1 -v`.
-These use Go and Git with disposable fixtures; store logs/caches under `.temp/`.
-
-For the pinned Codex project-source exclusion probes, use
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./.research/project-exclusion-codex -count=1 -v`.
-Vendor tests skip unless `CODEX_EXCL_BINARY` selects the exact build and
-`CODEX_EXCL_RUN_ROOT` names a fresh task-local `.temp/` directory. The
-[harness guide](.research/project-exclusion-codex/README.md) documents Go,
-Seatbelt, stdio MCP, fixture outputs and expected-red controls; the
-[qualification record](docs/qualification/project-source-exclusion-codex.md)
-records the incomplete strict-context boundary.
-
-The [Claude project-source exclusion harness](.research/project-exclusion-claude/README.md)
-uses Go, Python 3, Git and macOS `sandbox-exec`. Run
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./.research/project-exclusion-claude -count=1 -v`;
-vendor probes require the pinned binary opt-in and write evidence under `.temp/`.
-See its README for gated replay, MCP fixtures and expected-red controls.
-
-The [Claude permissions and memory replay](.research/claude-permissions-memory/README.md)
-measures 2.1.305 and 2.1.307 separately using the same offline tools. Run
-`env -u GIT_DIR -u GIT_WORK_TREE go test ./.research/claude-permissions-memory -count=1 -v`.
-Its guide lists exact-digest opt-ins, per-atom verdicts, Python collectors and
-narrowing controls; private fixtures go under `.temp/`.
-
-On Unix, umbrella providers (including `curator run`) receive INT, TERM, HUP
-and QUIT sent to the curator PID. Curator waits for the provider: normal exit
-codes pass through and signal deaths return `128 + signal`. A provider that
-ignores TERM keeps curator waiting; there is no timeout or forced escalation.
-The provider has a separate process group and takes the controlling terminal
-foreground when curator owns it, so terminal Ctrl-C reaches the provider once.
-Provider stop/continue follows the curator wrapper, and terminal foreground
-ownership is restored on completion. The provider owns forwarding to its
-descendants. Argv, environment and stdio pass through as before; non-Unix
-execution is unchanged.
-Run `go test ./cmd/curator -run '^TestUmbrellaProvider' -count=1` for compiled
-provider signal, exit, transport, job-control and lifecycle controls; keep logs
-in `.temp/`.
-
-Run `go test ./cmd/curator -run 'Test(RegisteredSubcommandHelpNoWrites|CommandHelp)'`
-for built-in and nested command help, zero-write snapshots, the init positive
-control, provider passthrough, and narrowing mutants. Keep logs under `.temp/`.
-Command help is available as `curator <command> -h`, `--help`, or
-`curator help <command>`; a help-looking argument after `--` remains an operand.
-
-Run `go test -count=1 ./tools/ciworkflow/` to validate Linux CI cache isolation,
-workflow concurrency, and fork routing. CI initializes private Go state with
-`bash .github/ci/isolate-go-state.sh`; its environment records go to
-`GITHUB_ENV`, and caches stay under `RUNNER_TEMP`. See
-[the runner isolation contract](docs/self-hosted-runner-setup.md#linux-job-isolation-and-scheduling).
-Store local test and workflow lint logs under `.temp/`.
-
-Run `go test ./internal/audit -run 'Test(VerdictCacheBindsEffectiveCapabilities|CapabilityCacheRulesetRetainsOldRecords)'`
-for effective-capability cache equality and prior-record retention controls.
-Run `go test ./internal/audit -run 'Test(GateEffectiveCapabilityCacheCrossover|CapabilityCacheNarrowingMutants)'`
-for both cache orders, v1/v2 framing, and behavioral narrowing mutants. Run
-`go test ./internal/skillspec -run TestCapabilitiesNullRejectedFromV3`
-for schema-3-through-9 capability-object and purpose-statement validation.
-Run `go test ./internal/envprofile -run '^TestGlobalProfileCompensation' -count=1`
-for exact postimage, byte, mode, owner-identity, absence and no-follow compensation
-witnesses, including parent chmod and empty-directory preservation.
-Run `go test ./cmd/curator -run '^TestGlobalNativeOwnerCompensation' -count=1`
-for production restart, failed compensation, operator replacement, parent chmod
-and pending profile-lock recovery controls. Temporary logs belong under `.temp/`.
-Run `go test ./internal/envprofile -run 'Test(StrictAuditMemberCapabilityCacheIsolation|MigratedGlobalSkillNetworkCapabilities)'`
-for migration admission and cache isolation between skill, context and MCP
-members. Cache ruleset 4 separates these verdicts from rulesets 2 and 3 without
-deleting old records. All effective capability fields participate in cache
-equality; representation differences conservatively cause a miss. Keep
-local validation logs under `.temp/`.
-
-See [Linux build-cache process evidence](docs/linux-build-cache-sweep.md) for the non-root sweep controls, permission and hard-link safety argument, and the hosted qualification command.
-
-The 40 network-contact vectors from curator-spec `c1a2bb25` are pinned in `internal/audit/testdata/network-contacts.json`; run `go test ./internal/audit ./internal/envprofile -run 'Test(NetworkContact|ProfileNetworkContact)'` for classification, cache, member-install and migration coverage. Fixture paths are placed under `scripts/`, the existing detector surface; save execution logs under `.temp/`.
-
-For the managed Muse policy and v4 slice, run `go test ./internal/envfragment ./internal/envprofile ./cmd/curator -run TestMuse`; this includes synthetic fixtures and narrowing controls, not runtime qualification. Credential-store conformance checks use `go test ./internal/config ./internal/envregistry ./internal/envfragment ./internal/envprofile ./cmd/curator ./cmd/curator -run 'TestCredentialStore|TestAntigravity'`. See [machine credential-store configuration](docs/environment-config.md#machine-credential-store-selector) for wildcard defaults, profile precedence, and platform behavior. Keep validation output under `.temp/`.
-
-The [Codex 0.164.0 permission grammar record](docs/qualification/codex-0.164.0.md) preserves sanitized native observations and admission limits.
-The [Codex 0.167.0 permission grammar record](docs/qualification/codex-0.167.0.md) independently repeats those probes for the exact disposable npm binary and records the comparison.
-
-The [Claude Code 2.1.317 / 2.1.319 permission grammar handoff](docs/qualification/claude-permission-grammar-handoff.md)
-links the macOS arm64 records, exact sanitized command output, upstream gate
-ownership and V3 evidence gaps. No row is proposed. Python 3 performs npm SHA-512 integrity checks,
-binary hashing and evidence comparison; `sandbox-exec` denies network during
-isolated `claude --version` and `claude --help` probes. Exact command forms and
-published artifacts are under `docs/qualification/`. These observations do not
-admit Linux or change the permission gate. Reproduce evidence controls with
-`python3 docs/qualification/claude-permission-grammar-controls.py selector docs/qualification/claude-2.1.317-observations.json`
-(and `--plant` for the intended exit-1 negative); captured results are in
-`docs/qualification/claude-permission-grammar-controls.json`.
-
-The [Muse 1.4.8 qualification record](docs/qualification/muse-1.4.8-R6256.1.md)
-separates passing exec loader rows from failed interactive skill exclusion.
-The [opt-in replay](.research/muse148/README.md) documents Go/tmux/sandbox-exec
-commands, frozen fixtures and task-local outputs. The interactive release gate
-remains pending; green regression tests do not authorize a new Muse build.
-
-Use `go build ./...` to compile and `go vet ./...` for static validation. Run `make lint` (golangci-lint) for repository lint; store local validation logs under `.temp/`. Run `sh scripts/remote-gate.sh` for the full hosted test and race suite; capture its output under `.temp/`. The gate signs and verifies its detached snapshot with the configured human identity; it leaves the working tree, branch and index unchanged. Go tests use temporary homes. Run `go test ./internal/envprofile/... ./cmd/curator/...` for focused environment validation. The preserve-lock vector family is pinned in `internal/envprofile/testdata/environments-repair-preserve-lock.json`; `CURATOR_PRESERVE_LOCK_VECTORS=/path/to/vectors.json go test ./internal/envprofile -run TestRepairPreserveLockVectors` runs its upstream counterpart.
-
-The ordinary Unix CI producer and consumer share `bash .github/ci/isolated-test.sh <command> [args...]`. Using the already provisioned Node 22 and its OS environment API, it removes inherited `GIT_*`, `SSH_*` and `XDG_*` selectors, GOFLAGS and agent-home selectors before discovery or execution, including names outside Bash's variable table. It creates an absolute disposable HOME, preserves CI inputs, multiline values and tool caches, and refuses dispatch if enumeration fails. For example, run `bash .github/ci/isolated-test.sh go test ./tools/ciworkflow`; save command logs under `.temp/`. Executable controls use an independent Go raw child observer, verify no dispatch on enumeration failure, and stage a real Git fixture to prove a hostile outer-index selector cannot change the separate decoy index.
-
-Run `env -u GIT_DIR -u GIT_WORK_TREE go test ./internal/envprofile ./internal/transaction -run 'Test(SkillProjectionRepairNoGap|SkillProjectionExchangeNarrowingMutant|Exchange)' -count=1`
-for deterministic projection reader, atomic exchange, crash recovery and narrowing
-controls on macOS/Linux. Other platforms retain their existing replacement path;
-see [skill projection repair](docs/profile-skill-directories.md). Save logs under `.temp/`.
-
-`go test ./internal/envprofile -run TestMaterializeCapture` checks the internal non-recovering snapshot capture transaction. Closure construction and CLI publication are separate integration work. `go test -count=1 ./internal/envsnapshot` checks retained destination admission and library publication; `go test -tags snapshotcontrols -count=1 -run TestDestinationNarrowingControls ./internal/envsnapshot` exercises the isolated narrowing controls. See [snapshot publication](internal/envsnapshot/README.md) for platform bounds and `.temp/` evidence commands. Capture and metadata-only status share content verification without invoking vendor release probes; unavailable release metadata is reported as unknown. The remote gate signs its temporary snapshot with the configured author and signing key and verifies that signature before publication.
-
-PlantUML renders the agent-login diagrams. Run `plantuml -tsvg -nometadata diagrams/plantuml/agent-login-*.puml` to write SVG files beside their sources. The [agent login reference](docs/agent-logins.md) embeds these outputs.
-
-Lychee checks Markdown links. Run `lychee --offline --include-fragments --no-progress README.md docs/environment-config.md docs/agent-logins.md` for local targets and anchors, then `lychee --no-progress --timeout 30 docs/agent-logins.md` for the reference's external links. Store logs under `.temp/`. Run `git diff --check` for whitespace validation.
-
-Managed Muse homes materialize monolithic root context at `config/muse/AGENTS.md`; `referenced` is refused. A profile without a context declaration writes no root file. Curator resolves the environment fragment; its external Muse `exec` consumer must add `--no-foreign-personal-context` exactly when the root target is materialized (environments §10.2). The v4 fragment carries the verified `root_context` fact, effective file agreement and mandatory `TBH_CREDENTIAL_BACKEND=file`; it carries no argv member. `env status` records the remaining discovery, `serve`, and workspace-precedence bounds.
-
-Project command collision and legacy-shim ownership rules are documented in
-[Project command ownership](docs/project-bin.md).
+- **Rust workspace (`curator`, `curator-configurator`, `curator-skill-runtime`):**
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  - `cargo test --workspace --locked`
+  - `make rust-proof-tree REMOTE=<ssh-alias>` (verifies `crates/curator-core` + `lean/CuratorCore` + strict FSPEC and shell seam checks on the configured remote build host)
+- **Active Go OS-seat, proxy, and firewall binaries (`cmd/curator-seat`, `cmd/curator-proxy`, `cmd/curator-firewall`):**
+  - `go vet ./...`
+  - `go test -race -count=1 ./...`
+  - `make lint` (`golangci-lint`) and `make check`
+  - `go test -count=1 ./tools/goreleaserconfig/` (release packaging guard)
+  - `go test -count=1 ./internal/harnessboundary/...` (active Go harness-boundary and adapter-ownership checks; see [internal/harnessboundary/README.md](internal/harnessboundary/README.md))
+- **Reference documentation:**
+  - [CLI reference](docs/cli.md), [environment configuration](docs/environment-config.md), [agent logins](docs/agent-logins.md), [startup verification](docs/startup-verification.md)
+  - [Native profile skills](docs/native-profile-skills.md), [profile skill directories](docs/profile-skill-directories.md), [profile MCP native writer](docs/profile-mcp-native-writer.md), [Curator firewall design](docs/design/curator-firewall.md), [second operator guide](docs/second-operator.md), [troubleshooting](docs/troubleshooting.md)
 
 ### curator-conformance (Rust conformance harness)
 
@@ -932,11 +559,6 @@ implementation. Keep run logs under `.temp/`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for working agreements: board-first workflow, discrete signed commits, and spec-first rules.
 
-[Project-bin ownership](docs/project-bin.md) describes the read-only preflight,
-legacy launcher evidence and manual recovery. Run the focused controls with
-`go test ./internal/install -run '^TestProjectBin'`; results appear in the test
-output and hosted CI logs.
-
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
@@ -970,20 +592,19 @@ HOME, config or cleanup paths are derived. TMPDIR/TMP/TEMP are normalized too,
 so a later cwd change cannot redirect a temporary fixture; cleanup restores
 all managed values, including absence and explicitly empty values.
 
-Standalone `.github/ci/gate-selftest.sh` sources
+The shell fixture `internal/testgitenv/testdata/shell-ancestry-fixture.sh` sources
 `.github/ci/isolate-test-env.sh` before its first fixture command. This is the
-shell equivalent of the same boundary, scoped to the disposable gate process;
-the caller owns its scratch directory and cleanup. Run
-`bash .github/ci/gate-selftest.sh` for gate checks. The helper suite replays the
+shell equivalent of the same boundary, scoped to the disposable fixture process;
+the caller owns its scratch directory and cleanup. The helper suite replays the
 actual ancestry prefix with hostile repository/storage, signing and trace
 channels, compares every disposable decoy file, and checks shell/Go prefix
 parity plus fixture-local tracing.
-The shell boundary uses Node 22's OS environment API, also used by the CI test
-wrapper, to emit a NUL-delimited snapshot with an expected record count and a
-completion trailer. The reader verifies the count, trailer and end of stream
-before changing environment selectors. This includes inherited Git names that
-Bash's exported-variable table omits and rejects NUL-boundary truncation, empty
-successful streams, missing trailers and trailing data.
+The shell boundary uses Node 22's OS environment API to emit a NUL-delimited
+snapshot with an expected record count and a completion trailer. The reader
+verifies the count, trailer and end of stream before changing environment
+selectors. This includes inherited Git names that Bash's exported-variable table
+omits and rejects NUL-boundary truncation, empty successful streams, missing
+trailers and trailing data.
 It refuses with exit 2 before fixture commands when a Git name cannot be
 safely unset as a shell identifier, or complete enumeration cannot be verified.
 Environment values stay in a pipe and are never recorded. Ordinary unknown
@@ -1001,12 +622,3 @@ inventory from a substituted executable or arbitrary non-Git command channels.
 temporary roots plus cwd changes; a platform that cannot create a directory
 symlink fails that control with an explicit error. These checks use synthetic data;
 they neither read live credentials nor operate on an operator repository.
-
-The CI workflow can run bounded fixture-isolation diagnostics with
-`gh workflow run ci.yml --ref <work-branch> -f fixture_isolation_diagnostics=true`.
-Alongside the normal CI matrix, this repeats the native executable-cleanup and
-inherited Git trace controls on Linux/macOS, and compares thirty Windows snapshot
-sharing-test runs at the pinned baseline and isolation candidate. Exact revisions,
-command exits and failure counts are uploaded as `snapshot-sharing-comparison`.
-These comparison counts are diagnostic evidence; a successful collection job does
-not turn observed test failures into passing tests.

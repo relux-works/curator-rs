@@ -139,25 +139,25 @@ type SeatUpBatchResult struct {
 
 // SeatDownOptions configures `curator-seat down [<seat>|--all]`.
 type SeatDownOptions struct {
-	Seat         string
-	All          bool
-	ConfigPath   string
-	RegistryDir  string
-	SandboxDir   string
-	LockDir      string
-	ClaimsDir    string
+	Seat             string
+	All              bool
+	ConfigPath       string
+	RegistryDir      string
+	SandboxDir       string
+	LockDir          string
+	ClaimsDir        string
 	PFTokenDir       string
 	LegacyPFTokenDir string
-	SharedBinDir string
-	DryRun       bool
-	Timeout      time.Duration
-	Progress     io.Writer
-	Runner       Runner
-	Safety       *SafetyContext
-	GetEUID      func() int
-	LookupGroups func(username string) ([]uint32, error)
-	SandboxCheck func(pid int) (sandboxed bool, netRestricted bool, err error)
-	ListUIDPIDs  func(uid uint32) ([]int, error)
+	SharedBinDir     string
+	DryRun           bool
+	Timeout          time.Duration
+	Progress         io.Writer
+	Runner           Runner
+	Safety           *SafetyContext
+	GetEUID          func() int
+	LookupGroups     func(username string) ([]uint32, error)
+	SandboxCheck     func(pid int) (sandboxed bool, netRestricted bool, err error)
+	ListUIDPIDs      func(uid uint32) ([]int, error)
 }
 
 // SeatDownResult reports teardown outcome for a single OS-isolated seat.

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// The system a vector was executed against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Backend {
-    /// `haligward-core` + `haligward-wire` + `haligward-shell` in-process.
+    /// `curator-core` + `curator-wire` + `curator-shell` in-process.
     RustCore,
     /// Live Go-vs-Rust configurator comparison.
     DifferentialGo,

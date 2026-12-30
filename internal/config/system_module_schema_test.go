@@ -27,6 +27,12 @@ import (
 	"testing"
 )
 
+type schemaIndexEntry struct {
+	Instance string `json:"instance"`
+	Schema   string `json:"schema"`
+	Valid    bool   `json:"valid"`
+}
+
 // systemModuleSchemaCases names the E2 schema cases by family and file,
 // with the knob substring an invalid case's rejection must name. The
 // index — not this table — decides each case's validity.

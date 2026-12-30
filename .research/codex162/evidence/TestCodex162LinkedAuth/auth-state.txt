@@ -1,3 +1,0 @@
-link preserved=true
-native inode preserved=true
-native synthetic credential updated=true

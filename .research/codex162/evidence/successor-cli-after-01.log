@@ -1,8 +1,0 @@
-=== RUN   TestEnvResolveCredentialRecordProvisionAndRepair
---- PASS: TestEnvResolveCredentialRecordProvisionAndRepair (1.52s)
-=== RUN   TestEnvResolveCredentialRecordPathlessKeyring
---- PASS: TestEnvResolveCredentialRecordPathlessKeyring (1.13s)
-=== RUN   TestEnvResolveCredentialRecordIsolatedKeychain
---- PASS: TestEnvResolveCredentialRecordIsolatedKeychain (0.98s)
-PASS
-ok  	github.com/relux-works/curator/cmd/curator	85.379s

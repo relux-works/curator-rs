@@ -1,7 +1,7 @@
 // Package seatmail implements the transport-agnostic signed messaging envelope,
 // peer resolver, pluggable transport (including sanctuary-ipc), optional
 // CipherPlugin confidentiality layer, and ephemeral parent/child shadow-pair
-// Ed25519 authentication for isolated Haligward seats.
+// Ed25519 authentication for isolated Curator seats.
 package seatmail
 
 import (

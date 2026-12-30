@@ -1740,7 +1740,7 @@ impl Cli {
         let svc_plan = services::plan_up_services(&self.api.store, &loaded, &specs)?;
         // `HW-ATT-003`/`HW-ATT-004`: pre-flight attachment probes (`op: "check"`) avoid double
         // `prepare` or duplicate `startup.log` entries when Sanctuary subsequently invokes
-        // `haligward run --seat` (or reports `already_running`). If a `required: true` slot is
+        // `curator run --seat` (or reports `already_running`). If a `required: true` slot is
         // unavailable, `startup.log` is written BEFORE aborting fail-closed.
         let mut attachment_runs = Vec::new();
         let mut startup_attachments = serde_json::Map::new();

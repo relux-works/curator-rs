@@ -1,3 +1,0 @@
-cwd=$RUN/work
-argv=["/opt/homebrew/bin/tmux" "-S" "tmux.sock" "send-keys" "-t" "first" "Down" "Enter"]
-exit=0

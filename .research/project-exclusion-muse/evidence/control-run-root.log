@@ -1,6 +1,0 @@
-=== RUN   TestChecker
-    replay_test.go:299: explicit absolute .temp run root required
---- FAIL: TestChecker (0.23s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/project-exclusion-muse	0.405s
-FAIL

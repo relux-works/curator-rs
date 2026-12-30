@@ -1,6 +1,0 @@
-=== RUN   TestOfflineBoundary
-    replay_test.go:557: synthetic Keychains denial failed
---- FAIL: TestOfflineBoundary (0.81s)
-FAIL
-FAIL	github.com/relux-works/curator/.research/project-exclusion-muse	0.999s
-FAIL

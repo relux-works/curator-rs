@@ -1,8 +1,0 @@
-{
-  "admitted": false,
-  "approved_hook_effect": true,
-  "project_hook_effect_after_trust": true,
-  "resume_offers_continue_untrusted": false,
-  "resume_trust_prompt": true,
-  "source": "muse-resume-replay.log: TestP7ResumeTrustGate; startup catalog counts plus real marker-hook effects"
-}

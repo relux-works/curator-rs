@@ -1,6 +1,0 @@
-=== RUN   TestMuse1411OfflineBoundary
-    replay_test.go:379: network deny exit=0: MUSE1411_NETWORK_CONTROL
---- FAIL: TestMuse1411OfflineBoundary (0.22s)
-FAIL
-FAIL	github.com/relux-works/curator/.temp/TASK-261021-mw4laf/mutant-offline-loopback	0.488s
-FAIL

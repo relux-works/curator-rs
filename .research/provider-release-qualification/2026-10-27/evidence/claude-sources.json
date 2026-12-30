@@ -1,7 +1,0 @@
-{
-  ".research/claude-permissions-memory/boundary_test.go": "273c736ac7114f70f344dc2f21d1bc9bbec4fe61b070ca56efbc6e7f14302d32",
-  ".research/claude-permissions-memory/collect.py": "63c17fce51b841850566ef55c6c06ca4657e49829a6fcfca1b34dfbf1f562b4c",
-  ".research/claude-permissions-memory/harness_test.go": "4346653d3505c7ba1ce8044e3e3d36134d0b22c443ad49a71d17750672207163",
-  ".research/claude-permissions-memory/replay_test.go": "17cea095fa972f5d1981c8c5083367196e35dd88039fcdaa6051aee501a1d59e",
-  ".research/claude-permissions-memory/testdata/mcp.py": "0907aaaa142efc9251cba4e1fcf7ca270a0b850fb5997d668c57413fd0ae47cd"
-}

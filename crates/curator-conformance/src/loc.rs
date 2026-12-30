@@ -2,8 +2,8 @@
 //!
 //! LOC is the number of physical lines (`wc -l`). Production counts `src/` of the owned
 //! crates minus inline `#[cfg(test)]` items, plus the owned Lean files; tests count every
-//! `tests/` directory, `haligward-core-tests` and the inline test items. The
-//! Aeneas-generated `HaligwardCore.lean` is excluded and the conformance runner is
+//! `tests/` directory, `curator-core-tests` and the inline test items. The
+//! Aeneas-generated `CuratorCore.lean` is excluded and the conformance runner is
 //! reported on its own.
 use std::{
     fs,
@@ -29,7 +29,7 @@ pub const OWNED_LEAN: [&str; 4] = [
 
 /// Names of `DELETE_FOREVER` subsystems that must not reappear in owned sources.
 ///
-/// `pi` is not scanned: `haligward-wire` keeps the legacy `system_prompt_files.<profile>.pi`
+/// `pi` is not scanned: `curator-wire` keeps the legacy `system_prompt_files.<profile>.pi`
 /// config key for reader compatibility, and a two-letter word cannot be matched reliably.
 pub const STRIPPED_NAMES: [&str; 25] = [
     "godriver",
@@ -64,7 +64,7 @@ pub struct Ceilings {
     /// Owned production ceiling (`core + std_side + lean`).
     pub total: usize,
     pub core: usize,
-    /// `haligward-shell`, budget under SPEC-028.
+    /// `curator-shell`, budget under SPEC-028.
     pub shell: usize,
     pub lean: usize,
     /// Owned Rust test ceiling, enforced separately and in the grand total.
@@ -89,12 +89,12 @@ impl Ceilings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Measurement {
     pub core: usize,
-    /// `haligward-shell` production lines.
+    /// `curator-shell` production lines.
     pub shell: usize,
     /// `wire` + `cli` + `configurator` production lines (the rest of the `std` side).
     pub std_other: usize,
     pub lean: usize,
-    /// Test lines: `haligward-core-tests`, every owned `tests/` directory and every
+    /// Test lines: `curator-core-tests`, every owned `tests/` directory and every
     /// inline `#[cfg(test)]` block of an owned crate.
     pub tests: usize,
     /// The conformance runner itself; reported, never counted as unit-test LOC.
@@ -453,7 +453,7 @@ pub fn import_boundary(root: &Path, krate: &str, forbidden: &[&str]) -> Result<(
     }
 }
 
-/// `haligward-core` stays `#![no_std]`, `#![forbid(unsafe_code)]` and free of `std` imports.
+/// `curator-core` stays `#![no_std]`, `#![forbid(unsafe_code)]` and free of `std` imports.
 pub fn core_purity(root: &Path) -> Result<(), String> {
     let lib = root.join("crates/curator-core/src/lib.rs");
     let text = fs::read_to_string(&lib).map_err(|e| format!("{}: {e}", lib.display()))?;
