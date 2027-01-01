@@ -823,11 +823,11 @@ impl Cli {
         let role_home = PathBuf::from(text(&role_resolved, "/home").ok_or(WireError::InvalidKnobValue)?);
         let seat_dir = shared(seat_store.seat_session_dir(seat))?;
         let (seat_home, needs_sync) = shared(seat_antigravity_home(&role_home, &seat_dir, seat, &profile))?;
-        if !needs_sync || dry_run {
-            return Ok(json!({"ok":true,"dry_run":dry_run,"seat":seat,"profile":profile,"seat_home":seat_home,"preserved_role_home":!needs_sync,"synced_files":0,"removed_files":0,"seeded_dirs":[]}));
+        if !needs_sync {
+            return Ok(json!({"ok":true,"dry_run":dry_run,"seat":seat,"profile":profile,"seat_home":seat_home,"preserved_role_home":true,"synced_files":0,"removed_files":0,"seeded_dirs":[]}));
         }
-        let report = shared(sync_antigravity_seat_home(&role_home, &seat_home, &cfg_store.paths.home_dir))?;
-        Ok(json!({"ok":true,"dry_run":false,"seat":seat,"profile":profile,"seat_home":report.seat_home,"preserved_role_home":false,"synced_files":report.synced_files,"removed_files":report.removed_files,"seeded_dirs":report.seeded_dirs}))
+        let report = shared(if dry_run { plan_antigravity_seat_sync(&role_home, &seat_home, &cfg_store.paths.home_dir) } else { sync_antigravity_seat_home(&role_home, &seat_home, &cfg_store.paths.home_dir) })?;
+        Ok(json!({"ok":true,"dry_run":dry_run,"seat":seat,"profile":profile,"seat_home":report.seat_home,"preserved_role_home":false,"synced_files":report.synced_files,"removed_files":report.removed_files,"seeded_dirs":report.seeded_dirs}))
     }
     fn seat_onboard(&self, tail: &[String]) -> Result<Value> {
         let args = Args::parse(tail, "seat", "seat home", "force dry_run json")?;

@@ -931,6 +931,27 @@ fn conf017_antigravity_seat_zero_symlink_sync_and_preservation() -> Result {
     );
     assert!(!home.join(".curator/host/sessions/worker-2/antigravity").exists());
 
+    // Fresh seat `seat sync-config --dry-run` plans initial sync + seeded_dirs with zero disk writes
+    // and matches the subsequent live apply exactly.
+    let fresh_dry = run_hw_raw(&home, &["seat", "sync-config", "--seat", "worker-2", "--profile", "role-a", "--dry-run", "--json"])?;
+    assert!(fresh_dry.status.success(), "stderr={}", String::from_utf8_lossy(&fresh_dry.stderr));
+    let fresh_dry_val = parse_json(&fresh_dry.stdout)?;
+    assert_eq!(fresh_dry_val.get("ok"), Some(&json!(true)));
+    assert_eq!(fresh_dry_val.get("dry_run"), Some(&json!(true)));
+    assert_eq!(fresh_dry_val.get("preserved_role_home"), Some(&json!(false)));
+    assert_eq!(fresh_dry_val.get("synced_files"), Some(&json!(2)));
+    assert_eq!(fresh_dry_val.get("removed_files"), Some(&json!(0)));
+    assert_eq!(fresh_dry_val.get("seeded_dirs"), Some(&json!(["bin", "builtin"])));
+    assert!(!home.join(".curator/host/sessions/worker-2").exists(), "--dry-run must not create seat session dir");
+    let fresh_apply = run_hw_raw(&home, &["seat", "sync-config", "--seat", "worker-2", "--profile", "role-a", "--json"])?;
+    assert!(fresh_apply.status.success(), "stderr={}", String::from_utf8_lossy(&fresh_apply.stderr));
+    let fresh_apply_val = parse_json(&fresh_apply.stdout)?;
+    assert_eq!(fresh_apply_val.get("dry_run"), Some(&json!(false)));
+    for key in ["ok", "seat", "profile", "seat_home", "preserved_role_home", "synced_files", "removed_files", "seeded_dirs"] {
+        assert_eq!(fresh_dry_val.get(key), fresh_apply_val.get(key), "fresh sync parity mismatch on {key}");
+    }
+    assert_zero_symlinks(&home.join(".curator/host/sessions/worker-2/antigravity"))?;
+
     // 2. `haligward seat sync-config` propagates updated config, removes stale files, preserves
     //    seat-local `.migrated`/runtime state, and does NOT overwrite already-seeded bin/builtin!
     fs::write(seat_home.join("config/.migrated"), "1")?;
@@ -941,19 +962,61 @@ fn conf017_antigravity_seat_zero_symlink_sync_and_preservation() -> Result {
         BTreeMap::from([("SKILL.md".to_owned(), b"# Skill 2\n".to_vec())]),
     )]);
     seed_profile_home_with(&home, "role-a", b"# Role A v2\n", &skills_v2)?;
+    // Dry-run must report exact synced/removed/seeded counts while leaving seat disk bytes untouched.
+    let sync_dry = run_hw_raw(&home, &["seat", "sync-config", "--seat", "worker-1", "--profile", "role-a", "--dry-run", "--json"])?;
+    assert!(sync_dry.status.success(), "stderr={}", String::from_utf8_lossy(&sync_dry.stderr));
+    let sync_dry_val = parse_json(&sync_dry.stdout)?;
+    assert_eq!(sync_dry_val.get("ok"), Some(&json!(true)));
+    assert_eq!(sync_dry_val.get("dry_run"), Some(&json!(true)));
+    assert_eq!(sync_dry_val.get("preserved_role_home"), Some(&json!(false)));
+    assert_eq!(sync_dry_val.get("synced_files"), Some(&json!(2)));
+    assert_eq!(sync_dry_val.get("removed_files"), Some(&json!(1)));
+    assert_eq!(sync_dry_val.get("seeded_dirs"), Some(&json!([])));
+    assert_eq!(fs::read_to_string(seat_home.join("config/AGENTS.md"))?, "# Role A v1\n");
+    assert_eq!(fs::read_to_string(seat_home.join("config/skills/s1/SKILL.md"))?, "# Skill 1\n");
+    assert!(!seat_home.join("config/skills/s2").exists(), "--dry-run must not write new skill");
+    assert!(seat_home.join("config/.migrated").is_file());
+    assert_eq!(fs::read_to_string(seat_home.join("antigravity-cli/builtin/skills/built.txt"))?, "seat-owned-v2");
+
     let sync = run_hw_raw(&home, &["seat", "sync-config", "--seat", "worker-1", "--profile", "role-a", "--json"])?;
     assert!(sync.status.success(), "stderr={}", String::from_utf8_lossy(&sync.stderr));
     let sync_val = parse_json(&sync.stdout)?;
-    assert_eq!(sync_val.get("ok"), Some(&json!(true)));
-    assert_eq!(sync_val.get("synced_files"), Some(&json!(2)));
-    assert_eq!(sync_val.get("removed_files"), Some(&json!(1)));
-    assert_eq!(sync_val.get("seeded_dirs"), Some(&json!([])));
+    assert_eq!(sync_val.get("dry_run"), Some(&json!(false)));
+    for key in ["ok", "seat", "profile", "seat_home", "preserved_role_home", "synced_files", "removed_files", "seeded_dirs"] {
+        assert_eq!(sync_dry_val.get(key), sync_val.get(key), "update sync parity mismatch on {key}");
+    }
     assert_eq!(fs::read_to_string(seat_home.join("config/AGENTS.md"))?, "# Role A v2\n");
     assert!(!seat_home.join("config/skills/s1").exists(), "stale skill must be removed");
     assert_eq!(fs::read_to_string(seat_home.join("config/skills/s2/SKILL.md"))?, "# Skill 2\n");
     assert!(seat_home.join("config/.migrated").is_file(), "seat runtime marker must survive");
     assert_eq!(fs::read_to_string(seat_home.join("antigravity-cli/builtin/skills/built.txt"))?, "seat-owned-v2");
     assert_zero_symlinks(&seat_home)?;
+
+    // Subsequent no-op `--dry-run` (also testing leading global `--dry-run`) and live apply both report 0/0/[].
+    let noop_dry = run_hw_raw(&home, &["--dry-run", "seat", "sync-config", "--seat", "worker-1", "--profile", "role-a", "--json"])?;
+    assert!(noop_dry.status.success(), "stderr={}", String::from_utf8_lossy(&noop_dry.stderr));
+    let noop_dry_val = parse_json(&noop_dry.stdout)?;
+    assert_eq!(noop_dry_val.get("dry_run"), Some(&json!(true)));
+    assert_eq!(noop_dry_val.get("synced_files"), Some(&json!(0)));
+    assert_eq!(noop_dry_val.get("removed_files"), Some(&json!(0)));
+    assert_eq!(noop_dry_val.get("seeded_dirs"), Some(&json!([])));
+    let noop_apply = run_hw_raw(&home, &["seat", "sync-config", "--seat", "worker-1", "--profile", "role-a", "--json"])?;
+    assert!(noop_apply.status.success(), "stderr={}", String::from_utf8_lossy(&noop_apply.stderr));
+    let noop_apply_val = parse_json(&noop_apply.stdout)?;
+    assert_eq!(noop_apply_val.get("dry_run"), Some(&json!(false)));
+    for key in ["ok", "seat", "profile", "seat_home", "preserved_role_home", "synced_files", "removed_files", "seeded_dirs"] {
+        assert_eq!(noop_dry_val.get(key), noop_apply_val.get(key), "no-op sync parity mismatch on {key}");
+    }
+
+    // Negative: symlinked seat home refuses fail-closed even under `--dry-run`.
+    let bad_session = home.join(".curator/host/sessions/symlink-seat");
+    let escape_target = root.join("outside-target");
+    fs::create_dir_all(&bad_session)?;
+    fs::create_dir_all(&escape_target)?;
+    std::os::unix::fs::symlink(&escape_target, bad_session.join("antigravity"))?;
+    let bad_dry = run_hw_raw(&home, &["seat", "sync-config", "--seat", "symlink-seat", "--profile", "role-a", "--dry-run", "--json"])?;
+    assert!(!bad_dry.status.success(), "symlinked seat home must refuse under --dry-run");
+    assert_eq!(parse_json(&bad_dry.stderr)?.pointer("/error/code"), Some(&json!("path_escape_refused")));
 
     // 3. `seat == profile` with live `environments/solo/antigravity/antigravity-cli` preserves live home!
     let solo_dry = run_hw(&home, &["--dry-run", "run", "antigravity", "--profile", "solo", "--seat", "solo", "--no-save"])?;
@@ -963,9 +1026,21 @@ fn conf017_antigravity_seat_zero_symlink_sync_and_preservation() -> Result {
         solo_val.get("home").and_then(Value::as_str),
         Some(home.join(".curator/environments/solo/antigravity").to_str().ok_or("utf8")?)
     );
+    let solo_sync_dry = run_hw_raw(&home, &["seat", "sync-config", "--seat", "solo", "--profile", "solo", "--dry-run", "--json"])?;
+    assert!(solo_sync_dry.status.success(), "stderr={}", String::from_utf8_lossy(&solo_sync_dry.stderr));
+    let solo_sync_dry_val = parse_json(&solo_sync_dry.stdout)?;
+    assert_eq!(solo_sync_dry_val.get("dry_run"), Some(&json!(true)));
+    assert_eq!(solo_sync_dry_val.get("preserved_role_home"), Some(&json!(true)));
+    assert_eq!(solo_sync_dry_val.get("synced_files"), Some(&json!(0)));
+    assert_eq!(solo_sync_dry_val.get("removed_files"), Some(&json!(0)));
+    assert_eq!(solo_sync_dry_val.get("seeded_dirs"), Some(&json!([])));
     let solo_sync = run_hw_raw(&home, &["seat", "sync-config", "--seat", "solo", "--profile", "solo", "--json"])?;
-    assert!(solo_sync.status.success());
-    assert_eq!(parse_json(&solo_sync.stdout)?.get("preserved_role_home"), Some(&json!(true)));
+    assert!(solo_sync.status.success(), "stderr={}", String::from_utf8_lossy(&solo_sync.stderr));
+    let solo_sync_val = parse_json(&solo_sync.stdout)?;
+    assert_eq!(solo_sync_val.get("dry_run"), Some(&json!(false)));
+    for key in ["ok", "seat", "profile", "seat_home", "preserved_role_home", "synced_files", "removed_files", "seeded_dirs"] {
+        assert_eq!(solo_sync_dry_val.get(key), solo_sync_val.get(key), "preserved-role-home parity mismatch on {key}");
+    }
     assert_eq!(fs::read_to_string(solo_cli.join("history.jsonl"))?, "{\"live\":true}\n");
     Ok(())
 }
