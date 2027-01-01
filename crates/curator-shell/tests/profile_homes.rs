@@ -2600,3 +2600,42 @@ fn codex_vendor_system_skills_namespace_ownership_and_fail_closed() -> Result {
     assert!(homes::inspect_managed_homes(&f.home.join("environments/starter"), curator_core::HARNESS_CODEX_CLI_BIT)?.homes[0].drift.iter().any(|d| d.contains("unexpected entries")));
     Ok(())
 }
+
+// Claim (ADR-010 Phase 1): adding `"runtime": {"compaction": "after_goal"}` to root
+// `agent-context.json` emits strictly 0 B into every compiled harness prompt file.
+#[test]
+fn runtime_compaction_metadata_emits_zero_prompt_bytes_across_all_harnesses() -> Result {
+    use curator_core::{HARNESS_ALL_MASK, Harness};
+    let f = Fixture::new()?;
+    let mut req = f.request()?;
+    req.enabled_mask = HARNESS_ALL_MASK;
+    f.manager().install_profile(req)?;
+    let read_prompts = || -> Result<BTreeMap<&'static str, String>> {
+        let mut out = BTreeMap::new();
+        for h in [Harness::Antigravity, Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode, Harness::Pi] {
+            let rel = curator_shell::homes::harness_env_spec(h).context_path;
+            let p = f.home.join("environments/starter").join(h.canonical()).join(rel);
+            out.insert(h.canonical(), fs::read_to_string(&p)?);
+        }
+        Ok(out)
+    };
+    let before = read_prompts()?;
+
+    // Add 1-line `"runtime": {"compaction": "after_goal"}` to root agent-context.json and sync.
+    let mut root: Value = serde_json::from_slice(&fs::read(f.repo.join("agent-context.json"))?)?;
+    root.as_object_mut().ok_or("obj")?.insert("runtime".into(), json!({"compaction": "after_goal"}));
+    f.manifest("agent-context.json", root)?;
+    f.commit()?;
+    f.manager().sync_profile("starter", f.config()?)?;
+    let after = read_prompts()?;
+
+    for (harness, b_text) in &before {
+        let a_text = after.get(harness).ok_or("missing harness")?;
+        assert_eq!(b_text.len(), a_text.len(), "0 B prompt growth violated on {harness}");
+        let (_, b_body) = b_text.split_once("-->\n").ok_or("header")?;
+        let (_, a_body) = a_text.split_once("-->\n").ok_or("header")?;
+        assert_eq!(b_body, a_body, "prompt body diverged on {harness}");
+        assert!(!a_text.contains("after_goal") && !a_text.contains("compaction") && !a_text.contains("\"runtime\""));
+    }
+    Ok(())
+}

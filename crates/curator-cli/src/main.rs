@@ -1481,6 +1481,7 @@ impl Cli {
             spec.attachments = saved.attachments.clone();
             spec.interactive_delivery = saved.interactive_delivery.clone();
             spec.ui = saved.ui.clone();
+            spec.compaction = if HarnessRef::parse(&saved.harness).ok().as_ref() == Some(&harness_ref) { saved.compaction.clone() } else { saved.compaction.as_ref().and_then(|c| c.policy.map(|p| curator_wire::providers_wire::LaunchCompaction { policy: Some(p), action: None, adapter_id: None, verified_release: None })) };
             if spec.mode.as_deref() == Some("headless") {
                 spec.backend = None;
             } else if saved.backend.is_some() {
@@ -1504,7 +1505,7 @@ impl Cli {
             native_args.drain(..saved_extra.len());
         }
         let mut compile_spec = spec.clone();
-        compile_spec.ui = None;
+        compile_spec.ui = None; compile_spec.compaction = None;
         if compile_spec.backend.as_deref() == Some("acp") { compile_spec.backend = None; }
         let mut request = build_launch_compile_request(
             compile_spec,

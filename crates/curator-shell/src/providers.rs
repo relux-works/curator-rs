@@ -170,7 +170,8 @@ impl ProviderRunner {
         {
             return Err(ShellError::from(CoreError::EvidenceUnavailable).into());
         }
-        let bytes = serde_json::to_vec(req).map_err(ShellError::from)?;
+        let mut wire_req = req.clone(); if let Some(s) = &mut wire_req.spec { s.ui = None; s.compaction = None; }
+        let bytes = serde_json::to_vec(&wire_req).map_err(ShellError::from)?;
         let (status, out, err) = execute_status(entry, &["launch-compile".into()], &bytes, false, None, false)?;
         if !status.success() {
             let body = if out.is_empty() { &err } else { &out };
@@ -253,6 +254,7 @@ impl ProviderRunner {
             spec.validate_with_plugins(plugins)?;
         }
         let mut req = request.clone();
+        if let Some(spec) = &mut req.spec { spec.ui = None; spec.compaction = None; }
         populate_compile_authority(&mut req, &self.store, loaded, plugins)?;
         let entry = self.resolve_loaded(ProviderRole::RuntimeProvider, None, loaded)?;
         let (status, out, err) = execute_status(&entry, &["launch-compile".into()], &serde_json::to_vec(&req)?, false, None, false)?;
@@ -902,6 +904,19 @@ mod tests {
         assert!(probe_got["curator_home"].as_str().is_some_and(|s| s.ends_with("/.curator")));
         assert_eq!(probe_got["expected_plugins_sha256"], json!(empty_sha));
         assert_eq!(probe_got["effective_permissions"], json!({"mode": "native", "locked": true}));
+
+        // 5. Host-only LaunchSpec ui & compaction metadata stripped at BOTH dispatch boundaries; invalid compaction fails closed before spawn.
+        let with_host_meta: LaunchCompileRequest = serde_json::from_value(json!({"spec":{"version":"launch-spec/v1","seat":"lead","harness":"antigravity","backend":"native","ui":{"preset":"antigravity-dark"},"compaction":{"policy":"manual","action":"native_slash","adapter_id":"antigravity.native-slash.v1","verified_release":"1.5.21"}},"curator_home":curator.to_str().unwrap_or(""),"expected_plugins_sha256":empty_sha,"effective_permissions":{"mode":"native","locked":false}}))?;
+        assert_eq!(runner.runtime_launch_compile(&with_host_meta)?.binary, "/bin/echo");
+        let stripped_got: Value = serde_json::from_slice(&fs::read(&cap)?)?;
+        assert!(stripped_got["spec"].get("compaction").is_none() && stripped_got["spec"].get("ui").is_none());
+        fs::remove_file(&cap)?;
+        assert_eq!(runner.runtime_launch_compile_entry(&entry, &with_host_meta).map_err(ShellError::from)?.binary, "/bin/echo");
+        let stripped_entry: Value = serde_json::from_slice(&fs::read(&cap)?)?;
+        assert!(stripped_entry["spec"].get("compaction").is_none() && stripped_entry["spec"].get("ui").is_none());
+        fs::remove_file(&cap)?;
+        let invalid_compaction: LaunchCompileRequest = serde_json::from_value(json!({"spec":{"version":"launch-spec/v1","seat":"lead","harness":"antigravity","backend":"tmux","compaction":{"action":"native_slash","adapter_id":"antigravity.native-slash.v1","verified_release":"1.5.21"}},"curator_home":curator.to_str().unwrap_or(""),"expected_plugins_sha256":empty_sha,"effective_permissions":{"mode":"native","locked":false}}))?;
+        assert!(runner.runtime_launch_compile(&invalid_compaction).is_err() && runner.runtime_launch_compile_entry(&entry, &invalid_compaction).is_err() && !cap.exists());
         Ok(())
     }
 }

@@ -698,16 +698,19 @@ macro_rules! document {
 document!(ContextManifest, validate_context);
 document!(SkillManifest, validate_skill);
 document!(EnvMarker, validate_marker);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)] #[serde(rename_all = "snake_case")] pub enum CompactionPolicy { #[default] Manual, AfterGoal }
+impl<'de> Deserialize<'de> for CompactionPolicy { fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> { match String::deserialize(d)?.as_str() { "manual" => Ok(Self::Manual), "after_goal" => Ok(Self::AfterGoal), _ => Err(serde::de::Error::custom("invalid policy")) } } }
 impl ContextManifest {
     pub fn validate_root(&self, is_root: bool) -> Result<()> {
         curator_core::resolve::check_non_root_weights(is_root, self.0.get("weights").is_some())?;
         Ok(())
     }
+    pub fn compaction_policy(&self) -> CompactionPolicy { if self.0.pointer("/runtime/compaction").and_then(Value::as_str) == Some("after_goal") { CompactionPolicy::AfterGoal } else { CompactionPolicy::Manual } }
 }
 fn validate_context(v: &Value) -> Result<()> {
     shape(
         v,
-        "schema_version!:n name!:s version!:s weight:n weights:o context:o requires:o codex_settings:o startup_verification:o",
+        "schema_version!:n name!:s version!:s weight:n weights:o context:o requires:o codex_settings:o startup_verification:o runtime:o",
     )?;
     let schema = member(v, "schema_version")?
         .as_u64()
@@ -739,6 +742,7 @@ fn validate_context(v: &Value) -> Result<()> {
             return Err(WireError::InvalidKnobValue);
         }
     }
+    if let Some(rt) = v.get("runtime") { if schema < 2 { return Err(WireError::UnknownField); } shape(rt, "compaction:s")?; if let Some(c) = rt.get("compaction") { enumeration(c, "manual|after_goal")?; } }
     if let Some(start) = v.get("startup_verification") {
         if schema < 3 {
             return Err(WireError::UnsupportedSchemaVersion);

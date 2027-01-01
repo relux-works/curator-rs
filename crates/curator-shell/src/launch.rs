@@ -288,16 +288,12 @@ impl SeatStore {
         SeatName::parse(seat)?;
         Ok(self.write_root.join("sessions").join(seat).join(file))
     }
-    pub fn write_launch(&self, spec: &LaunchSpec) -> Result<(), ProfileError> {
-        spec.validate()?;
-        atomic_write(
-            &self.path(&spec.seat, "launch.json")?,
-            &json_ccj::canonical(spec)?,
-        )
-    }
-    pub fn write_launch_with_plugins(&self, spec: &LaunchSpec, plugins: &curator_wire::PluginsConfig) -> Result<(), ProfileError> {
-        spec.validate_with_plugins(plugins)?;
-        atomic_write(&self.path(&spec.seat, "launch.json")?, &json_ccj::canonical(spec)?)
+    pub fn write_launch(&self, spec: &LaunchSpec) -> Result<(), ProfileError> { spec.validate()?; self.write_launch_bytes(spec) }
+    pub fn write_launch_with_plugins(&self, spec: &LaunchSpec, plugins: &curator_wire::PluginsConfig) -> Result<(), ProfileError> { spec.validate_with_plugins(plugins)?; self.write_launch_bytes(spec) }
+    fn write_launch_bytes(&self, spec: &LaunchSpec) -> Result<(), ProfileError> {
+        let bytes = json_ccj::canonical(spec)?;
+        if bytes.len() > MAX_LAUNCH_FILE_BYTES { return Err(ProfileError::Invalid("launch.json exceeds 256 KiB host limit")); }
+        atomic_write(&self.path(&spec.seat, "launch.json")?, &bytes)
     }
     pub fn read_launch(&self, seat: &str) -> Result<LaunchSpec, ProfileError> {
         let spec = LaunchSpec::parse(&self.read(seat, "launch.json")?)?;

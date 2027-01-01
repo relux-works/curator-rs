@@ -1074,3 +1074,36 @@ fn cli_contract_validates_exits_traversal_and_home_free() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn runtime_compaction_validate_repo_zero_byte_budget_and_refusals() -> Result {
+    let repo = Checkout::basic()?;
+    let base = repo.report()?;
+    assert!(base.ok && base.errors.is_empty(), "{:?}", base.errors);
+    let base_bytes = (base.roles[0].rendered_40_bytes, base.roles[0].rendered_64_bytes);
+
+    repo.edit(ROOT, |v| {
+        v.as_object_mut().ok_or("obj")?.insert("runtime".into(), json!({"compaction": "after_goal"}));
+        Ok(())
+    })?;
+    let after = repo.report()?;
+    assert!(after.ok && after.errors.is_empty(), "{:?}", after.errors);
+    assert_eq!(
+        (after.roles[0].rendered_40_bytes, after.roles[0].rendered_64_bytes),
+        base_bytes,
+        "runtime.compaction must add strictly 0 B to role prompt budgets"
+    );
+
+    // Invalid compaction enum & unknown field under runtime must fail repo validation.
+    repo.edit(ROOT, |v| {
+        v.as_object_mut().ok_or("obj")?.insert("runtime".into(), json!({"compaction": "after_turns"}));
+        Ok(())
+    })?;
+    repo.expect_errors(&["invalid_knob_value"])?;
+    repo.edit(ROOT, |v| {
+        v.as_object_mut().ok_or("obj")?.insert("runtime".into(), json!({"compaction": "manual", "extra": 1}));
+        Ok(())
+    })?;
+    repo.expect_errors(&["unknown_field"])?;
+    Ok(())
+}

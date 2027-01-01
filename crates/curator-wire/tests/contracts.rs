@@ -1602,3 +1602,110 @@ fn model_vocabulary_provider_alias_and_complete_render_budget() -> TestResult {
     assert!(render_output_fields(&json!([{"v":"\"".repeat(530000)}]), Compact, &[]).is_err());
     Ok(())
 }
+
+#[test]
+fn agent_context_runtime_compaction_and_zero_byte_prompt_parity() -> TestResult {
+    use curator_wire::context::{CompactionPolicy, ContextPackage, render_monolithic_for_harness};
+
+    // 1. Schema acceptance and closed compaction_policy() resolution.
+    let base_doc = |extra: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        let mut v = json!({"schema_version":2,"name":"role-a","version":"1.0.0","context":{"modules":[{"path":"ROLE.md"}]}});
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) { o.extend(e.clone()); }
+        Ok(v)
+    };
+    let m_none = ContextManifest::parse(&bytes(&base_doc(json!({}))?)?)?;
+    let m_empty = ContextManifest::parse(&bytes(&base_doc(json!({"runtime":{}}))?)?)?;
+    let m_manual = ContextManifest::parse(&bytes(&base_doc(json!({"runtime":{"compaction":"manual"}}))?)?)?;
+    let m_after = ContextManifest::parse(&bytes(&base_doc(json!({"runtime":{"compaction":"after_goal"}}))?)?)?;
+    assert_eq!(m_none.compaction_policy(), CompactionPolicy::Manual);
+    assert_eq!(m_empty.compaction_policy(), CompactionPolicy::Manual);
+    assert_eq!(m_manual.compaction_policy(), CompactionPolicy::Manual);
+    assert_eq!(m_after.compaction_policy(), CompactionPolicy::AfterGoal);
+
+    // 2. Fail-closed rejections: v1 schema, null, wrong types, deferred values, unknown keys.
+    for (extra, expected) in [
+        (json!({"schema_version":1,"runtime":{"compaction":"manual"}}), WireError::UnknownField),
+        (json!({"runtime":null}), WireError::InvalidKnobValue),
+        (json!({"runtime":"after_goal"}), WireError::InvalidKnobValue),
+        (json!({"runtime":{"compaction":null}}), WireError::InvalidKnobValue),
+        (json!({"runtime":{"compaction":""}}), WireError::InvalidKnobValue),
+        (json!({"runtime":{"compaction":"after_turns"}}), WireError::InvalidKnobValue),
+        (json!({"runtime":{"compaction":"AFTER_GOAL"}}), WireError::InvalidKnobValue),
+        (json!({"runtime":{"compaction":"manual","extra":1}}), WireError::UnknownField),
+    ] {
+        assert_eq!(ContextManifest::parse(&bytes(&base_doc(extra)?)?).map(drop), Err(expected));
+    }
+
+    // 3. Strictly 0 B emitted into compiled LLM prompt files across ALL 5 harnesses.
+    let lock = ContextLock::parse(&bytes(&json!({
+        "schema_version": 6, "hash_version": 2, "root": "role-a",
+        "members": [{"kind":"context","name":"role-a","version":"1.0.0","state_sha256":"a".repeat(64),"weight":0,"overlay":false,"required_by":[]}],
+        "precedence": {"winner":"higher-weight","placement":"winner-last"},
+        "codex_settings": {}, "codex_settings_contributions": [], "skill_integrity": []
+    }))?)?;
+    let lock_hash = lock.hash()?;
+    let prec = Precedence::default();
+    let body = b"# Role Instructions\nDo work cleanly.\n".to_vec();
+    for harness in [Harness::Antigravity, Harness::ClaudeCode, Harness::CodexCli, Harness::KimiCode, Harness::Pi] {
+        let render = |m: &ContextManifest| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let pkg = ContextPackage::from_manifest(m, |p| (p == "ROLE.md").then(|| body.clone()))?;
+            let pkgs = BTreeMap::from([("role-a".to_owned(), pkg)]);
+            Ok(render_monolithic_for_harness(&lock, &lock_hash, &prec, harness, &pkgs)?.ok_or("missing prompt")?)
+        };
+        let p_none = render(&m_none)?;
+        let p_manual = render(&m_manual)?;
+        let p_after = render(&m_after)?;
+        assert_eq!(p_none, p_manual, "runtime=manual changed prompt on {harness:?}");
+        assert_eq!(p_none, p_after, "runtime=after_goal changed prompt on {harness:?}");
+        let text = String::from_utf8(p_after)?;
+        assert!(!text.contains("after_goal") && !text.contains("compaction") && !text.contains("\"runtime\""));
+    }
+    Ok(())
+}
+
+#[test]
+fn launch_spec_compaction_mixed_version_and_frozen_compile_result() -> TestResult {
+    use curator_wire::context::CompactionPolicy;
+    use curator_wire::providers_wire::{CompactionAction, LaunchCompaction, LaunchCompileResult};
+    // 1. Old launch.json omits compaction; new variants (incl. prerelease+build, 64B limits, >4 KiB whitespace padding, exact 256 KiB cap) parse cleanly.
+    let old = LaunchSpec::parse(br#"{"version":"launch-spec/v1","seat":"lead","harness":"antigravity","backend":"native"}"#)?;
+    assert_eq!(old.compaction, None);
+    assert!(!String::from_utf8(json_ccj::canonical(&old)?)?.contains("compaction"));
+    let native = LaunchSpec::parse(br#"{"version":"launch-spec/v1","seat":"lead","harness":"antigravity","backend":"native","compaction":{"policy":"manual","action":"native_slash","adapter_id":"antigravity.native-slash.v1","verified_release":"1.5.21"}}"#)?;
+    assert_eq!(native.compaction, Some(LaunchCompaction { policy: Some(CompactionPolicy::Manual), action: Some(CompactionAction::NativeSlash), adapter_id: Some("antigravity.native-slash.v1".into()), verified_release: Some("1.5.21".into()) }));
+    let headless = LaunchSpec::parse(br#"{"version":"launch-spec/v1","seat":"lead","harness":"codex_cli","mode":"headless","compaction":{"policy":"after_goal","action":"session_rotate","adapter_id":"managed-headless.v1","verified_release":"v0.179.0-rc.1+build.4"}}"#)?;
+    assert_eq!(headless.compaction.as_ref().and_then(|c| c.action), Some(CompactionAction::SessionRotate));
+    let (ws, id64, rel64) = (" ".repeat(5000), format!("a{}", "b".repeat(63)), format!("1{}", "0".repeat(63)));
+    let padded = format!(r#"{{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","backend":"native","compaction":{{{ws}"policy":"manual","action":"native_slash","adapter_id":"{id64}","verified_release":"{rel64}"{ws}}}}}"#);
+    let exact_base = r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":"manual"}}"#;
+    let mut exact256 = exact_base.as_bytes().to_vec(); exact256.resize(262_144, b' ');
+    for valid in [r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":"after_goal"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":"manual","action":"unsupported"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{}}"#, &padded] { LaunchSpec::parse(valid.as_bytes())?; }
+    LaunchSpec::parse(&exact256)?; exact256.push(b' '); assert!(LaunchSpec::parse(&exact256).is_err(), "256 KiB + 1 must refuse");
+    // 2. Object-only LaunchSpec & LaunchCompaction, string-only enums, duplicate/miscased enclosing keys, release grammar, headless delivery & 65B caps.
+    let arr19 = br#"["launch-spec/v1","lead",null,"antigravity",null,null,null,null,null,null,null,null,null,null,null,null,null,{},{"policy":"manual"}]"#;
+    LaunchSpec::parse(br#"{"version":"launch-spec/v1","seat":"lead","harness":"antigravity","ui":{},"compaction":{"policy":"manual"}}"#)?;
+    assert!(LaunchSpec::parse(arr19).is_err() && serde_json::from_str::<CompactionPolicy>(r#"{"manual":null}"#).is_err() && serde_json::from_str::<CompactionAction>(r#"{"native_slash":null}"#).is_err());
+    assert!(serde_json::from_str::<LaunchCompaction>("[]").is_err() && serde_json::from_str::<LaunchCompaction>(r#"["manual",null,null,null]"#).is_err());
+    assert!(LaunchCompaction { policy: Some(CompactionPolicy::AfterGoal), action: Some(CompactionAction::SessionRotate), adapter_id: Some("m.v1".into()), verified_release: Some("0.179.0".into()) }.validate_for(Some("headless"), None, Some(""), false).is_err());
+    let (id65, rel65) = (format!(r#"{{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{{"action":"native_slash","adapter_id":"{id64}x","verified_release":"1.0.0"}}}}"#), format!(r#"{{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{{"action":"native_slash","adapter_id":"a.v1","verified_release":"{rel64}0"}}}}"#));
+    for bad in [
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":null}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":[]}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":["manual",null,null,null]}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":{"manual":null}}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":{"native_slash":null}}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":"manual"},"compaction":{"policy":"after_goal"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","Compaction":{"policy":"manual"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":"after_goal"}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"command":"/compact"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":"after_turns"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":null}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"adapter_id":""}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"unsupported","adapter_id":"a.v1"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"policy":"after_goal","verified_release":"1.0.0"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"native_slash","verified_release":"1.0.0"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"native_slash","adapter_id":"/compact","verified_release":"1.0.0"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"/compact"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"-1.0.0"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"1.0..2"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"Schematic"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","backend":"tmux","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"0.179.0"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","backend":"acp","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"0.179.0"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","backend":"native","interactive_delivery":"wait_only","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"0.179.0"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","mode":"headless","compaction":{"action":"native_slash","adapter_id":"a.v1","verified_release":"0.179.0"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","mode":"interactive","backend":"native","compaction":{"action":"session_rotate","adapter_id":"m.v1","verified_release":"0.179.0"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","mode":"headless","interactive_delivery":"wait_only","compaction":{"action":"session_rotate","adapter_id":"m.v1","verified_release":"0.179.0"}}"#,
+        r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","mode":"headless","interactive_delivery":"auto","compaction":{"action":"session_rotate","adapter_id":"m.v1","verified_release":"0.179.0"}}"#, r#"{"version":"launch-spec/v1","seat":"s","harness":"codex_cli","mode":"headless","interactive_delivery":"","compaction":{"action":"session_rotate","adapter_id":"m.v1","verified_release":"0.179.0"}}"#, &id65, &rel65,
+    ] { assert!(LaunchSpec::parse(bad.as_bytes()).is_err(), "expected refusal for {bad}"); }
+    let plugins = curator_wire::PluginsConfig::from_config_value(&json!({"plugins":{"harnesses":{"example-cli":{"binary":"/usr/bin/true","sha256":"a".repeat(64)}}}}))?;
+    assert!(LaunchSpec::parse_with_plugins(arr19, &plugins).is_err(), "parse_with_plugins must reject positional array");
+    LaunchSpec::parse_with_plugins(br#"{"version":"launch-spec/v1","seat":"e1","harness":"example-cli","backend":"native","compaction":{"policy":"manual","action":"native_slash","adapter_id":"example-cli.v1","verified_release":"1.0.0"}}"#, &plugins)?;
+    assert!(LaunchSpec::parse_with_plugins(br#"{"version":"launch-spec/v1","seat":"e1","harness":"example-cli","mode":"headless","compaction":{"policy":"after_goal","action":"session_rotate","adapter_id":"m.v1","verified_release":"1.0.0"}}"#, &plugins).is_err());
+    assert!(LaunchCompileResult::parse(br#"{"protocol":"runtime-provider/v1","system":"antigravity","binary":"/usr/bin/true","argv":[],"env":[],"compaction":{"action":"native_slash"}}"#).is_err());
+    Ok(())
+}

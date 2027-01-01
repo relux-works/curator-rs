@@ -1,5 +1,5 @@
 //! Pinned external DTOs; no provider execution or ambient environment access.
-use crate::{Result, WireError, ident::{AttachmentSlot, HarnessExt, HarnessRef, SeatName, ServiceName}, json_ccj, plugins::{CredentialBinding, EffectivePermissions, PluginsConfig, StructuredAdapter, is_protected_unset_env}, skill::{FsScope, SkillCapabilities}};
+use crate::{Result, WireError, context::CompactionPolicy, ident::{AttachmentSlot, HarnessExt, HarnessRef, SeatName, ServiceName}, json_ccj, plugins::{CredentialBinding, EffectivePermissions, PluginsConfig, StructuredAdapter, is_protected_unset_env}, skill::{FsScope, SkillCapabilities}};
 use curator_core::types::{Harness, SkillRuntimeMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +114,18 @@ fn is_none_or_empty<T>(value: &Option<Vec<T>>) -> bool {
 fn is_none_or_empty_str(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(str::is_empty)
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)] #[serde(rename_all = "snake_case")] pub enum CompactionAction { Unsupported, NativeSlash, SessionRotate }
+impl<'de> Deserialize<'de> for CompactionAction { fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> { match String::deserialize(d)?.as_str() { "unsupported" => Ok(Self::Unsupported), "native_slash" => Ok(Self::NativeSlash), "session_rotate" => Ok(Self::SessionRotate), _ => Err(serde::de::Error::custom("invalid action")) } } }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)] pub struct LaunchCompaction { #[serde(default, skip_serializing_if = "Option::is_none")] pub policy: Option<CompactionPolicy>, #[serde(default, skip_serializing_if = "Option::is_none")] pub action: Option<CompactionAction>, #[serde(default, skip_serializing_if = "Option::is_none")] pub adapter_id: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub verified_release: Option<String> }
+impl<'de> Deserialize<'de> for LaunchCompaction { fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+    let v = Value::deserialize(d)?; let m = crate::config::shape(&v, "policy:s action:s adapter_id:s verified_release:s").map_err(serde::de::Error::custom)?;
+    let s = |k| m.get(k).and_then(Value::as_str).map(|v| (!v.is_empty()).then_some(v).ok_or_else(|| serde::de::Error::custom("empty field"))).transpose();
+    Ok(Self { policy: s("policy")?.map(|v| serde_json::from_value(Value::String(v.into())).map_err(serde::de::Error::custom)).transpose()?, action: s("action")?.map(|v| serde_json::from_value(Value::String(v.into())).map_err(serde::de::Error::custom)).transpose()?, adapter_id: s("adapter_id")?.map(str::to_owned), verified_release: s("verified_release")?.map(str::to_owned) })
+} }
+impl LaunchCompaction { pub fn validate_for(&self, mode: Option<&str>, backend: Option<&str>, delivery: Option<&str>, is_external: bool) -> Result<()> {
+    let ok = self.adapter_id.as_deref().is_some_and(|s| { let b = s.as_bytes(); (1..=64).contains(&b.len()) && b.first().is_some_and(u8::is_ascii_lowercase) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) }) && self.verified_release.as_deref().is_some_and(|s| { let b = s.as_bytes(); (1..=64).contains(&b.len()) && !s.eq_ignore_ascii_case("schematic") && !s.contains("..") && b.first().is_some_and(u8::is_ascii_alphanumeric) && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-')) });
+    match self.action { None | Some(CompactionAction::Unsupported) if self.adapter_id.is_some() || self.verified_release.is_some() => Err(WireError::InvalidKnobValue), Some(CompactionAction::NativeSlash) if !ok || mode == Some("headless") || matches!(backend, Some("tmux" | "acp")) || delivery == Some("wait_only") => Err(WireError::InvalidKnobValue), Some(CompactionAction::SessionRotate) if is_external => Err(WireError::UnsupportedHarness), Some(CompactionAction::SessionRotate) if !ok || mode != Some("headless") || delivery.is_some() => Err(WireError::InvalidKnobValue), _ => Ok(()) }
+} }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchSpec {
@@ -150,6 +162,7 @@ pub struct LaunchSpec {
     pub interactive_delivery: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")]
     pub ui: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "some_non_null")] pub compaction: Option<LaunchCompaction>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -628,13 +641,12 @@ impl ProviderEntry {
     }
 }
 impl LaunchSpec {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let value: Self = json_ccj::decode(bytes)?;
-        value.validate()?;
-        Ok(value)
-    }
-    pub fn parse_with_plugins(bytes: &[u8], plugins: &PluginsConfig) -> Result<Self> {
-        let value: Self = json_ccj::decode(bytes)?; value.validate_with_plugins(plugins)?; Ok(value)
+    pub fn parse(bytes: &[u8]) -> Result<Self> { Self::parse_inner(bytes, None) }
+    pub fn parse_with_plugins(bytes: &[u8], plugins: &PluginsConfig) -> Result<Self> { Self::parse_inner(bytes, Some(plugins)) }
+    fn parse_inner(bytes: &[u8], plugins: Option<&PluginsConfig>) -> Result<Self> {
+        if bytes.len() > 262_144 { return Err(WireError::InvalidKnobValue); }
+        let v = json_ccj::parse(bytes)?; if !v.is_object() { return Err(WireError::InvalidKnobValue); }
+        let value: Self = serde_json::from_value(v)?; value.validate_harness_and_body(plugins)?; Ok(value)
     }
     pub fn validate(&self) -> Result<()> { self.validate_harness_and_body(None) }
     pub fn validate_with_plugins(&self, plugins: &PluginsConfig) -> Result<()> { self.validate_harness_and_body(Some(plugins)) }
@@ -655,9 +667,8 @@ impl LaunchSpec {
                 && self.backend.as_deref().is_some_and(|s| !s.is_empty())) {
             return Err(WireError::InvalidKnobValue);
         }
-        if let Some(ui) = &self.ui {
-            validate_launch_ui(ui)?;
-        }
+        self.ui.as_ref().map(validate_launch_ui).transpose()?;
+        self.compaction.as_ref().map(|c| c.validate_for(self.mode.as_deref(), self.backend.as_deref(), self.interactive_delivery.as_deref(), plugins.is_some() && Harness::parse(&self.harness).is_err())).transpose()?;
         for s in [&self.model, &self.effort, &self.resume, &self.mode].into_iter().flatten() {
             if has_ascii_control(s) {
                 return Err(WireError::InvalidKnobValue);

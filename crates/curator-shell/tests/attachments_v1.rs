@@ -1290,3 +1290,61 @@ fn bug015_attachment_resolve_succeeds_under_strict_seatbelt_sbpl() -> Result {
     assert!(!link_leaf_out.status.success(), "symlinked launch.json must fail closed");
     Ok(())
 }
+
+#[test]
+fn adr010_phase1_reader_launch_compaction_stripped_and_no_writer_emission() -> Result {
+    let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir())?)?;
+    let (root, home, ws) = (temp.path(), temp.path().join("home"), temp.path().join("ws"));
+    fs::create_dir_all(home.join(".curator/host/sessions"))?; fs::create_dir_all(&ws)?;
+    let invoked = root.join("provider-called");
+    let mock_bin = write_exec(&root.join("mock-agy"), "#!/bin/sh\nexit 0\n")?;
+    let runtime_bin = write_exec(&root.join("strict-runtime"), &format!(
+        "#!/bin/sh\nset -eu\ncase \"$1\" in\nlaunch-compile)\n  body=\"$(cat)\"; printf '%s' \"$body\" > '{}'\n  if printf '%s' \"$body\" | grep -q '\"compaction\"\\|\"ui\"'; then printf '{{\"protocol\":\"runtime-provider/v1\",\"error\":{{\"code\":\"invalid_request\",\"message\":\"leaked\"}}}}\\n'; exit 2; fi\n  sys=\"$(printf '%s' \"$body\" | sed -n 's/.*\"harness\":\"\\([^\"]*\\)\".*/\\1/p')\"\n  printf '{{\"protocol\":\"runtime-provider/v1\",\"provider\":\"strict\",\"system\":\"%s\",\"binary\":\"{}\",\"argv\":[],\"env\":[],\"permission_mode\":\"native\"}}\\n' \"${{sys:-antigravity}}\";;\n*) exit 2;;\nesac\n",
+        invoked.display(), mock_bin.display(),
+    ))?;
+    let cfg = json!({"schema_version":12,"skills_root":root.join("skills").to_str().ok_or("utf8")?,"projects":{},"environments":{"current_profile":"starter"},"runtimes":{"antigravity":{"enabled":true},"codex_cli":{"enabled":true}},"providers":{"runtime_provider":{"executable":runtime_bin.to_str().ok_or("utf8")?}}});
+    fs::write(home.join(".curator/config.json"), serde_json::to_vec(&cfg)?)?; seed_profile_home(&home, "starter")?;
+    let write_seat = |seat: &str, v: Value| -> Result<PathBuf> { let d = home.join(".curator/host/sessions").join(seat); fs::create_dir_all(&d)?; let p = d.join("launch.json"); fs::write(&p, serde_json::to_vec(&v)?)?; Ok(p) };
+    let ws_s = ws.to_str().ok_or("utf8")?;
+    // 1. Non-dry-run legacy seat saves cleanly and NEVER emits "compaction".
+    let old_p = write_seat("old-seat", json!({"version":"launch-spec/v1","seat":"old-seat","environment":"starter","harness":"antigravity","backend":"native","cwd":ws_s}))?;
+    let old_out = run_hw_raw(&home, &["run", "antigravity", "--seat", "old-seat"])?;
+    assert!(old_out.status.success(), "old launch failed: {}", String::from_utf8_lossy(&old_out.stderr));
+    let old_saved: Value = serde_json::from_slice(&fs::read(&old_p)?)?;
+    assert!(old_saved.get("compaction").is_none(), "legacy save emitted compaction: {old_saved}");
+    // 2. Non-dry-run same-harness seat strips compaction before runtime_provider AND preserves full compaction in saved launch.json.
+    let comp = json!({"policy":"manual","action":"native_slash","adapter_id":"antigravity.native-slash.v1","verified_release":"1.5.21"});
+    let new_p = write_seat("new-seat", json!({"version":"launch-spec/v1","seat":"new-seat","environment":"starter","harness":"antigravity","backend":"native","cwd":ws_s,"compaction":comp}))?;
+    let new_out = run_hw_raw(&home, &["run", "antigravity", "--seat", "new-seat"])?;
+    assert!(new_out.status.success(), "new launch failed: {}", String::from_utf8_lossy(&new_out.stderr));
+    assert!(!fs::read_to_string(&invoked)?.contains("\"compaction\""), "compaction leaked to runtime_provider");
+    let new_saved: Value = serde_json::from_slice(&fs::read(&new_p)?)?;
+    assert_eq!(new_saved["compaction"], comp, "same-harness save lost compaction: {new_saved}");
+    // 3. Non-dry-run alias same-harness ("codex" saved -> "codex_cli" run) preserves full compaction qualification!
+    let alias_comp = json!({"policy":"manual","action":"native_slash","adapter_id":"codex.native-slash.v1","verified_release":"0.179.0"});
+    let alias_p = write_seat("alias-seat", json!({"version":"launch-spec/v1","seat":"alias-seat","environment":"starter","harness":"codex","backend":"native","cwd":ws_s,"compaction":alias_comp}))?;
+    let alias_out = run_hw_raw(&home, &["run", "codex_cli", "--seat", "alias-seat"])?;
+    assert!(alias_out.status.success(), "alias launch failed: {}", String::from_utf8_lossy(&alias_out.stderr));
+    let alias_saved: Value = serde_json::from_slice(&fs::read(&alias_p)?)?;
+    assert_eq!(alias_saved["harness"], "codex_cli"); assert_eq!(alias_saved["compaction"], alias_comp, "alias save lost compaction: {alias_saved}");
+    // 4. Non-dry-run genuine harness switch (antigravity -> codex_cli) preserves policy and CLEARS stale qualification on disk!
+    let sw_out = run_hw_raw(&home, &["run", "codex_cli", "--seat", "new-seat"])?;
+    assert!(sw_out.status.success(), "switch failed: {}", String::from_utf8_lossy(&sw_out.stderr));
+    let sw_saved: Value = serde_json::from_slice(&fs::read(&new_p)?)?;
+    assert_eq!(sw_saved["harness"], "codex_cli"); assert_eq!(sw_saved["compaction"], json!({"policy":"manual"}), "switch must clear stale qualification: {sw_saved}");
+    // 5. Invalid compaction refuses fail-closed BEFORE spawning runtime_provider.
+    let _ = fs::remove_file(&invoked);
+    let _ = write_seat("bad-seat", json!({"version":"launch-spec/v1","seat":"bad-seat","environment":"starter","harness":"antigravity","backend":"native","compaction":{"command":"/compact"}}))?;
+    let bad_out = run_hw_raw(&home, &["--dry-run", "run", "antigravity", "--seat", "bad-seat"])?;
+    assert!(!bad_out.status.success() && !invoked.exists(), "invalid compaction must refuse before runtime_provider");
+    // 6. Persistence boundary round-trip: oversized write_launch / write_launch_with_plugins refuses AND preserves previous launch.json!
+    let store = curator_shell::launch::SeatStore::new(home.join(".curator/host"));
+    let prev_bytes = fs::read(&old_p)?;
+    let mut big = store.read_launch("old-seat")?;
+    big.extra_args = Some(vec!["x".repeat(262_200)]);
+    assert!(store.write_launch(&big).is_err() && store.write_launch_with_plugins(&big, &curator_wire::PluginsConfig::default()).is_err());
+    assert_eq!(fs::read(&old_p)?, prev_bytes, "oversized write_launch must preserve prior launch.json");
+    big.extra_args = Some(vec!["x".repeat(260_000)]);
+    store.write_launch(&big)?; assert_eq!(store.read_launch("old-seat")?.extra_args, big.extra_args);
+    Ok(())
+}
